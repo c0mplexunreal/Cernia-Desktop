@@ -1,0 +1,422 @@
+#pragma once
+
+#include "audio/WasapiAudioOutput.h"
+#include "media/AudioMixerEngine.h"
+#include "media/FilmstripWorker.h"
+#include "media/FrameDecoder.h"
+#include "media/ThumbnailWorker.h"
+#include "project/ProjectStore.h"
+#include "render/D3DRenderStub.h"
+#include "timeline/TimelineModel.h"
+
+#include <QImage>
+#include <QList>
+#include <QObject>
+#include <QPointer>
+#include <QString>
+#include <QTimer>
+#include <QUrl>
+#include <QVariantList>
+
+#include <array>
+#include <atomic>
+#include <chrono>
+#include <cstdint>
+#include <memory>
+#include <thread>
+#include <vector>
+
+class FilmstripImageProvider;
+class ThumbnailImageProvider;
+class VideoPreviewItem;
+
+struct MediaBinEntry {
+    int sourceId = 0;
+    QString thumbId;
+    QString pathKey;
+    QString filePath;
+    QString fileName;
+    QString containerFormat;
+    QString containerLongName;
+    QString resolutionText;
+    double aspectRatio = 16.0 / 9.0;
+    double fps = 30.0;
+    QString fpsText;
+    qint64 durationMs = 0;
+    QString durationText;
+    QString videoCodecText;
+    QString audioCodecText;
+    QString bitrateText;
+    QString fileSizeText;
+    QString thumbnailUrl;
+    int thumbnailRev = 0;
+    bool hasVideo = false;
+    bool missing = false;
+};
+
+class AppController final : public QObject {
+    Q_OBJECT
+    Q_PROPERTY(QString appMode READ appMode NOTIFY appModeChanged)
+    Q_PROPERTY(QString projectName READ projectName NOTIFY projectChanged)
+    Q_PROPERTY(QString currentProjectId READ currentProjectId NOTIFY projectChanged)
+    Q_PROPERTY(QString currentProjectPath READ currentProjectPath NOTIFY projectChanged)
+    Q_PROPERTY(bool isDirty READ isDirty NOTIFY saveStateChanged)
+    Q_PROPERTY(QString saveStatusText READ saveStatusText NOTIFY saveStateChanged)
+    Q_PROPERTY(QString projectErrorText READ projectErrorText NOTIFY projectListChanged)
+    Q_PROPERTY(QVariantList recentProjects READ recentProjects NOTIFY projectListChanged)
+    Q_PROPERTY(QString defaultProjectsRoot READ defaultProjectsRoot NOTIFY projectListChanged)
+    Q_PROPERTY(bool isExporting READ isExporting NOTIFY exportStatusChanged)
+    Q_PROPERTY(QString exportStatusText READ exportStatusText NOTIFY exportStatusChanged)
+
+    Q_PROPERTY(bool hasMedia READ hasMedia NOTIFY mediaChanged)
+    Q_PROPERTY(QString errorMessage READ errorMessage NOTIFY mediaChanged)
+    Q_PROPERTY(QString fileName READ fileName NOTIFY mediaChanged)
+    Q_PROPERTY(QString filePath READ filePath NOTIFY mediaChanged)
+    Q_PROPERTY(QString containerFormat READ containerFormat NOTIFY mediaChanged)
+    Q_PROPERTY(QString containerDetail READ containerDetail NOTIFY mediaChanged)
+    Q_PROPERTY(QString resolutionText READ resolutionText NOTIFY mediaChanged)
+    Q_PROPERTY(double aspectRatio READ aspectRatio NOTIFY mediaChanged)
+    Q_PROPERTY(QString fpsText READ fpsText NOTIFY mediaChanged)
+    Q_PROPERTY(QString durationText READ durationText NOTIFY mediaChanged)
+    Q_PROPERTY(QString videoCodecText READ videoCodecText NOTIFY mediaChanged)
+    Q_PROPERTY(QString audioCodecText READ audioCodecText NOTIFY mediaChanged)
+    Q_PROPERTY(QString bitrateText READ bitrateText NOTIFY mediaChanged)
+    Q_PROPERTY(QString fileSizeText READ fileSizeText NOTIFY mediaChanged)
+
+    Q_PROPERTY(int sequenceWidth READ sequenceWidth NOTIFY sequenceChanged)
+    Q_PROPERTY(int sequenceHeight READ sequenceHeight NOTIFY sequenceChanged)
+    Q_PROPERTY(double sequenceFps READ sequenceFps NOTIFY sequenceChanged)
+    Q_PROPERTY(double sequenceAspectRatio READ sequenceAspectRatio NOTIFY sequenceChanged)
+    Q_PROPERTY(QString sequencePreset READ sequencePreset NOTIFY sequenceChanged)
+    Q_PROPERTY(QString sequenceSummaryText READ sequenceSummaryText NOTIFY sequenceSettingsChanged)
+    Q_PROPERTY(QString sequenceBackground READ sequenceBackground NOTIFY sequenceSettingsChanged)
+    Q_PROPERTY(double frameDurationMs READ frameDurationMs NOTIFY sequenceSettingsChanged)
+    Q_PROPERTY(double canvasAspectRatio READ canvasAspectRatio NOTIFY sequenceChanged)
+    Q_PROPERTY(int filmstripRevision READ filmstripRevision NOTIFY filmstripRevisionChanged)
+
+    Q_PROPERTY(QString activePane READ activePane NOTIFY focusChanged)
+    Q_PROPERTY(QString previewMode READ previewMode NOTIFY previewModeChanged)
+    Q_PROPERTY(QString previewErrorText READ previewErrorText NOTIFY previewStatusChanged)
+    Q_PROPERTY(QString editTool READ editTool NOTIFY editToolChanged)
+
+    Q_PROPERTY(QVariantList mediaBinItems READ mediaBinItems NOTIFY mediaBinChanged)
+    Q_PROPERTY(int selectedBinIndex READ selectedBinIndex NOTIFY mediaBinChanged)
+    Q_PROPERTY(TimelineModel* timelineModel READ timelineModel CONSTANT)
+
+    Q_PROPERTY(int selectedClipTrack READ selectedClipTrack NOTIFY selectedClipInfoChanged)
+    Q_PROPERTY(QString selectedClipStartText READ selectedClipStartText NOTIFY selectedClipInfoChanged)
+    Q_PROPERTY(QString selectedClipDurationText READ selectedClipDurationText NOTIFY selectedClipInfoChanged)
+    Q_PROPERTY(QString selectedClipName READ selectedClipName NOTIFY selectedClipInfoChanged)
+    Q_PROPERTY(double selectedClipScale READ selectedClipScale NOTIFY selectedClipInfoChanged)
+    Q_PROPERTY(double selectedClipOffsetX READ selectedClipOffsetX NOTIFY selectedClipInfoChanged)
+    Q_PROPERTY(double selectedClipOffsetY READ selectedClipOffsetY NOTIFY selectedClipInfoChanged)
+    Q_PROPERTY(double selectedClipOpacity READ selectedClipOpacity NOTIFY selectedClipInfoChanged)
+    Q_PROPERTY(double selectedClipVolume READ selectedClipVolume NOTIFY selectedClipInfoChanged)
+
+    Q_PROPERTY(qint64 positionMs READ positionMs NOTIFY playbackChanged)
+    Q_PROPERTY(QString positionText READ positionText NOTIFY playbackChanged)
+    Q_PROPERTY(qint64 activeDurationMs READ activeDurationMs NOTIFY playbackChanged)
+    Q_PROPERTY(QString activeDurationText READ activeDurationText NOTIFY playbackChanged)
+    Q_PROPERTY(bool isPlaying READ isPlaying NOTIFY playbackChanged)
+    Q_PROPERTY(bool canPlay READ canPlay NOTIFY playbackChanged)
+    Q_PROPERTY(double playbackRate READ playbackRate NOTIFY playbackChanged)
+
+    Q_PROPERTY(QString encoderBackend READ encoderBackend NOTIFY hardwareChanged)
+    Q_PROPERTY(bool nvencReady READ nvencReady NOTIFY hardwareChanged)
+    Q_PROPERTY(QString encoderDetail READ encoderDetail NOTIFY hardwareChanged)
+    Q_PROPERTY(QString gpuAdapterName READ gpuAdapterName NOTIFY hardwareChanged)
+    Q_PROPERTY(QString renderBackendName READ renderBackendName NOTIFY hardwareChanged)
+    Q_PROPERTY(QString audioBackendName READ audioBackendName NOTIFY hardwareChanged)
+
+public:
+    explicit AppController(QObject* parent = nullptr);
+    ~AppController() override;
+
+    void setThumbnailProvider(ThumbnailImageProvider* provider);
+    void detachThumbnailProvider();
+    void setFilmstripProvider(FilmstripImageProvider* provider);
+    void detachFilmstripProvider();
+
+    QString appMode() const { return appMode_; }
+    QString projectName() const { return projectName_; }
+    QString currentProjectId() const { return currentProjectId_; }
+    QString currentProjectPath() const { return currentProjectPath_; }
+    bool isDirty() const { return isDirty_; }
+    QString saveStatusText() const { return saveStatusText_; }
+    QString projectErrorText() const { return projectErrorText_; }
+    QVariantList recentProjects() const { return recentProjects_; }
+    QString defaultProjectsRoot() const { return projectStore_.defaultSaveDir(); }
+    bool isExporting() const { return isExporting_; }
+    QString exportStatusText() const { return exportStatusText_; }
+
+    bool hasMedia() const { return hasMedia_; }
+    QString errorMessage() const { return errorMessage_; }
+    QString fileName() const { return fileName_; }
+    QString filePath() const { return filePath_; }
+    QString containerFormat() const { return containerFormat_; }
+    QString containerDetail() const { return containerDetail_; }
+    QString resolutionText() const { return resolutionText_; }
+    double aspectRatio() const { return aspectRatio_; }
+    QString fpsText() const { return fpsText_; }
+    QString durationText() const { return durationText_; }
+    QString videoCodecText() const { return videoCodecText_; }
+    QString audioCodecText() const { return audioCodecText_; }
+    QString bitrateText() const { return bitrateText_; }
+    QString fileSizeText() const { return fileSizeText_; }
+
+    int sequenceWidth() const { return sequenceWidth_; }
+    int sequenceHeight() const { return sequenceHeight_; }
+    double sequenceFps() const { return sequenceFps_; }
+    double sequenceAspectRatio() const { return sequenceHeight_ > 0 ? static_cast<double>(sequenceWidth_) / static_cast<double>(sequenceHeight_) : (16.0 / 9.0); }
+    QString sequencePreset() const { return sequencePreset_; }
+    QString sequenceSummaryText() const;
+    QString sequenceBackground() const { return sequenceBackground_; }
+    double frameDurationMs() const;
+    double canvasAspectRatio() const { return previewMode_ == QStringLiteral("program") ? sequenceAspectRatio() : aspectRatio_; }
+    int filmstripRevision() const { return filmstripRevision_; }
+
+    QString activePane() const { return activePane_; }
+    QString previewMode() const { return previewMode_; }
+    QString previewErrorText() const { return previewErrorText_; }
+    QString editTool() const { return editTool_; }
+
+    QVariantList mediaBinItems() const;
+    int selectedBinIndex() const { return selectedBinIndex_; }
+    TimelineModel* timelineModel() { return &timelineModel_; }
+
+    int selectedClipTrack() const;
+    QString selectedClipStartText() const;
+    QString selectedClipDurationText() const;
+    QString selectedClipName() const;
+    double selectedClipScale() const;
+    double selectedClipOffsetX() const;
+    double selectedClipOffsetY() const;
+    double selectedClipOpacity() const;
+    double selectedClipVolume() const;
+
+    qint64 positionMs() const;
+    QString positionText() const;
+    qint64 activeDurationMs() const;
+    QString activeDurationText() const;
+    bool isPlaying() const { return isPlaying_; }
+    bool canPlay() const;
+    double playbackRate() const { return playbackRate_; }
+
+    QString encoderBackend() const { return encoderBackend_; }
+    bool nvencReady() const { return nvencReady_; }
+    QString encoderDetail() const { return encoderDetail_; }
+    QString gpuAdapterName() const { return gpuAdapterName_; }
+    QString renderBackendName() const { return renderBackendName_; }
+    QString audioBackendName() const { return audioBackendName_; }
+
+    Q_INVOKABLE QString formatTimecode(qint64 ms) const;
+    Q_INVOKABLE QString formatRulerTimecode(qint64 ms, bool includeHours, bool includeFrames) const;
+    Q_INVOKABLE void refreshProjectList();
+    Q_INVOKABLE void setDefaultProjectsRoot(const QUrl& folderUrl);
+    Q_INVOKABLE bool createNewProject(
+        const QString& name,
+        int width,
+        int height,
+        double fps,
+        const QString& background = QStringLiteral("#000000"),
+        const QString& saveDir = QString(),
+        bool rememberDefault = false);
+    Q_INVOKABLE bool openProjectFile(const QString& projectFilePath);
+    Q_INVOKABLE bool openProjectUrl(const QUrl& projectFileUrl);
+    Q_INVOKABLE bool saveCurrentProject();
+    Q_INVOKABLE bool saveCurrentProjectAs(const QUrl& targetFileUrl);
+    Q_INVOKABLE void goHome();
+    Q_INVOKABLE bool renameHubProject(const QString& projectId, const QString& newName);
+    Q_INVOKABLE bool duplicateHubProject(const QString& projectId);
+    Q_INVOKABLE bool deleteHubProject(const QString& projectId, bool deleteFiles = true);
+    Q_INVOKABLE void exportHubProject(const QString& projectId, const QUrl& targetDirUrl, bool portableBundle);
+    Q_INVOKABLE void openProjectFolder(const QString& projectId);
+    Q_INVOKABLE bool relinkMediaItem(int index, const QUrl& newFileUrl);
+    Q_INVOKABLE void flushBeforeExit();
+    Q_INVOKABLE void setSequencePreset(const QString& preset);
+    Q_INVOKABLE bool setSequenceSettings(int width, int height, double fps, const QString& background = QString());
+    Q_INVOKABLE int sourceIdForPath(const QString& localPath) const;
+    Q_INVOKABLE QString filmstripUrlForKey(const QString& key) const;
+    Q_INVOKABLE void requestFilmstripTiles(const QVariantList& requests);
+
+    Q_INVOKABLE void setActivePane(const QString& pane);
+    Q_INVOKABLE void setPreviewMode(const QString& mode);
+    Q_INVOKABLE void setEditTool(const QString& tool);
+    Q_INVOKABLE void deleteActiveSelection();
+    Q_INVOKABLE void rippleDeleteSelected();
+    Q_INVOKABLE void undo();
+    Q_INVOKABLE void redo();
+    Q_INVOKABLE void copySelectedClip();
+    Q_INVOKABLE void pasteAtPlayhead();
+    Q_INVOKABLE void duplicateSelectedClip();
+
+    Q_INVOKABLE void openFileUrl(const QUrl& fileUrl);
+    Q_INVOKABLE void openFilePath(const QString& localPath);
+    Q_INVOKABLE void selectBinItem(int index);
+    Q_INVOKABLE void removeBinItem(int index);
+    Q_INVOKABLE void clearMedia();
+
+    Q_INVOKABLE void addBinItemToTimeline(int index);
+    Q_INVOKABLE void addPathToTimelineAt(const QString& localPath, int trackIndex, qint64 startMs);
+    Q_INVOKABLE void dropExternalUrlsToTimelineAt(const QList<QUrl>& urls, int trackIndex, qint64 startMs);
+    Q_INVOKABLE void moveTimelineClip(int clipId, int targetTrackIndex, qint64 targetStartMs);
+    Q_INVOKABLE void trimTimelineClipLeft(int clipId, qint64 newStartMs);
+    Q_INVOKABLE void trimTimelineClipRight(int clipId, qint64 newEndMs);
+    Q_INVOKABLE void splitAtPlayhead();
+    Q_INVOKABLE void splitClipByIdAt(int clipId, qint64 posMs);
+    Q_INVOKABLE void setSelectedClipTransform(double scale, double offsetX, double offsetY, double opacity, double volume, bool recordUndo = true);
+    Q_INVOKABLE void resetSelectedClipProp(const QString& propName);
+    Q_INVOKABLE void resetSelectedClipTransform();
+    Q_INVOKABLE void addTimelineTrack();
+    Q_INVOKABLE void removeTimelineTrack(int trackIndex);
+    Q_INVOKABLE void removeSelectedClip();
+    Q_INVOKABLE void clearTimeline();
+
+    Q_INVOKABLE void seekToMs(qint64 posMs);
+    Q_INVOKABLE void jumpToStart();
+    Q_INVOKABLE void jumpToEnd();
+    Q_INVOKABLE void jumpToPrevClipEdge();
+    Q_INVOKABLE void jumpToNextClipEdge();
+    Q_INVOKABLE void togglePlayPause();
+    Q_INVOKABLE void stopPlayback();
+    Q_INVOKABLE void shuttleReverse();
+    Q_INVOKABLE void shuttlePause();
+    Q_INVOKABLE void shuttleForward();
+    Q_INVOKABLE void stepFrames(int deltaFrames);
+    Q_INVOKABLE void toggleMuteActive();
+
+    Q_INVOKABLE void attachPreviewItem(QObject* item);
+    Q_INVOKABLE void reprobeHardware();
+
+signals:
+    void appModeChanged();
+    void projectChanged();
+    void projectListChanged();
+    void exportStatusChanged();
+    void saveStateChanged();
+    void mediaChanged();
+    void sequenceChanged();
+    void sequenceSettingsChanged();
+    void filmstripRevisionChanged();
+    void focusChanged();
+    void previewModeChanged();
+    void previewStatusChanged();
+    void editToolChanged();
+    void mediaBinChanged();
+    void selectedClipInfoChanged();
+    void playbackChanged();
+    void hardwareChanged();
+
+private:
+    static constexpr int kMaxTracks = cernia::timeline::LiveTrackFlags::kMaxTracks;
+
+    struct CachedTrackFrame {
+        QImage image;
+        uint64_t frameId = 0;
+    };
+
+    cernia::media::FrameDecoder& ensureTrackDecoder(int trackIndex);
+    int ensureBinEntry(const QString& localPath, bool selectAdded);
+    void applyInspectorFromBinIndex(int index);
+    void maybeAdoptSequenceFps(double fps);
+    void setPreviewError(const QString& text);
+    qint64 safeSeekMs(qint64 targetMs, qint64 durationMs, double fps) const;
+    void refreshScrubPreview();
+    void pushProgramLayersToPreview();
+    void clearPreview(const QString& errorText = {});
+    void startForwardPlayback(double rate, qint64 explicitStartMs = -1);
+    void resyncLivePlayback();
+    void pauseInternal(bool refreshFrame);
+    void onPlaybackTick();
+    void markDirty();
+    void teardownEditorSession();
+    void savePosterForCurrentProject(const QString& projectFilePath, const QString& posterFile);
+    cernia::project::ProjectDocument buildCurrentDocument() const;
+
+    QString appMode_ = QStringLiteral("hub");
+    QString projectName_ = QStringLiteral("Untitled Project");
+    QString currentProjectId_;
+    QString currentProjectPath_;
+    QString currentCreatedAt_;
+    QString currentPosterFile_ = QStringLiteral("poster.jpg");
+    bool isDirty_ = false;
+    bool loadingProject_ = false;
+    bool isExporting_ = false;
+    QString exportStatusText_;
+    std::thread exportThread_;
+    QString saveStatusText_;
+    QString projectErrorText_;
+    QVariantList recentProjects_;
+    cernia::project::ProjectStore projectStore_;
+    QTimer autoSaveTimer_;
+
+    bool hasMedia_ = false;
+    QString errorMessage_;
+    QString fileName_;
+    QString filePath_;
+    QString containerFormat_ = QStringLiteral("-");
+    QString containerDetail_;
+    QString resolutionText_ = QStringLiteral("-");
+    double aspectRatio_ = 16.0 / 9.0;
+    double selectedFps_ = 30.0;
+    QString fpsText_ = QStringLiteral("-");
+    qint64 selectedDurationMs_ = 0;
+    QString durationText_ = QStringLiteral("00:00:00:00");
+    QString videoCodecText_ = QStringLiteral("-");
+    QString audioCodecText_ = QStringLiteral("-");
+    QString bitrateText_ = QStringLiteral("-");
+    QString fileSizeText_ = QStringLiteral("-");
+
+    int sequenceWidth_ = 1920;
+    int sequenceHeight_ = 1080;
+    double sequenceFps_ = 30.0;
+    QString sequenceBackground_ = QStringLiteral("#000000");
+    QString sequencePreset_ = QStringLiteral("16:9");
+    bool sequenceFpsAutoSet_ = false;
+
+    QString activePane_ = QStringLiteral("mediaBin");
+    QString previewMode_ = QStringLiteral("source");
+    QString previewErrorText_;
+    QString editTool_ = QStringLiteral("select");
+
+    std::vector<MediaBinEntry> mediaBin_;
+    int nextThumbId_ = 1;
+    int selectedBinIndex_ = -1;
+    ThumbnailImageProvider* thumbnailProvider_ = nullptr; // non-owning; owned by QQmlEngine
+    FilmstripImageProvider* filmstripProvider_ = nullptr; // non-owning; owned by QQmlEngine
+    int filmstripRevision_ = 0;
+    uint64_t filmstripBatchGen_ = 0;
+    QTimer filmstripNotifyTimer_;
+
+    TimelineModel timelineModel_;
+    QPointer<VideoPreviewItem> previewItem_;
+
+    std::shared_ptr<std::atomic<uint64_t>> sharedFrameId_ = std::make_shared<std::atomic<uint64_t>>(1);
+    std::array<std::unique_ptr<cernia::media::FrameDecoder>, kMaxTracks> trackDecoders_;
+    std::array<uint64_t, kMaxTracks> activeScrubGens_{};
+    std::array<uint64_t, kMaxTracks> activePlaybackGens_{};
+    std::array<CachedTrackFrame, kMaxTracks> cachedTrackFrames_{};
+
+    bool isPlaying_ = false;
+    double playbackRate_ = 0.0;
+    bool usingAudioClock_ = false;
+    qint64 sourcePositionMs_ = 0;
+
+    cernia::audio::WasapiAudioOutput audioOutput_;
+    cernia::media::AudioMixerEngine audioMixer_;
+    cernia::media::ThumbnailWorker thumbnailWorker_;
+    cernia::media::FilmstripWorker filmstripWorker_;
+
+    QTimer playbackTimer_;
+    std::chrono::steady_clock::time_point playStartClock_{};
+    qint64 playStartPosMs_ = 0;
+
+    QString encoderBackend_ = QStringLiteral("CPU");
+    bool nvencReady_ = false;
+    QString encoderDetail_;
+    QString gpuAdapterName_;
+    QString renderBackendName_;
+    QString audioBackendName_;
+
+    cernia::render::D3DRenderStub renderer_;
+};

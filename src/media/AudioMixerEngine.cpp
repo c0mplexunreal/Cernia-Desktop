@@ -1,0 +1,367 @@
+#include "media/AudioMixerEngine.h"
+
+#include "audio/WasapiAudioOutput.h"
+
+#include <algorithm>
+#include <cmath>
+#include <deque>
+#include <memory>
+
+#pragma warning(push, 0)
+extern "C" {
+#include <libavcodec/avcodec.h>
+#include <libavformat/avformat.h>
+#include <libavutil/channel_layout.h>
+#include <libswresample/swresample.h>
+}
+#pragma warning(pop)
+
+namespace cernia::media {
+namespace {
+
+constexpr int kOutRate = cernia::audio::WasapiAudioOutput::kSampleRate;
+constexpr int kOutChannels = cernia::audio::WasapiAudioOutput::kChannels;
+constexpr int kBlockFrames = (kOutRate * 20) / 1000; // 960 frames = 20ms
+
+struct AvFormatDeleter {
+    void operator()(AVFormatContext* ctx) const noexcept { if (ctx) avformat_close_input(&ctx); }
+};
+struct AvCodecDeleter {
+    void operator()(AVCodecContext* ctx) const noexcept { if (ctx) avcodec_free_context(&ctx); }
+};
+struct AvFrameDeleter {
+    void operator()(AVFrame* f) const noexcept { if (f) av_frame_free(&f); }
+};
+struct AvPacketDeleter {
+    void operator()(AVPacket* p) const noexcept { if (p) av_packet_free(&p); }
+};
+struct SwrDeleter {
+    void operator()(SwrContext* s) const noexcept { if (s) swr_free(&s); }
+};
+
+using FmtPtr = std::unique_ptr<AVFormatContext, AvFormatDeleter>;
+using CodecPtr = std::unique_ptr<AVCodecContext, AvCodecDeleter>;
+using FramePtr = std::unique_ptr<AVFrame, AvFrameDeleter>;
+using PacketPtr = std::unique_ptr<AVPacket, AvPacketDeleter>;
+using SwrPtr = std::unique_ptr<SwrContext, SwrDeleter>;
+
+int64_t framePtsMs(const AVFrame* frame, const AVStream* stream) {
+    if (!frame || !stream) return 0;
+    int64_t pts = frame->best_effort_timestamp;
+    if (pts == AV_NOPTS_VALUE) pts = frame->pts;
+    if (pts == AV_NOPTS_VALUE) return 0;
+    return static_cast<int64_t>(std::llround(static_cast<double>(pts) * av_q2d(stream->time_base) * 1000.0));
+}
+
+class TrackAudioStream {
+public:
+    int activeClipId = -1;
+    bool hasAudio = false;
+    bool eofReached = false;
+
+    void close() {
+        swr_.reset();
+        frame_.reset();
+        pkt_.reset();
+        codec_.reset();
+        fmt_.reset();
+        audioStreamIdx_ = -1;
+        activeClipId = -1;
+        hasAudio = false;
+        eofReached = false;
+        residual_.clear();
+    }
+
+    bool openFor(const MixerAudioClip& clip, int64_t seekMs) {
+        close();
+        activeClipId = clip.clipId;
+        if (clip.utf8Path.empty()) return false;
+
+        AVFormatContext* rawFmt = nullptr;
+        if (avformat_open_input(&rawFmt, clip.utf8Path.c_str(), nullptr, nullptr) < 0) return false;
+        fmt_.reset(rawFmt);
+
+        if (avformat_find_stream_info(fmt_.get(), nullptr) < 0) {
+            close();
+            return false;
+        }
+
+        const int aIdx = av_find_best_stream(fmt_.get(), AVMEDIA_TYPE_AUDIO, -1, -1, nullptr, 0);
+        if (aIdx < 0) {
+            hasAudio = false;
+            return false;
+        }
+
+        AVStream* stream = fmt_->streams[aIdx];
+        const AVCodec* dec = avcodec_find_decoder(stream->codecpar->codec_id);
+        if (!dec) return false;
+
+        CodecPtr codec(avcodec_alloc_context3(dec));
+        if (!codec || avcodec_parameters_to_context(codec.get(), stream->codecpar) < 0 ||
+            avcodec_open2(codec.get(), dec, nullptr) < 0) {
+            return false;
+        }
+
+        AVChannelLayout outLayout = AV_CHANNEL_LAYOUT_STEREO;
+        AVChannelLayout inLayout{};
+        if (codec->ch_layout.nb_channels > 0) av_channel_layout_copy(&inLayout, &codec->ch_layout);
+        else av_channel_layout_default(&inLayout, 2);
+
+        SwrContext* rawSwr = nullptr;
+        const int swrRet = swr_alloc_set_opts2(
+            &rawSwr, &outLayout, AV_SAMPLE_FMT_FLT, kOutRate,
+            &inLayout, codec->sample_fmt, codec->sample_rate, 0, nullptr);
+        av_channel_layout_uninit(&inLayout);
+        if (swrRet < 0 || !rawSwr || swr_init(rawSwr) < 0) {
+            if (rawSwr) swr_free(&rawSwr);
+            return false;
+        }
+
+        codec_ = std::move(codec);
+        swr_.reset(rawSwr);
+        frame_.reset(av_frame_alloc());
+        pkt_.reset(av_packet_alloc());
+        if (!frame_ || !pkt_) {
+            close();
+            return false;
+        }
+
+        audioStreamIdx_ = aIdx;
+        hasAudio = true;
+        eofReached = false;
+
+        const int64_t seekTs = static_cast<int64_t>(
+            (static_cast<double>(std::max<int64_t>(0, seekMs)) / 1000.0) / av_q2d(stream->time_base));
+        if (av_seek_frame(fmt_.get(), aIdx, seekTs, AVSEEK_FLAG_BACKWARD) < 0) {
+            av_seek_frame(fmt_.get(), aIdx, 0, AVSEEK_FLAG_BACKWARD);
+        }
+        avcodec_flush_buffers(codec_.get());
+        skipUntilMs_ = std::max<int64_t>(0, seekMs);
+        return true;
+    }
+
+    size_t readFrames(float* dst, size_t wantFrames) {
+        if (!hasAudio || !fmt_ || !codec_ || !swr_) return 0;
+
+        const size_t wantSamples = wantFrames * kOutChannels;
+        size_t written = 0;
+
+        while (written < wantSamples && !residual_.empty()) {
+            dst[written++] = residual_.front();
+            residual_.pop_front();
+        }
+
+        AVStream* stream = fmt_->streams[audioStreamIdx_];
+        std::vector<float> tmp;
+
+        while (written < wantSamples && !eofReached) {
+            const int recv = avcodec_receive_frame(codec_.get(), frame_.get());
+            if (recv == 0) {
+                const int64_t ptsMs = framePtsMs(frame_.get(), stream);
+                if (skipUntilMs_ > 0 && ptsMs + 20 < skipUntilMs_) {
+                    av_frame_unref(frame_.get());
+                    continue;
+                }
+                skipUntilMs_ = 0;
+
+                const int outCap = swr_get_out_samples(swr_.get(), frame_->nb_samples);
+                if (outCap > 0) {
+                    tmp.resize(static_cast<size_t>(outCap) * kOutChannels);
+                    uint8_t* outPtrs[1] = { reinterpret_cast<uint8_t*>(tmp.data()) };
+                    const int converted = swr_convert(
+                        swr_.get(), outPtrs, outCap,
+                        const_cast<const uint8_t**>(frame_->extended_data), frame_->nb_samples);
+                    if (converted > 0) {
+                        const size_t total = static_cast<size_t>(converted) * kOutChannels;
+                        const size_t copyCount = std::min(total, wantSamples - written);
+                        std::copy_n(tmp.data(), copyCount, dst + written);
+                        written += copyCount;
+                        for (size_t i = copyCount; i < total; ++i) {
+                            residual_.push_back(tmp[i]);
+                        }
+                    }
+                }
+                av_frame_unref(frame_.get());
+                continue;
+            }
+            if (recv == AVERROR_EOF) {
+                eofReached = true;
+                break;
+            }
+            if (recv != AVERROR(EAGAIN)) {
+                eofReached = true;
+                break;
+            }
+            const int rd = av_read_frame(fmt_.get(), pkt_.get());
+            if (rd < 0) {
+                avcodec_send_packet(codec_.get(), nullptr);
+                continue;
+            }
+            if (pkt_->stream_index != audioStreamIdx_) {
+                av_packet_unref(pkt_.get());
+                continue;
+            }
+            avcodec_send_packet(codec_.get(), pkt_.get());
+            av_packet_unref(pkt_.get());
+        }
+
+        return written / kOutChannels;
+    }
+
+private:
+    FmtPtr fmt_;
+    CodecPtr codec_;
+    FramePtr frame_;
+    PacketPtr pkt_;
+    SwrPtr swr_;
+    int audioStreamIdx_ = -1;
+    int64_t skipUntilMs_ = 0;
+    std::deque<float> residual_;
+};
+
+float softClipSample(float x) {
+    if (x >= -0.9f && x <= 0.9f) return x;
+    return std::clamp(std::tanh(x), -1.0f, 1.0f);
+}
+
+}
+
+void mixAndClampFloat(float* dst, const float* src, size_t sampleCount, float gain) {
+    for (size_t i = 0; i < sampleCount; ++i) {
+        dst[i] = softClipSample(dst[i] + src[i] * gain);
+    }
+}
+
+AudioMixerEngine::AudioMixerEngine(
+    cernia::audio::WasapiAudioOutput* output,
+    std::shared_ptr<cernia::timeline::LiveTrackFlags> trackFlags)
+    : output_(output)
+    , trackFlags_(std::move(trackFlags))
+    , worker_(&AudioMixerEngine::workerLoop, this) {}
+
+AudioMixerEngine::~AudioMixerEngine() {
+    stop();
+}
+
+void AudioMixerEngine::startPlayback(MixerJob job) {
+    cancelCurrent_.store(true, std::memory_order_release);
+    if (output_) output_->clearRing();
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (stopping_) return;
+        pendingJob_ = std::move(job);
+    }
+    cv_.notify_one();
+}
+
+void AudioMixerEngine::setClipVolume(int clipId, float volume) {
+    std::lock_guard<std::mutex> lock(volMutex_);
+    liveClipVolumes_[clipId] = std::clamp(volume, 0.0f, 2.0f);
+}
+
+void AudioMixerEngine::pause() {
+    cancelCurrent_.store(true, std::memory_order_release);
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        pendingJob_.reset();
+    }
+    if (output_) output_->clearRing();
+}
+
+void AudioMixerEngine::stop() {
+    cancelCurrent_.store(true, std::memory_order_release);
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (stopping_) return;
+        stopping_ = true;
+        pendingJob_.reset();
+    }
+    cv_.notify_all();
+    if (worker_.joinable()) {
+        worker_.join();
+    }
+}
+
+float AudioMixerEngine::lookupClipVolume(int clipId, float fallback) const {
+    std::lock_guard<std::mutex> lock(volMutex_);
+    const auto it = liveClipVolumes_.find(clipId);
+    return it != liveClipVolumes_.end() ? it->second : fallback;
+}
+
+void AudioMixerEngine::workerLoop() {
+    while (true) {
+        MixerJob job;
+        {
+            std::unique_lock<std::mutex> lock(mutex_);
+            cv_.wait(lock, [this]() { return stopping_ || pendingJob_.has_value(); });
+            if (stopping_) break;
+            job = std::move(*pendingJob_);
+            pendingJob_.reset();
+            cancelCurrent_.store(false, std::memory_order_release);
+        }
+
+        if (!output_ || job.endMs <= job.startMs) continue;
+        runJob(job, cancelCurrent_);
+    }
+}
+
+void AudioMixerEngine::runJob(const MixerJob& job, const std::atomic<bool>& cancelFlag) {
+    const size_t trackCount = job.clipsByTrack.size();
+    std::vector<TrackAudioStream> streams(trackCount);
+    std::vector<bool> wasAudible(trackCount, false);
+    std::vector<float> mixBuf(static_cast<size_t>(kBlockFrames) * kOutChannels, 0.0f);
+    std::vector<float> trackBuf(static_cast<size_t>(kBlockFrames) * kOutChannels, 0.0f);
+
+    int64_t cursorMs = job.startMs;
+    while (cursorMs < job.endMs && !cancelFlag.load(std::memory_order_acquire) && !stopping_) {
+        const int64_t blockMs = std::min<int64_t>(20, job.endMs - cursorMs);
+        const size_t blockFrames = std::max<size_t>(1, static_cast<size_t>((blockMs * kOutRate) / 1000));
+        const size_t blockSamples = blockFrames * kOutChannels;
+        std::fill_n(mixBuf.data(), blockSamples, 0.0f);
+
+        for (size_t t = 0; t < trackCount; ++t) {
+            const bool audible = !trackFlags_ || trackFlags_->isTrackAudible(static_cast<int>(t));
+            const MixerAudioClip* activeClip = nullptr;
+            for (const auto& c : job.clipsByTrack[t]) {
+                if (cursorMs >= c.timelineStartMs && cursorMs < c.timelineEndMs) {
+                    activeClip = &c;
+                    break;
+                }
+            }
+
+            if (!activeClip || !audible) {
+                if (!activeClip && streams[t].activeClipId >= 0) {
+                    streams[t].close();
+                }
+                wasAudible[t] = audible;
+                continue;
+            }
+
+            const bool needsReopen = (streams[t].activeClipId != activeClip->clipId) || !wasAudible[t];
+            if (needsReopen) {
+                const int64_t sourceMs = activeClip->sourceInMs + (cursorMs - activeClip->timelineStartMs);
+                streams[t].openFor(*activeClip, sourceMs);
+            }
+            wasAudible[t] = true;
+
+            if (!streams[t].hasAudio) continue;
+
+            std::fill_n(trackBuf.data(), blockSamples, 0.0f);
+            const size_t gotFrames = streams[t].readFrames(trackBuf.data(), blockFrames);
+            if (gotFrames > 0) {
+                const float gain = lookupClipVolume(activeClip->clipId, activeClip->volume);
+                mixAndClampFloat(mixBuf.data(), trackBuf.data(), gotFrames * kOutChannels, gain);
+            }
+        }
+
+        if (!output_->writePcm(mixBuf.data(), blockFrames, cancelFlag)) {
+            break;
+        }
+        cursorMs += blockMs;
+    }
+
+    for (auto& s : streams) s.close();
+}
+
+}
+

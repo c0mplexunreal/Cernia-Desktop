@@ -1,0 +1,846 @@
+#include "project/ProjectStore.h"
+
+#include "timeline/LiveTrackFlags.h"
+
+#include <QDateTime>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QJsonParseError>
+#include <QSaveFile>
+#include <QStandardPaths>
+#include <QUuid>
+
+#include <algorithm>
+#include <cmath>
+#include <unordered_map>
+#include <unordered_set>
+
+namespace cernia::project {
+namespace {
+
+constexpr int kMaxTracks = cernia::timeline::LiveTrackFlags::kMaxTracks;
+
+QString nowIsoUtc() {
+    return QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs);
+}
+
+QString generateShortId() {
+    return QUuid::createUuid().toString(QUuid::Id128).left(8).toLower();
+}
+
+QString generateProjectId() {
+    const QString stamp = QDateTime::currentDateTimeUtc().toString(QStringLiteral("yyyyMMddHHmmss"));
+    return stamp + QLatin1Char('_') + generateShortId();
+}
+
+QString resolvePosterPath(const QString& projectFilePath, const QString& posterFile) {
+    if (posterFile.isEmpty()) return {};
+    const QFileInfo pfInfo(projectFilePath);
+    const QString candidate = QDir(pfInfo.absolutePath()).filePath(posterFile);
+    return QFileInfo::exists(candidate) ? candidate : QString();
+}
+
+QString resolveMaybeRelativePath(const QString& projectDir, const QString& rawPath) {
+    if (rawPath.isEmpty()) return {};
+    const QFileInfo fi(rawPath);
+    if (fi.isAbsolute()) return QDir::cleanPath(rawPath);
+    return QDir::cleanPath(QDir(projectDir).filePath(rawPath));
+}
+
+QString canonicalCompareKey(const QString& path) {
+    const QString canon = QFileInfo(path).canonicalFilePath();
+    if (!canon.isEmpty()) return QDir::cleanPath(canon).toLower();
+    return QDir::cleanPath(QDir::fromNativeSeparators(path)).toLower();
+}
+
+qint64 computeClipsDuration(const std::vector<TimelineClip>& clips) {
+    qint64 maxEnd = 0;
+    for (const auto& c : clips) {
+        maxEnd = std::max(maxEnd, c.startMs + c.durationMs);
+    }
+    return maxEnd;
+}
+
+QJsonObject serializeDocument(const ProjectDocument& doc) {
+    QJsonObject root;
+    root.insert(QStringLiteral("schemaVersion"), kSchemaVersion);
+    root.insert(QStringLiteral("id"), doc.id);
+    root.insert(QStringLiteral("name"), doc.name);
+    root.insert(QStringLiteral("createdAt"), doc.createdAt);
+    root.insert(QStringLiteral("updatedAt"), doc.updatedAt);
+    root.insert(QStringLiteral("posterFile"), doc.posterFile);
+
+    QJsonObject seq;
+    seq.insert(QStringLiteral("width"), doc.sequenceWidth);
+    seq.insert(QStringLiteral("height"), doc.sequenceHeight);
+    seq.insert(QStringLiteral("fps"), doc.sequenceFps);
+    seq.insert(QStringLiteral("background"), normalizeSequenceBackground(doc.sequenceBackground));
+    root.insert(QStringLiteral("sequence"), seq);
+
+    QJsonArray mediaArr;
+    for (const auto& m : doc.mediaBin) {
+        QJsonObject obj;
+        obj.insert(QStringLiteral("sourcePath"), m.sourcePath);
+        obj.insert(QStringLiteral("fileName"), m.fileName);
+        obj.insert(QStringLiteral("containerFormat"), m.containerFormat);
+        obj.insert(QStringLiteral("containerLongName"), m.containerLongName);
+        obj.insert(QStringLiteral("resolutionText"), m.resolutionText);
+        obj.insert(QStringLiteral("aspectRatio"), m.aspectRatio);
+        obj.insert(QStringLiteral("fps"), m.fps);
+        obj.insert(QStringLiteral("fpsText"), m.fpsText);
+        obj.insert(QStringLiteral("durationMs"), m.durationMs);
+        obj.insert(QStringLiteral("durationText"), m.durationText);
+        obj.insert(QStringLiteral("videoCodecText"), m.videoCodecText);
+        obj.insert(QStringLiteral("audioCodecText"), m.audioCodecText);
+        obj.insert(QStringLiteral("bitrateText"), m.bitrateText);
+        obj.insert(QStringLiteral("fileSizeText"), m.fileSizeText);
+        obj.insert(QStringLiteral("hasVideo"), m.hasVideo);
+        mediaArr.append(obj);
+    }
+    root.insert(QStringLiteral("mediaBin"), mediaArr);
+
+    QJsonArray tracksArr;
+    for (const auto& t : doc.tracks) {
+        QJsonObject tObj;
+        tObj.insert(QStringLiteral("visible"), t.visible);
+        tObj.insert(QStringLiteral("muted"), t.muted);
+        tracksArr.append(tObj);
+    }
+
+    QJsonArray clipsArr;
+    for (const auto& c : doc.clips) {
+        QJsonObject cObj;
+        cObj.insert(QStringLiteral("id"), c.id);
+        cObj.insert(QStringLiteral("trackIndex"), c.trackIndex);
+        cObj.insert(QStringLiteral("sourcePath"), c.sourcePath);
+        cObj.insert(QStringLiteral("fileName"), c.fileName);
+        cObj.insert(QStringLiteral("startMs"), c.startMs);
+        cObj.insert(QStringLiteral("inMs"), c.inMs);
+        cObj.insert(QStringLiteral("outMs"), c.outMs);
+        cObj.insert(QStringLiteral("durationMs"), c.durationMs);
+        cObj.insert(QStringLiteral("sourceDurationMs"), c.sourceDurationMs);
+        cObj.insert(QStringLiteral("aspectRatio"), c.aspectRatio);
+        cObj.insert(QStringLiteral("scale"), c.scale);
+        cObj.insert(QStringLiteral("offsetX"), c.offsetX);
+        cObj.insert(QStringLiteral("offsetY"), c.offsetY);
+        cObj.insert(QStringLiteral("opacity"), c.opacity);
+        cObj.insert(QStringLiteral("volume"), c.volume);
+        clipsArr.append(cObj);
+    }
+
+    QJsonObject tl;
+    tl.insert(QStringLiteral("trackCount"), static_cast<int>(doc.tracks.size()));
+    tl.insert(QStringLiteral("tracks"), tracksArr);
+    tl.insert(QStringLiteral("positionMs"), doc.positionMs);
+    tl.insert(QStringLiteral("nextClipId"), doc.nextClipId);
+    tl.insert(QStringLiteral("clips"), clipsArr);
+    root.insert(QStringLiteral("timeline"), tl);
+
+    return root;
+}
+
+bool deserializeDocument(const QByteArray& bytes, const QString& projectDir, ProjectDocument& outDoc, QString& errorOut) {
+    QJsonParseError parseErr;
+    const QJsonDocument jsonDoc = QJsonDocument::fromJson(bytes, &parseErr);
+    if (parseErr.error != QJsonParseError::NoError || !jsonDoc.isObject()) {
+        errorOut = QStringLiteral("Invalid project JSON: %1").arg(parseErr.errorString());
+        return false;
+    }
+
+    const QJsonObject root = jsonDoc.object();
+    const int schema = root.value(QStringLiteral("schemaVersion")).toInt(-1);
+    if (schema != kSchemaVersion) {
+        errorOut = QStringLiteral("Unsupported project schema version: %1").arg(schema);
+        return false;
+    }
+
+    ProjectDocument doc;
+    doc.schemaVersion = schema;
+    doc.id = root.value(QStringLiteral("id")).toString();
+    doc.name = root.value(QStringLiteral("name")).toString(QStringLiteral("Untitled Project"));
+    if (doc.name.trimmed().isEmpty()) doc.name = QStringLiteral("Untitled Project");
+    doc.createdAt = root.value(QStringLiteral("createdAt")).toString();
+    doc.updatedAt = root.value(QStringLiteral("updatedAt")).toString();
+    doc.posterFile = root.value(QStringLiteral("posterFile")).toString(QStringLiteral("poster.jpg"));
+
+    const QJsonObject seq = root.value(QStringLiteral("sequence")).toObject();
+    const int rawW = seq.value(QStringLiteral("width")).toInt(1920);
+    const int rawH = seq.value(QStringLiteral("height")).toInt(1080);
+    doc.sequenceWidth = std::max(128, std::min(7680, (rawW / 2) * 2));
+    doc.sequenceHeight = std::max(128, std::min(4320, (rawH / 2) * 2));
+    doc.sequenceFps = normalizeSequenceFps(seq.value(QStringLiteral("fps")).toDouble(30.0));
+    doc.sequenceBackground = normalizeSequenceBackground(seq.value(QStringLiteral("background")).toString());
+
+    const QJsonArray mediaArr = root.value(QStringLiteral("mediaBin")).toArray();
+    doc.mediaBin.reserve(static_cast<size_t>(mediaArr.size()));
+    for (const QJsonValue& val : mediaArr) {
+        if (!val.isObject()) continue;
+        const QJsonObject obj = val.toObject();
+        ProjectMediaItem item;
+        item.sourcePath = resolveMaybeRelativePath(projectDir, obj.value(QStringLiteral("sourcePath")).toString());
+        item.fileName = obj.value(QStringLiteral("fileName")).toString();
+        item.containerFormat = obj.value(QStringLiteral("containerFormat")).toString(QStringLiteral("-"));
+        item.containerLongName = obj.value(QStringLiteral("containerLongName")).toString();
+        item.resolutionText = obj.value(QStringLiteral("resolutionText")).toString(QStringLiteral("-"));
+        const double ar = obj.value(QStringLiteral("aspectRatio")).toDouble(16.0 / 9.0);
+        item.aspectRatio = (std::isfinite(ar) && ar > 0.05) ? ar : (16.0 / 9.0);
+        item.fps = normalizeSequenceFps(obj.value(QStringLiteral("fps")).toDouble(30.0));
+        item.fpsText = obj.value(QStringLiteral("fpsText")).toString(QStringLiteral("-"));
+        item.durationMs = std::max<qint64>(0, static_cast<qint64>(obj.value(QStringLiteral("durationMs")).toDouble(0.0)));
+        item.durationText = obj.value(QStringLiteral("durationText")).toString(QStringLiteral("00:00:00:00"));
+        item.videoCodecText = obj.value(QStringLiteral("videoCodecText")).toString(QStringLiteral("-"));
+        item.audioCodecText = obj.value(QStringLiteral("audioCodecText")).toString(QStringLiteral("-"));
+        item.bitrateText = obj.value(QStringLiteral("bitrateText")).toString(QStringLiteral("-"));
+        item.fileSizeText = obj.value(QStringLiteral("fileSizeText")).toString(QStringLiteral("-"));
+        item.hasVideo = obj.value(QStringLiteral("hasVideo")).toBool(false);
+        item.missing = !QFileInfo::exists(item.sourcePath);
+        if (!item.sourcePath.isEmpty()) {
+            doc.mediaBin.push_back(std::move(item));
+        }
+    }
+
+    const QJsonObject tl = root.value(QStringLiteral("timeline")).toObject();
+    const QJsonArray tracksArr = tl.value(QStringLiteral("tracks")).toArray();
+    doc.tracks.clear();
+    for (int i = 0; i < tracksArr.size() && i < kMaxTracks; ++i) {
+        const QJsonObject tObj = tracksArr[i].toObject();
+        doc.tracks.push_back(TrackState{
+            tObj.value(QStringLiteral("visible")).toBool(true),
+            tObj.value(QStringLiteral("muted")).toBool(false)
+        });
+    }
+    const int declaredTracks = std::clamp(tl.value(QStringLiteral("trackCount")).toInt(static_cast<int>(doc.tracks.size())), 1, kMaxTracks);
+    while (static_cast<int>(doc.tracks.size()) < declaredTracks) {
+        doc.tracks.push_back(TrackState{});
+    }
+    if (doc.tracks.empty()) {
+        doc.tracks = { TrackState{}, TrackState{} };
+    }
+
+    int maxClipId = 0;
+    const QJsonArray clipsArr = tl.value(QStringLiteral("clips")).toArray();
+    doc.clips.reserve(static_cast<size_t>(clipsArr.size()));
+    for (const QJsonValue& val : clipsArr) {
+        if (!val.isObject()) continue;
+        const QJsonObject cObj = val.toObject();
+        TimelineClip c;
+        c.id = cObj.value(QStringLiteral("id")).toInt(0);
+        if (c.id <= 0) c.id = maxClipId + 1;
+        maxClipId = std::max(maxClipId, c.id);
+        c.trackIndex = std::clamp(cObj.value(QStringLiteral("trackIndex")).toInt(0), 0, static_cast<int>(doc.tracks.size()) - 1);
+        c.sourcePath = resolveMaybeRelativePath(projectDir, cObj.value(QStringLiteral("sourcePath")).toString());
+        c.fileName = cObj.value(QStringLiteral("fileName")).toString();
+        c.startMs = std::max<qint64>(0, static_cast<qint64>(cObj.value(QStringLiteral("startMs")).toDouble(0.0)));
+        c.inMs = std::max<qint64>(0, static_cast<qint64>(cObj.value(QStringLiteral("inMs")).toDouble(0.0)));
+        c.durationMs = std::max<qint64>(1, static_cast<qint64>(cObj.value(QStringLiteral("durationMs")).toDouble(1.0)));
+        c.outMs = std::max<qint64>(c.inMs + c.durationMs, static_cast<qint64>(cObj.value(QStringLiteral("outMs")).toDouble(static_cast<double>(c.inMs + c.durationMs))));
+        c.sourceDurationMs = std::max<qint64>(c.outMs, static_cast<qint64>(cObj.value(QStringLiteral("sourceDurationMs")).toDouble(static_cast<double>(c.outMs))));
+        const double ar = cObj.value(QStringLiteral("aspectRatio")).toDouble(16.0 / 9.0);
+        c.aspectRatio = (std::isfinite(ar) && ar > 0.05) ? ar : (16.0 / 9.0);
+        c.scale = std::clamp(cObj.value(QStringLiteral("scale")).toDouble(1.0), 0.1, 3.0);
+        c.offsetX = cObj.value(QStringLiteral("offsetX")).toDouble(0.0);
+        c.offsetY = cObj.value(QStringLiteral("offsetY")).toDouble(0.0);
+        c.opacity = std::clamp(cObj.value(QStringLiteral("opacity")).toDouble(1.0), 0.0, 1.0);
+        c.volume = std::clamp(cObj.value(QStringLiteral("volume")).toDouble(1.0), 0.0, 2.0);
+        c.missing = !QFileInfo::exists(c.sourcePath);
+        if (!c.sourcePath.isEmpty()) {
+            doc.clips.push_back(std::move(c));
+        }
+    }
+
+    doc.positionMs = std::max<qint64>(0, static_cast<qint64>(tl.value(QStringLiteral("positionMs")).toDouble(0.0)));
+    const int savedNextId = tl.value(QStringLiteral("nextClipId")).toInt(1);
+    doc.nextClipId = std::max(savedNextId, maxClipId + 1);
+
+    outDoc = std::move(doc);
+    return true;
+}
+
+ProjectSummary summaryFromDoc(const ProjectDocument& doc, const QString& filePath) {
+    ProjectSummary sum;
+    sum.id = doc.id.isEmpty() ? QFileInfo(filePath).dir().dirName() : doc.id;
+    sum.name = doc.name;
+    sum.projectFilePath = QDir::cleanPath(filePath);
+    sum.posterPath = resolvePosterPath(filePath, doc.posterFile);
+    sum.createdAt = doc.createdAt;
+    sum.updatedAt = doc.updatedAt;
+    sum.sequenceWidth = doc.sequenceWidth;
+    sum.sequenceHeight = doc.sequenceHeight;
+    sum.sequenceFps = doc.sequenceFps;
+    sum.sequenceBackground = doc.sequenceBackground;
+    sum.durationMs = computeClipsDuration(doc.clips);
+    sum.clipCount = static_cast<int>(doc.clips.size());
+    return sum;
+}
+
+bool writeBytesAtomic(const QString& filePath, const QByteArray& bytes, QString& errorOut) {
+    const QFileInfo fi(filePath);
+    if (!QDir().mkpath(fi.absolutePath())) {
+        errorOut = QStringLiteral("Failed to create directory");
+        return false;
+    }
+    QSaveFile file(filePath);
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        errorOut = file.errorString();
+        return false;
+    }
+    if (file.write(bytes) != bytes.size()) {
+        file.cancelWriting();
+        errorOut = QStringLiteral("Failed to write full file");
+        return false;
+    }
+    if (!file.commit()) {
+        errorOut = file.errorString();
+        return false;
+    }
+    return true;
+}
+
+}
+
+QString normalizeSequenceBackground(const QString& bg) {
+    const QString trimmed = bg.trimmed().toLower();
+    if (trimmed == QStringLiteral("transparent")) {
+        return QStringLiteral("transparent");
+    }
+    if (trimmed.size() == 7 && trimmed[0] == QLatin1Char('#')) {
+        bool validHex = true;
+        for (int i = 1; i < 7; ++i) {
+            const ushort ch = trimmed[i].unicode();
+            const bool isHex = (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f');
+            if (!isHex) {
+                validHex = false;
+                break;
+            }
+        }
+        if (validHex) return trimmed;
+    }
+    return QStringLiteral("#000000");
+}
+
+QString defaultProjectsRoot() {
+    const QByteArray envLocal = qgetenv("LOCALAPPDATA");
+    if (!envLocal.isEmpty()) {
+        return QDir::cleanPath(QString::fromLocal8Bit(envLocal) + QStringLiteral("/Cernia/Projects"));
+    }
+    const QString fallback = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
+    return QDir::cleanPath(fallback + QStringLiteral("/Projects"));
+}
+
+QString registryFilePath() {
+    const QByteArray envLocal = qgetenv("LOCALAPPDATA");
+    if (!envLocal.isEmpty()) {
+        return QDir::cleanPath(QString::fromLocal8Bit(envLocal) + QStringLiteral("/Cernia/recent_projects.json"));
+    }
+    const QString fallback = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
+    return QDir::cleanPath(fallback + QStringLiteral("/recent_projects.json"));
+}
+
+QString sanitizeSafeName(const QString& name) {
+    QString out;
+    out.reserve(name.size());
+    for (QChar ch : name) {
+        const ushort u = ch.unicode();
+        if ((u >= 'a' && u <= 'z') || (u >= 'A' && u <= 'Z') || (u >= '0' && u <= '9') || u == '-' || u == '_') {
+            out.append(ch);
+        } else if (ch.isSpace()) {
+            if (!out.isEmpty() && out.back() != QLatin1Char('_')) out.append(QLatin1Char('_'));
+        }
+    }
+    while (out.endsWith(QLatin1Char('_'))) out.chop(1);
+    return out.isEmpty() ? QStringLiteral("cernia_project") : out.left(48);
+}
+
+bool saveProjectDocument(const ProjectDocument& doc, const QString& filePath, QString& errorOut) {
+    if (filePath.trimmed().isEmpty()) {
+        errorOut = QStringLiteral("Project file path is empty");
+        return false;
+    }
+    const QByteArray payload = QJsonDocument(serializeDocument(doc)).toJson(QJsonDocument::Indented);
+    return writeBytesAtomic(filePath, payload, errorOut);
+}
+
+bool loadProjectDocument(const QString& filePath, ProjectDocument& outDoc, QString& errorOut) {
+    QFile file(filePath);
+    if (!file.exists()) {
+        errorOut = QStringLiteral("Project file does not exist");
+        return false;
+    }
+    if (!file.open(QIODevice::ReadOnly)) {
+        errorOut = QStringLiteral("Unable to open project file: %1").arg(file.errorString());
+        return false;
+    }
+    const QByteArray bytes = file.readAll();
+    file.close();
+    return deserializeDocument(bytes, QFileInfo(filePath).absolutePath(), outDoc, errorOut);
+}
+
+ProjectStore::ProjectStore(QString rootDir, QString registryPath)
+    : rootDir_(rootDir.isEmpty() ? defaultProjectsRoot() : QDir::cleanPath(rootDir))
+    , registryPath_(registryPath.isEmpty() ? registryFilePath() : QDir::cleanPath(std::move(registryPath))) {
+    const bool useRegistryDefaultRoot = rootDir.isEmpty();
+    loadRegistry();
+    if (!useRegistryDefaultRoot) {
+        rootDir_ = QDir::cleanPath(rootDir);
+    }
+    QDir().mkpath(rootDir_);
+}
+
+void ProjectStore::loadRegistry() {
+    recentEntries_.clear();
+    QFile f(registryPath_);
+    if (!f.exists() || !f.open(QIODevice::ReadOnly)) return;
+    const QJsonDocument doc = QJsonDocument::fromJson(f.readAll());
+    if (!doc.isObject()) return;
+    const QJsonObject root = doc.object();
+
+    const QString savedDefault = root.value(QStringLiteral("defaultProjectsRoot")).toString();
+    if (!savedDefault.trimmed().isEmpty() && QFileInfo(savedDefault).isAbsolute()) {
+        rootDir_ = QDir::cleanPath(savedDefault);
+    }
+
+    const QJsonArray arr = root.value(QStringLiteral("entries")).toArray();
+    for (const QJsonValue& val : arr) {
+        if (!val.isObject()) continue;
+        const QJsonObject o = val.toObject();
+        RecentProjectEntry e;
+        e.id = o.value(QStringLiteral("id")).toString();
+        e.projectFilePath = QDir::cleanPath(o.value(QStringLiteral("projectFilePath")).toString());
+        e.lastOpenedAt = o.value(QStringLiteral("lastOpenedAt")).toString();
+        if (!e.projectFilePath.isEmpty()) {
+            recentEntries_.push_back(std::move(e));
+        }
+    }
+}
+
+void ProjectStore::saveRegistry() const {
+    QJsonObject root;
+    root.insert(QStringLiteral("defaultProjectsRoot"), rootDir_);
+    QJsonArray arr;
+    for (const auto& e : recentEntries_) {
+        QJsonObject o;
+        o.insert(QStringLiteral("id"), e.id);
+        o.insert(QStringLiteral("projectFilePath"), e.projectFilePath);
+        o.insert(QStringLiteral("lastOpenedAt"), e.lastOpenedAt);
+        arr.append(o);
+    }
+    root.insert(QStringLiteral("entries"), arr);
+    QString err;
+    writeBytesAtomic(registryPath_, QJsonDocument(root).toJson(QJsonDocument::Indented), err);
+}
+
+void ProjectStore::setDefaultSaveDir(const QString& dirPath) {
+    if (dirPath.trimmed().isEmpty()) return;
+    const QString clean = QDir::cleanPath(dirPath);
+    if (!QDir().mkpath(clean)) return;
+    rootDir_ = clean;
+    saveRegistry();
+}
+
+void ProjectStore::registerProjectFile(const QString& id, const QString& projectFilePath) {
+    if (projectFilePath.trimmed().isEmpty()) return;
+    const QString clean = QDir::cleanPath(projectFilePath);
+    const QString key = canonicalCompareKey(clean);
+    const QString now = nowIsoUtc();
+
+    for (auto& e : recentEntries_) {
+        if (canonicalCompareKey(e.projectFilePath) == key) {
+            e.id = id.isEmpty() ? e.id : id;
+            e.projectFilePath = clean;
+            e.lastOpenedAt = now;
+            saveRegistry();
+            return;
+        }
+    }
+    recentEntries_.push_back(RecentProjectEntry{id, clean, now});
+    saveRegistry();
+}
+
+void ProjectStore::removeRecentEntry(const QString& projectIdOrPath) {
+    if (projectIdOrPath.isEmpty()) return;
+    const QString pathKey = canonicalCompareKey(projectIdOrPath);
+    const size_t before = recentEntries_.size();
+    recentEntries_.erase(
+        std::remove_if(recentEntries_.begin(), recentEntries_.end(), [&](const RecentProjectEntry& e) {
+            return e.id == projectIdOrPath || canonicalCompareKey(e.projectFilePath) == pathKey;
+        }),
+        recentEntries_.end());
+    if (recentEntries_.size() != before) {
+        saveRegistry();
+    }
+}
+
+bool ProjectStore::isValidProjectId(const QString& projectId) const {
+    if (projectId.isEmpty() || projectId == QStringLiteral(".") || projectId == QStringLiteral("..")) {
+        return false;
+    }
+    if (projectId.contains(QLatin1Char('/')) || projectId.contains(QLatin1Char('\\')) || projectId.contains(QLatin1Char(':'))) {
+        return false;
+    }
+    if (projectId.contains(QStringLiteral(".."))) {
+        return false;
+    }
+    return true;
+}
+
+QString ProjectStore::projectDirForId(const QString& projectId) const {
+    QString fp;
+    if (findProjectFilePath(projectId, fp)) {
+        return QFileInfo(fp).absolutePath();
+    }
+    if (!isValidProjectId(projectId)) return {};
+    return QDir::cleanPath(rootDir_ + QLatin1Char('/') + projectId);
+}
+
+QString ProjectStore::projectFilePathForId(const QString& projectId) const {
+    if (!isValidProjectId(projectId)) return {};
+    return QDir::cleanPath(rootDir_ + QLatin1Char('/') + projectId + QStringLiteral("/project.cernia"));
+}
+
+QString ProjectStore::posterFilePathForId(const QString& projectId) const {
+    const QString dir = projectDirForId(projectId);
+    if (dir.isEmpty()) return {};
+    return QDir::cleanPath(dir + QStringLiteral("/poster.jpg"));
+}
+
+bool ProjectStore::isPathStrictlyInsideRoot(const QString& dirPath) const {
+    if (dirPath.isEmpty()) return false;
+    const QFileInfo dirInfo(dirPath);
+    if (!dirInfo.exists() || dirInfo.isSymLink()) return false;
+    const QString canonRoot = QFileInfo(rootDir_).canonicalFilePath();
+    const QString canonDir = dirInfo.canonicalFilePath();
+    if (canonRoot.isEmpty() || canonDir.isEmpty()) return false;
+    if (canonDir.compare(canonRoot, Qt::CaseInsensitive) == 0) return false;
+    const QString prefix = canonRoot.endsWith(QLatin1Char('/')) ? canonRoot : (canonRoot + QLatin1Char('/'));
+    return canonDir.startsWith(prefix, Qt::CaseInsensitive);
+}
+
+bool ProjectStore::isSafeToDeleteProjectDir(const QString& dirPath) const {
+    if (dirPath.isEmpty()) return false;
+    const QFileInfo info(dirPath);
+    if (!info.exists() || !info.isDir() || info.isSymLink()) return false;
+    const QString canonDir = info.canonicalFilePath();
+    if (canonDir.isEmpty()) return false;
+
+    const QDir d(canonDir);
+    if (d.isRoot()) return false;
+
+    const QStringList protectedDirs = {
+        QFileInfo(rootDir_).canonicalFilePath(),
+        QFileInfo(QStandardPaths::writableLocation(QStandardPaths::HomeLocation)).canonicalFilePath(),
+        QFileInfo(QStandardPaths::writableLocation(QStandardPaths::DesktopLocation)).canonicalFilePath(),
+        QFileInfo(QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation)).canonicalFilePath(),
+        QFileInfo(QStandardPaths::writableLocation(QStandardPaths::DownloadLocation)).canonicalFilePath(),
+    };
+    for (const QString& p : protectedDirs) {
+        if (!p.isEmpty() && canonDir.compare(p, Qt::CaseInsensitive) == 0) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool ProjectStore::findProjectFilePath(const QString& projectId, QString& outFilePath) const {
+    if (projectId.isEmpty()) return false;
+    for (const auto& e : recentEntries_) {
+        if (e.id == projectId && QFileInfo::exists(e.projectFilePath)) {
+            outFilePath = e.projectFilePath;
+            return true;
+        }
+    }
+    if (isValidProjectId(projectId)) {
+        const QString direct = projectFilePathForId(projectId);
+        if (QFileInfo::exists(direct)) {
+            outFilePath = direct;
+            return true;
+        }
+        const QDir root(rootDir_);
+        const QFileInfoList dirs = root.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot | QDir::NoSymLinks);
+        for (const QFileInfo& info : dirs) {
+            const QString fp = QDir::cleanPath(info.absoluteFilePath() + QStringLiteral("/project.cernia"));
+            if (!QFileInfo::exists(fp)) continue;
+            ProjectDocument doc;
+            QString err;
+            if (loadProjectDocument(fp, doc, err) && doc.id == projectId) {
+                outFilePath = fp;
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+std::vector<ProjectSummary> ProjectStore::listProjects() const {
+    std::vector<ProjectSummary> out;
+    std::unordered_set<std::string> seenCanon;
+
+    auto tryAdd = [&](const QString& filePath) {
+        if (!QFileInfo::exists(filePath)) return;
+        const std::string key = canonicalCompareKey(filePath).toStdString();
+        if (seenCanon.count(key) > 0) return;
+
+        ProjectDocument doc;
+        QString err;
+        if (!loadProjectDocument(filePath, doc, err)) return;
+        seenCanon.insert(key);
+        out.push_back(summaryFromDoc(doc, filePath));
+    };
+
+    QDir root(rootDir_);
+    if (root.exists()) {
+        const QFileInfoList dirs = root.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot | QDir::NoSymLinks);
+        for (const QFileInfo& info : dirs) {
+            tryAdd(QDir::cleanPath(info.absoluteFilePath() + QStringLiteral("/project.cernia")));
+        }
+    }
+
+    for (const auto& e : recentEntries_) {
+        tryAdd(e.projectFilePath);
+    }
+
+    std::sort(out.begin(), out.end(), [](const ProjectSummary& a, const ProjectSummary& b) {
+        return a.updatedAt > b.updatedAt;
+    });
+    return out;
+}
+
+bool ProjectStore::createProject(
+    const QString& name,
+    int width,
+    int height,
+    double fps,
+    const QString& background,
+    const QString& saveDir,
+    ProjectDocument& outDoc,
+    QString& outPath,
+    QString& errorOut) {
+    const QString targetRoot = saveDir.trimmed().isEmpty() ? rootDir_ : QDir::cleanPath(saveDir.trimmed());
+    if (!QDir().mkpath(targetRoot)) {
+        errorOut = QStringLiteral("Failed to create save directory");
+        return false;
+    }
+
+    ProjectDocument doc;
+    doc.schemaVersion = kSchemaVersion;
+    doc.id = generateProjectId();
+    doc.name = name.trimmed().isEmpty() ? QStringLiteral("Untitled Project") : name.trimmed();
+    doc.createdAt = nowIsoUtc();
+    doc.updatedAt = doc.createdAt;
+    doc.posterFile = QStringLiteral("poster.jpg");
+    doc.sequenceWidth = std::max(128, std::min(7680, (width / 2) * 2));
+    doc.sequenceHeight = std::max(128, std::min(4320, (height / 2) * 2));
+    doc.sequenceFps = normalizeSequenceFps(fps);
+    doc.sequenceBackground = normalizeSequenceBackground(background);
+    doc.tracks = { TrackState{}, TrackState{} };
+
+    const QString folderName = QStringLiteral("cernia_") + doc.id.right(8);
+    const QString filePath = QDir::cleanPath(targetRoot + QLatin1Char('/') + folderName + QStringLiteral("/project.cernia"));
+    if (!saveProjectDocument(doc, filePath, errorOut)) {
+        return false;
+    }
+
+    registerProjectFile(doc.id, filePath);
+    outDoc = std::move(doc);
+    outPath = filePath;
+    return true;
+}
+
+bool ProjectStore::createProject(
+    const QString& name,
+    int width,
+    int height,
+    double fps,
+    ProjectDocument& outDoc,
+    QString& outPath,
+    QString& errorOut) {
+    return createProject(name, width, height, fps, QStringLiteral("#000000"), rootDir_, outDoc, outPath, errorOut);
+}
+
+bool ProjectStore::renameProject(const QString& projectId, const QString& newName, QString& errorOut) {
+    const QString trimmed = newName.trimmed();
+    if (trimmed.isEmpty()) {
+        errorOut = QStringLiteral("Project name cannot be empty");
+        return false;
+    }
+    QString filePath;
+    if (!findProjectFilePath(projectId, filePath)) {
+        errorOut = QStringLiteral("Project not found");
+        return false;
+    }
+    ProjectDocument doc;
+    if (!loadProjectDocument(filePath, doc, errorOut)) {
+        return false;
+    }
+    doc.name = trimmed;
+    doc.updatedAt = nowIsoUtc();
+    return saveProjectDocument(doc, filePath, errorOut);
+}
+
+bool ProjectStore::duplicateProject(const QString& projectId, ProjectSummary& outSummary, QString& errorOut) {
+    QString srcFile;
+    if (!findProjectFilePath(projectId, srcFile)) {
+        errorOut = QStringLiteral("Project not found");
+        return false;
+    }
+    ProjectDocument doc;
+    if (!loadProjectDocument(srcFile, doc, errorOut)) {
+        return false;
+    }
+
+    const QString srcPoster = resolvePosterPath(srcFile, doc.posterFile);
+    doc.id = generateProjectId();
+    doc.name = doc.name + QStringLiteral(" (Copy)");
+    doc.createdAt = nowIsoUtc();
+    doc.updatedAt = doc.createdAt;
+
+    const QString folderName = QStringLiteral("cernia_") + generateShortId();
+    QDir srcParent = QFileInfo(srcFile).dir();
+    srcParent.cdUp();
+    QString dstFile = QDir::cleanPath(srcParent.absolutePath() + QLatin1Char('/') + folderName + QStringLiteral("/project.cernia"));
+    if (!saveProjectDocument(doc, dstFile, errorOut)) {
+        dstFile = QDir::cleanPath(rootDir_ + QLatin1Char('/') + folderName + QStringLiteral("/project.cernia"));
+        if (!saveProjectDocument(doc, dstFile, errorOut)) {
+            return false;
+        }
+    }
+
+    if (!srcPoster.isEmpty()) {
+        const QString dstPoster = QDir(QFileInfo(dstFile).absolutePath()).filePath(doc.posterFile);
+        QFile::copy(srcPoster, dstPoster);
+    }
+
+    registerProjectFile(doc.id, dstFile);
+    outSummary = summaryFromDoc(doc, dstFile);
+    return true;
+}
+
+bool ProjectStore::deleteProject(const QString& projectId, QString& errorOut) {
+    return deleteProject(projectId, true, errorOut);
+}
+
+bool ProjectStore::deleteProject(const QString& projectId, bool deleteFiles, QString& errorOut) {
+    if (!deleteFiles) {
+        removeRecentEntry(projectId);
+        return true;
+    }
+
+    QString filePath;
+    if (!findProjectFilePath(projectId, filePath)) {
+        if (!isValidProjectId(projectId)) {
+            errorOut = QStringLiteral("Refused to delete invalid project id");
+            return false;
+        }
+        errorOut = QStringLiteral("Project not found");
+        return false;
+    }
+
+    const QString dirPath = QFileInfo(filePath).absolutePath();
+    if (!isSafeToDeleteProjectDir(dirPath)) {
+        errorOut = QStringLiteral("Refused to delete protected or symlinked directory");
+        return false;
+    }
+
+    // Remove only known Cernia project files, then rmdir if the folder is now empty.
+    QFile::remove(filePath);
+    QFile::remove(QDir(dirPath).filePath(QStringLiteral("poster.jpg")));
+    QFile::remove(QDir(dirPath).filePath(QStringLiteral("poster.png")));
+    QDir parent = QFileInfo(dirPath).dir();
+    parent.rmdir(QFileInfo(dirPath).fileName());
+
+    removeRecentEntry(projectId);
+    removeRecentEntry(filePath);
+    return true;
+}
+
+bool ProjectStore::exportProjectPackage(
+    const QString& sourceProjectFilePath,
+    const QString& targetDir,
+    bool portableBundle,
+    QString& outExportPath,
+    QString& errorOut) {
+    ProjectDocument doc;
+    if (!loadProjectDocument(sourceProjectFilePath, doc, errorOut)) {
+        return false;
+    }
+
+    const QString safeName = sanitizeSafeName(doc.name);
+    const QString srcPoster = resolvePosterPath(sourceProjectFilePath, doc.posterFile);
+
+    if (!portableBundle) {
+        const QString outFile = QDir::cleanPath(targetDir + QLatin1Char('/') + safeName + QStringLiteral(".cernia"));
+        if (!saveProjectDocument(doc, outFile, errorOut)) {
+            return false;
+        }
+        if (!srcPoster.isEmpty()) {
+            const QString dstPoster = QDir(targetDir).filePath(doc.posterFile);
+            if (canonicalCompareKey(srcPoster) != canonicalCompareKey(dstPoster)) {
+                QFile::remove(dstPoster);
+                QFile::copy(srcPoster, dstPoster);
+            }
+        }
+        outExportPath = outFile;
+        return true;
+    }
+
+    const QString bundleDir = QDir::cleanPath(targetDir + QLatin1Char('/') + safeName + QStringLiteral("_bundle"));
+    const QString mediaDir = QDir::cleanPath(bundleDir + QStringLiteral("/media"));
+    if (!QDir().mkpath(mediaDir)) {
+        errorOut = QStringLiteral("Failed to create export bundle directory");
+        return false;
+    }
+
+    std::unordered_map<std::string, QString> pathToRel;
+    std::unordered_set<std::string> usedNames;
+    int prefixCounter = 1;
+
+    auto mapAndCopy = [&](const QString& absPath) -> QString {
+        if (absPath.isEmpty() || !QFileInfo::exists(absPath)) return absPath;
+        const std::string srcKey = canonicalCompareKey(absPath).toStdString();
+        auto found = pathToRel.find(srcKey);
+        if (found != pathToRel.end()) return found->second;
+
+        const QString baseName = QFileInfo(absPath).fileName();
+        QString targetName = baseName;
+        while (usedNames.count(targetName.toLower().toStdString()) > 0) {
+            targetName = QStringLiteral("%1_%2").arg(prefixCounter++, 2, 10, QLatin1Char('0')).arg(baseName);
+        }
+        usedNames.insert(targetName.toLower().toStdString());
+
+        const QString dstPath = QDir(mediaDir).filePath(targetName);
+        if (canonicalCompareKey(absPath) != canonicalCompareKey(dstPath)) {
+            QFile::remove(dstPath);
+            if (!QFile::copy(absPath, dstPath)) {
+                return absPath;
+            }
+        }
+        const QString rel = QStringLiteral("media/") + targetName;
+        pathToRel.emplace(srcKey, rel);
+        return rel;
+    };
+
+    for (auto& m : doc.mediaBin) {
+        m.sourcePath = mapAndCopy(m.sourcePath);
+    }
+    for (auto& c : doc.clips) {
+        c.sourcePath = mapAndCopy(c.sourcePath);
+    }
+
+    if (!srcPoster.isEmpty()) {
+        const QString dstPoster = QDir(bundleDir).filePath(doc.posterFile);
+        QFile::remove(dstPoster);
+        QFile::copy(srcPoster, dstPoster);
+    }
+
+    const QString outFile = QDir::cleanPath(bundleDir + QStringLiteral("/project.cernia"));
+    if (!saveProjectDocument(doc, outFile, errorOut)) {
+        return false;
+    }
+    outExportPath = bundleDir;
+    return true;
+}
+
+}

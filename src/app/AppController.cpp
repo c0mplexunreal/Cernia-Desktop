@@ -1,0 +1,1801 @@
+#include "app/AppController.h"
+
+#include "media/EncoderDetector.h"
+#include "media/MediaProbe.h"
+#include "render/FilmstripImageProvider.h"
+#include "render/ThumbnailImageProvider.h"
+#include "render/VideoPreviewItem.h"
+
+#include <QDateTime>
+#include <QDesktopServices>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QImage>
+#include <QMetaObject>
+#include <QVariantMap>
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <memory>
+
+namespace {
+
+QString formatBitrate(int64_t bps) {
+    if (bps <= 0) return QStringLiteral("-");
+    if (bps >= 1'000'000) return QStringLiteral("%1 Mbps").arg(static_cast<double>(bps) / 1'000'000.0, 0, 'f', 2);
+    return QStringLiteral("%1 kbps").arg(static_cast<double>(bps) / 1'000.0, 0, 'f', 0);
+}
+
+QString formatBytes(int64_t bytes) {
+    if (bytes <= 0) return QStringLiteral("-");
+    constexpr double kKB = 1024.0;
+    constexpr double kMB = kKB * 1024.0;
+    constexpr double kGB = kMB * 1024.0;
+    const double d = static_cast<double>(bytes);
+    if (d >= kGB) return QStringLiteral("%1 GB").arg(d / kGB, 0, 'f', 2);
+    if (d >= kMB) return QStringLiteral("%1 MB").arg(d / kMB, 0, 'f', 1);
+    if (d >= kKB) return QStringLiteral("%1 KB").arg(d / kKB, 0, 'f', 1);
+    return QStringLiteral("%1 B").arg(bytes);
+}
+
+QString normalizePathKey(const QString& path) {
+    return QDir::cleanPath(QDir::fromNativeSeparators(path)).toLower();
+}
+
+QImage wrapFrameZeroCopy(const cernia::media::DecodedFrame& frame) {
+    if (!frame.rgba || frame.width <= 0 || frame.height <= 0) return {};
+    auto* holder = new std::shared_ptr<std::vector<uint8_t>>(frame.rgba);
+    return QImage(
+        (*holder)->data(),
+        frame.width,
+        frame.height,
+        frame.width * 4,
+        QImage::Format_RGBA8888,
+        [](void* ptr) { delete static_cast<std::shared_ptr<std::vector<uint8_t>>*>(ptr); },
+        holder);
+}
+
+}
+
+AppController::AppController(QObject* parent)
+    : QObject(parent)
+    , audioMixer_(&audioOutput_, timelineModel_.liveTrackFlags())
+    , thumbnailWorker_([this](const std::string& utf8Path, cernia::media::DecodedFrame&& frame) {
+          QImage img = wrapFrameZeroCopy(frame);
+          const QString pathKey = normalizePathKey(QString::fromUtf8(utf8Path.data(), static_cast<qsizetype>(utf8Path.size())));
+          QMetaObject::invokeMethod(
+              this,
+              [this, pathKey, img = std::move(img)]() {
+                  if (!thumbnailProvider_ || img.isNull()) return;
+                  for (auto& entry : mediaBin_) {
+                      if (entry.pathKey == pathKey) {
+                          thumbnailProvider_->setThumbnail(entry.thumbId, img);
+                          entry.thumbnailRev += 1;
+                          entry.thumbnailUrl = QStringLiteral("image://thumbs/%1?v=%2")
+                                                   .arg(entry.thumbId)
+                                                   .arg(entry.thumbnailRev);
+                          emit mediaBinChanged();
+                          break;
+                      }
+                  }
+              },
+              Qt::QueuedConnection);
+      })
+    , filmstripWorker_([this](const QString& key, cernia::media::DecodedFrame&& frame) {
+          QImage img = wrapFrameZeroCopy(frame);
+          QMetaObject::invokeMethod(
+              this,
+              [this, key, img = std::move(img)]() {
+                  if (!filmstripProvider_ || img.isNull()) return;
+                  filmstripProvider_->putTile(key, img);
+                  if (!filmstripNotifyTimer_.isActive()) {
+                      filmstripNotifyTimer_.start();
+                  }
+              },
+              Qt::QueuedConnection);
+      }) {
+    renderer_.initialize();
+    audioOutput_.initialize();
+    gpuAdapterName_ = QString::fromStdString(renderer_.adapterName());
+    renderBackendName_ = QString::fromStdString(renderer_.backendName());
+    audioBackendName_ = QString::fromStdString(audioOutput_.backendName());
+    reprobeHardware();
+
+    filmstripNotifyTimer_.setSingleShot(true);
+    filmstripNotifyTimer_.setInterval(32);
+    connect(&filmstripNotifyTimer_, &QTimer::timeout, this, [this]() {
+        filmstripRevision_ += 1;
+        emit filmstripRevisionChanged();
+    });
+
+    playbackTimer_.setInterval(16);
+    connect(&playbackTimer_, &QTimer::timeout, this, &AppController::onPlaybackTick);
+
+    autoSaveTimer_.setSingleShot(true);
+    autoSaveTimer_.setInterval(5000);
+    connect(&autoSaveTimer_, &QTimer::timeout, this, [this]() {
+        if (appMode_ == QStringLiteral("editor") && isDirty_ && !loadingProject_) {
+            saveCurrentProject();
+        }
+    });
+
+    connect(&timelineModel_, &TimelineModel::timelineChanged, this, [this]() {
+        emit selectedClipInfoChanged();
+        emit playbackChanged();
+        markDirty();
+        if (previewMode_ != QStringLiteral("program")) return;
+
+        if (timelineModel_.count() == 0) {
+            pauseInternal(false);
+            clearPreview();
+            return;
+        }
+        if (isPlaying_) {
+            resyncLivePlayback();
+        } else {
+            refreshScrubPreview();
+        }
+    });
+
+    connect(&timelineModel_, &TimelineModel::clipVisualPropsChanged, this, [this]() {
+        emit selectedClipInfoChanged();
+        markDirty();
+        if (previewMode_ == QStringLiteral("program")) {
+            if (isPlaying_) {
+                pushProgramLayersToPreview();
+            } else {
+                refreshScrubPreview();
+            }
+        }
+    });
+
+    connect(&timelineModel_, &TimelineModel::trackStateChanged, this, [this]() {
+        markDirty();
+    });
+    connect(&timelineModel_, &TimelineModel::trackCountChanged, this, [this]() {
+        markDirty();
+    });
+    connect(this, &AppController::sequenceSettingsChanged, this, [this]() {
+        markDirty();
+    });
+
+    connect(&timelineModel_, &TimelineModel::selectedClipIdChanged, this, [this]() {
+        emit selectedClipInfoChanged();
+    });
+    connect(&timelineModel_, &TimelineModel::positionMsChanged, this, [this]() {
+        emit playbackChanged();
+    });
+    connect(&timelineModel_, &TimelineModel::isPlayingChanged, this, [this]() {
+        emit playbackChanged();
+    });
+
+    refreshProjectList();
+}
+
+AppController::~AppController() {
+    autoSaveTimer_.stop();
+    playbackTimer_.stop();
+    if (exportThread_.joinable()) {
+        exportThread_.join();
+    }
+    filmstripNotifyTimer_.stop();
+    filmstripWorker_.stop();
+    filmstripProvider_ = nullptr;
+    thumbnailProvider_ = nullptr;
+    thumbnailWorker_.stop();
+    audioMixer_.stop();
+    audioOutput_.shutdown();
+    for (auto& dec : trackDecoders_) {
+        if (dec) dec->stop();
+    }
+}
+
+cernia::media::FrameDecoder& AppController::ensureTrackDecoder(int trackIndex) {
+    const int idx = std::clamp(trackIndex, 0, kMaxTracks - 1);
+    auto& slot = trackDecoders_[static_cast<size_t>(idx)];
+    if (!slot) {
+        slot = std::make_unique<cernia::media::FrameDecoder>(
+            [this, idx](cernia::media::DecodedFrame&& frame) {
+                QImage img = wrapFrameZeroCopy(frame);
+                const uint64_t gen = frame.generation;
+                const uint64_t fid = frame.frameId;
+                QMetaObject::invokeMethod(
+                    this,
+                    [this, idx, img = std::move(img), gen, fid]() {
+                        if (isPlaying_ || gen != activeScrubGens_[static_cast<size_t>(idx)] || !previewItem_) return;
+                        cachedTrackFrames_[static_cast<size_t>(idx)] = CachedTrackFrame{img, fid};
+                        setPreviewError({});
+                        if (previewMode_ == QStringLiteral("program")) {
+                            pushProgramLayersToPreview();
+                        } else if (idx == 0) {
+                            PreviewLayer layer{0, img, fid, 1.0, 0.0, 0.0, 1.0};
+                            previewItem_->setLayers({std::move(layer)});
+                        }
+                    },
+                    Qt::QueuedConnection);
+            },
+            [this, idx](const std::string& err, uint64_t gen) {
+                const QString msg = QString::fromStdString(err);
+                QMetaObject::invokeMethod(
+                    this,
+                    [this, idx, msg, gen]() {
+                        if (gen != activeScrubGens_[static_cast<size_t>(idx)] &&
+                            gen != activePlaybackGens_[static_cast<size_t>(idx)]) {
+                            return;
+                        }
+                        if (msg.startsWith(QStringLiteral("EOF"))) return;
+                        setPreviewError(msg);
+                    },
+                    Qt::QueuedConnection);
+            },
+            sharedFrameId_);
+    }
+    return *slot;
+}
+
+void AppController::setThumbnailProvider(ThumbnailImageProvider* provider) {
+    thumbnailProvider_ = provider;
+}
+
+void AppController::detachThumbnailProvider() {
+    thumbnailProvider_ = nullptr;
+}
+
+void AppController::setFilmstripProvider(FilmstripImageProvider* provider) {
+    filmstripProvider_ = provider;
+}
+
+void AppController::detachFilmstripProvider() {
+    filmstripNotifyTimer_.stop();
+    filmstripWorker_.stop();
+    filmstripProvider_ = nullptr;
+}
+
+QString AppController::formatTimecode(qint64 ms) const {
+    return formatSmpteTimecode(ms, sequenceFps_);
+}
+
+QString AppController::formatRulerTimecode(qint64 ms, bool includeHours, bool includeFrames) const {
+    return ::formatRulerTimecode(ms, sequenceFps_, includeHours, includeFrames);
+}
+
+void AppController::markDirty() {
+    if (appMode_ != QStringLiteral("editor") || loadingProject_) return;
+    const bool changed = !isDirty_ || !saveStatusText_.isEmpty();
+    isDirty_ = true;
+    saveStatusText_.clear();
+    if (changed) emit saveStateChanged();
+    autoSaveTimer_.start();
+}
+
+void AppController::teardownEditorSession() {
+    autoSaveTimer_.stop();
+    pauseInternal(false);
+    filmstripNotifyTimer_.stop();
+    filmstripWorker_.cancelAll();
+    if (filmstripProvider_) filmstripProvider_->clear();
+    if (thumbnailProvider_) thumbnailProvider_->clear();
+    clearPreview();
+    mediaBin_.clear();
+    selectedBinIndex_ = -1;
+    sourcePositionMs_ = 0;
+    errorMessage_.clear();
+    timelineModel_.loadProjectState({ TrackState{}, TrackState{} }, {}, 0, 1);
+    applyInspectorFromBinIndex(-1);
+    emit mediaBinChanged();
+    emit playbackChanged();
+}
+
+void AppController::savePosterForCurrentProject(const QString& projectFilePath, const QString& posterFile) {
+    if (projectFilePath.isEmpty() || posterFile.isEmpty()) return;
+    QImage candidate;
+    if (previewMode_ == QStringLiteral("program")) {
+        const auto stack = timelineModel_.clipStackAtPosition(timelineModel_.positionMs());
+        if (!stack.empty()) {
+            const int topTrack = stack.back().trackIndex;
+            if (topTrack >= 0 && topTrack < kMaxTracks) {
+                candidate = cachedTrackFrames_[static_cast<size_t>(topTrack)].image;
+            }
+        }
+    }
+    if (candidate.isNull() && thumbnailProvider_) {
+        for (const auto& e : mediaBin_) {
+            if (!e.hasVideo || e.missing) continue;
+            QSize sz;
+            QImage thumb = thumbnailProvider_->requestImage(e.thumbId, &sz, QSize());
+            if (!thumb.isNull()) {
+                candidate = std::move(thumb);
+                break;
+            }
+        }
+    }
+    if (candidate.isNull()) return;
+    const QImage scaled = candidate.scaled(320, 180, Qt::KeepAspectRatioByExpanding, Qt::SmoothTransformation)
+                              .copy(QRect(0, 0, 320, 180).intersected(QRect(0, 0, candidate.width(), candidate.height())));
+    const QString posterPath = QDir(QFileInfo(projectFilePath).absolutePath()).filePath(posterFile);
+    (scaled.isNull() ? candidate : scaled).save(posterPath, "JPG", 85);
+}
+
+cernia::project::ProjectDocument AppController::buildCurrentDocument() const {
+    cernia::project::ProjectDocument doc;
+    doc.schemaVersion = cernia::project::kSchemaVersion;
+    doc.id = currentProjectId_;
+    doc.name = projectName_;
+    doc.createdAt = currentCreatedAt_.isEmpty()
+                        ? QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs)
+                        : currentCreatedAt_;
+    doc.updatedAt = QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs);
+    doc.posterFile = currentPosterFile_.isEmpty() ? QStringLiteral("poster.jpg") : currentPosterFile_;
+    doc.sequenceWidth = sequenceWidth_;
+    doc.sequenceHeight = sequenceHeight_;
+    doc.sequenceFps = sequenceFps_;
+    doc.sequenceBackground = sequenceBackground_;
+    doc.positionMs = timelineModel_.positionMs();
+    doc.nextClipId = timelineModel_.nextClipId();
+    doc.tracks = timelineModel_.trackStates();
+    doc.clips = timelineModel_.allClips();
+
+    doc.mediaBin.reserve(mediaBin_.size());
+    for (const auto& e : mediaBin_) {
+        cernia::project::ProjectMediaItem m;
+        m.sourcePath = e.filePath;
+        m.fileName = e.fileName;
+        m.containerFormat = e.containerFormat;
+        m.containerLongName = e.containerLongName;
+        m.resolutionText = e.resolutionText;
+        m.aspectRatio = e.aspectRatio;
+        m.fps = e.fps;
+        m.fpsText = e.fpsText;
+        m.durationMs = e.durationMs;
+        m.durationText = e.durationText;
+        m.videoCodecText = e.videoCodecText;
+        m.audioCodecText = e.audioCodecText;
+        m.bitrateText = e.bitrateText;
+        m.fileSizeText = e.fileSizeText;
+        m.hasVideo = e.hasVideo;
+        m.missing = e.missing;
+        doc.mediaBin.push_back(std::move(m));
+    }
+    return doc;
+}
+
+void AppController::refreshProjectList() {
+    const auto list = projectStore_.listProjects();
+    QVariantList out;
+    out.reserve(static_cast<qsizetype>(list.size()));
+    for (const auto& s : list) {
+        QVariantMap m;
+        m.insert(QStringLiteral("id"), s.id);
+        m.insert(QStringLiteral("name"), s.name);
+        m.insert(QStringLiteral("projectFilePath"), s.projectFilePath);
+        QString posterUrl;
+        if (!s.posterPath.isEmpty()) {
+            const qint64 stamp = QFileInfo(s.posterPath).lastModified().toMSecsSinceEpoch();
+            posterUrl = QUrl::fromLocalFile(s.posterPath).toString() + QStringLiteral("?t=%1").arg(stamp);
+        }
+        m.insert(QStringLiteral("posterUrl"), posterUrl);
+        m.insert(QStringLiteral("updatedAt"), s.updatedAt);
+        const QDateTime dt = QDateTime::fromString(s.updatedAt, Qt::ISODateWithMs).toLocalTime();
+        m.insert(QStringLiteral("updatedText"), dt.isValid() ? dt.toString(QStringLiteral("yyyy-MM-dd HH:mm")) : QStringLiteral("-"));
+        const QString fpsStr = std::abs(s.sequenceFps - std::round(s.sequenceFps)) < 0.005
+                                   ? QString::number(static_cast<int>(std::llround(s.sequenceFps)))
+                                   : QString::number(s.sequenceFps, 'f', 2);
+        const QString durStr = formatSmpteTimecode(s.durationMs, s.sequenceFps);
+        m.insert(QStringLiteral("summaryText"),
+            QStringLiteral("%1x%2 \u2022 %3fps \u2022 %4").arg(s.sequenceWidth).arg(s.sequenceHeight).arg(fpsStr, durStr));
+        m.insert(QStringLiteral("clipCount"), s.clipCount);
+        out.push_back(m);
+    }
+    recentProjects_ = std::move(out);
+    emit projectListChanged();
+}
+
+void AppController::setDefaultProjectsRoot(const QUrl& folderUrl) {
+    if (!folderUrl.isLocalFile()) return;
+    projectStore_.setDefaultSaveDir(folderUrl.toLocalFile());
+    refreshProjectList();
+}
+
+bool AppController::createNewProject(
+    const QString& name,
+    int width,
+    int height,
+    double fps,
+    const QString& background,
+    const QString& saveDir,
+    bool rememberDefault) {
+    struct LoadingGuard {
+        bool& flag;
+        explicit LoadingGuard(bool& f) : flag(f) { flag = true; }
+        ~LoadingGuard() { flag = false; }
+    };
+
+    const QString chosenDir = saveDir.trimmed().isEmpty() ? projectStore_.defaultSaveDir() : QDir::cleanPath(saveDir.trimmed());
+    if (rememberDefault && !chosenDir.isEmpty()) {
+        projectStore_.setDefaultSaveDir(chosenDir);
+    }
+
+    cernia::project::ProjectDocument doc;
+    QString filePath;
+    QString err;
+    if (!projectStore_.createProject(name, width, height, fps, background, chosenDir, doc, filePath, err)) {
+        projectErrorText_ = err;
+        emit projectListChanged();
+        return false;
+    }
+
+    LoadingGuard guard(loadingProject_);
+    teardownEditorSession();
+
+    projectErrorText_.clear();
+    currentProjectId_ = doc.id;
+    currentProjectPath_ = filePath;
+    currentCreatedAt_ = doc.createdAt;
+    currentPosterFile_ = doc.posterFile;
+    projectName_ = doc.name;
+    sequenceWidth_ = doc.sequenceWidth;
+    sequenceHeight_ = doc.sequenceHeight;
+    sequenceFps_ = doc.sequenceFps;
+    sequenceBackground_ = doc.sequenceBackground;
+    sequenceFpsAutoSet_ = true;
+    if (sequenceWidth_ == 1920 && sequenceHeight_ == 1080) sequencePreset_ = QStringLiteral("16:9");
+    else if (sequenceWidth_ == 1080 && sequenceHeight_ == 1920) sequencePreset_ = QStringLiteral("9:16");
+    else if (sequenceWidth_ == 1080 && sequenceHeight_ == 1080) sequencePreset_ = QStringLiteral("1:1");
+    else sequencePreset_ = QStringLiteral("Custom");
+
+    if (previewItem_) previewItem_->setSequenceSize(sequenceWidth_, sequenceHeight_);
+    previewMode_ = QStringLiteral("source");
+    activePane_ = QStringLiteral("mediaBin");
+    isDirty_ = false;
+    saveStatusText_ = QStringLiteral("Saved");
+    appMode_ = QStringLiteral("editor");
+
+    emit projectChanged();
+    emit saveStateChanged();
+    emit sequenceSettingsChanged();
+    emit sequenceChanged();
+    emit previewModeChanged();
+    emit focusChanged();
+    emit appModeChanged();
+    refreshProjectList();
+    return true;
+}
+
+bool AppController::openProjectFile(const QString& projectFilePath) {
+    struct LoadingGuard {
+        bool& flag;
+        explicit LoadingGuard(bool& f) : flag(f) { flag = true; }
+        ~LoadingGuard() { flag = false; }
+    };
+
+    if (appMode_ == QStringLiteral("editor") && isDirty_) {
+        saveCurrentProject();
+    }
+
+    cernia::project::ProjectDocument doc;
+    QString err;
+    if (!cernia::project::loadProjectDocument(projectFilePath, doc, err)) {
+        projectErrorText_ = err;
+        emit projectListChanged();
+        return false;
+    }
+
+    LoadingGuard guard(loadingProject_);
+    teardownEditorSession();
+
+    projectErrorText_.clear();
+    currentProjectId_ = doc.id;
+    currentProjectPath_ = QDir::cleanPath(projectFilePath);
+    currentCreatedAt_ = doc.createdAt;
+    currentPosterFile_ = doc.posterFile.isEmpty() ? QStringLiteral("poster.jpg") : doc.posterFile;
+    projectName_ = doc.name;
+    sequenceWidth_ = doc.sequenceWidth;
+    sequenceHeight_ = doc.sequenceHeight;
+    sequenceFps_ = doc.sequenceFps;
+    sequenceBackground_ = doc.sequenceBackground;
+    sequenceFpsAutoSet_ = true;
+    projectStore_.registerProjectFile(currentProjectId_, currentProjectPath_);
+    if (sequenceWidth_ == 1920 && sequenceHeight_ == 1080) sequencePreset_ = QStringLiteral("16:9");
+    else if (sequenceWidth_ == 1080 && sequenceHeight_ == 1920) sequencePreset_ = QStringLiteral("9:16");
+    else if (sequenceWidth_ == 1080 && sequenceHeight_ == 1080) sequencePreset_ = QStringLiteral("1:1");
+    else sequencePreset_ = QStringLiteral("Custom");
+
+    for (const auto& m : doc.mediaBin) {
+        MediaBinEntry e;
+        e.sourceId = nextThumbId_++;
+        e.thumbId = QStringLiteral("thumb_%1").arg(e.sourceId);
+        e.pathKey = normalizePathKey(m.sourcePath);
+        e.filePath = m.sourcePath;
+        e.fileName = m.fileName;
+        e.containerFormat = m.containerFormat;
+        e.containerLongName = m.containerLongName;
+        e.resolutionText = m.resolutionText;
+        e.aspectRatio = m.aspectRatio;
+        e.fps = m.fps;
+        e.fpsText = m.fpsText;
+        e.durationMs = m.durationMs;
+        e.durationText = m.durationText;
+        e.videoCodecText = m.videoCodecText;
+        e.audioCodecText = m.audioCodecText;
+        e.bitrateText = m.bitrateText;
+        e.fileSizeText = m.fileSizeText;
+        e.hasVideo = m.hasVideo;
+        e.missing = !QFileInfo::exists(m.sourcePath);
+        const bool shouldThumb = e.hasVideo && !e.missing;
+        const qint64 durThumb = e.durationMs;
+        const QByteArray u8 = e.filePath.toUtf8();
+        mediaBin_.push_back(std::move(e));
+        if (shouldThumb) {
+            thumbnailWorker_.enqueue(std::string(u8.constData(), static_cast<size_t>(u8.size())), durThumb);
+        }
+    }
+
+    if (!mediaBin_.empty()) {
+        selectedBinIndex_ = 0;
+        applyInspectorFromBinIndex(0);
+    }
+
+    timelineModel_.loadProjectState(doc.tracks, doc.clips, doc.positionMs, doc.nextClipId);
+    if (previewItem_) previewItem_->setSequenceSize(sequenceWidth_, sequenceHeight_);
+
+    previewMode_ = doc.clips.empty() ? QStringLiteral("source") : QStringLiteral("program");
+    activePane_ = doc.clips.empty() ? QStringLiteral("mediaBin") : QStringLiteral("timeline");
+    isDirty_ = false;
+    saveStatusText_ = QStringLiteral("Saved");
+    appMode_ = QStringLiteral("editor");
+
+    emit mediaBinChanged();
+    emit projectChanged();
+    emit saveStateChanged();
+    emit sequenceSettingsChanged();
+    emit sequenceChanged();
+    emit previewModeChanged();
+    emit focusChanged();
+    emit appModeChanged();
+    refreshScrubPreview();
+    return true;
+}
+
+bool AppController::openProjectUrl(const QUrl& projectFileUrl) {
+    if (!projectFileUrl.isLocalFile()) return false;
+    return openProjectFile(projectFileUrl.toLocalFile());
+}
+
+bool AppController::saveCurrentProject() {
+    if (currentProjectPath_.isEmpty()) return false;
+    autoSaveTimer_.stop();
+    saveStatusText_ = QStringLiteral("Saving...");
+    emit saveStateChanged();
+
+    savePosterForCurrentProject(currentProjectPath_, currentPosterFile_);
+    const auto doc = buildCurrentDocument();
+    QString err;
+    if (!cernia::project::saveProjectDocument(doc, currentProjectPath_, err)) {
+        projectErrorText_ = err;
+        saveStatusText_ = QStringLiteral("Save failed");
+        emit saveStateChanged();
+        emit projectListChanged();
+        return false;
+    }
+
+    isDirty_ = false;
+    saveStatusText_ = QStringLiteral("Saved");
+    emit saveStateChanged();
+    refreshProjectList();
+    return true;
+}
+
+bool AppController::saveCurrentProjectAs(const QUrl& targetFileUrl) {
+    if (!targetFileUrl.isLocalFile()) return false;
+    QString path = targetFileUrl.toLocalFile();
+    if (!path.endsWith(QStringLiteral(".cernia"), Qt::CaseInsensitive)) {
+        path += QStringLiteral(".cernia");
+    }
+
+    const QString oldDir = QFileInfo(currentProjectPath_).absolutePath();
+    const QString newDir = QFileInfo(path).absolutePath();
+    if (!oldDir.isEmpty() && oldDir.compare(newDir, Qt::CaseInsensitive) != 0 && !currentPosterFile_.isEmpty()) {
+        const QString oldPoster = QDir(oldDir).filePath(currentPosterFile_);
+        const QString newPoster = QDir(newDir).filePath(currentPosterFile_);
+        if (QFileInfo::exists(oldPoster) && !QFileInfo::exists(newPoster)) {
+            QDir().mkpath(newDir);
+            QFile::copy(oldPoster, newPoster);
+        }
+    }
+
+    currentProjectPath_ = QDir::cleanPath(path);
+    const QString base = QFileInfo(path).completeBaseName();
+    if (!base.isEmpty() && base.compare(QStringLiteral("project"), Qt::CaseInsensitive) != 0) {
+        projectName_ = base;
+    }
+    projectStore_.registerProjectFile(currentProjectId_, currentProjectPath_);
+    emit projectChanged();
+    return saveCurrentProject();
+}
+
+void AppController::goHome() {
+    autoSaveTimer_.stop();
+    if (appMode_ == QStringLiteral("editor") && isDirty_) {
+        saveCurrentProject();
+    } else if (appMode_ == QStringLiteral("editor") && !currentProjectPath_.isEmpty()) {
+        savePosterForCurrentProject(currentProjectPath_, currentPosterFile_);
+    }
+
+    teardownEditorSession();
+    currentProjectId_.clear();
+    currentProjectPath_.clear();
+    currentCreatedAt_.clear();
+    isDirty_ = false;
+    saveStatusText_.clear();
+    appMode_ = QStringLiteral("hub");
+    emit projectChanged();
+    emit saveStateChanged();
+    emit appModeChanged();
+    refreshProjectList();
+}
+
+bool AppController::renameHubProject(const QString& projectId, const QString& newName) {
+    QString err;
+    if (!projectStore_.renameProject(projectId, newName, err)) {
+        projectErrorText_ = err;
+        emit projectListChanged();
+        return false;
+    }
+    projectErrorText_.clear();
+    refreshProjectList();
+    return true;
+}
+
+bool AppController::duplicateHubProject(const QString& projectId) {
+    cernia::project::ProjectSummary sum;
+    QString err;
+    if (!projectStore_.duplicateProject(projectId, sum, err)) {
+        projectErrorText_ = err;
+        emit projectListChanged();
+        return false;
+    }
+    projectErrorText_.clear();
+    refreshProjectList();
+    return true;
+}
+
+bool AppController::deleteHubProject(const QString& projectId, bool deleteFiles) {
+    QString err;
+    if (!projectStore_.deleteProject(projectId, deleteFiles, err)) {
+        projectErrorText_ = err;
+        emit projectListChanged();
+        return false;
+    }
+    projectErrorText_.clear();
+    refreshProjectList();
+    return true;
+}
+
+void AppController::exportHubProject(const QString& projectId, const QUrl& targetDirUrl, bool portableBundle) {
+    if (!targetDirUrl.isLocalFile() || isExporting_) return;
+    QString srcProjectPath;
+    if (!projectStore_.findProjectFilePath(projectId, srcProjectPath)) {
+        projectErrorText_ = QStringLiteral("Project file not found for export");
+        emit projectListChanged();
+        return;
+    }
+
+    const QString targetDir = targetDirUrl.toLocalFile();
+    if (exportThread_.joinable()) {
+        exportThread_.join();
+    }
+    isExporting_ = true;
+    exportStatusText_ = portableBundle ? QStringLiteral("Exporting bundle...") : QStringLiteral("Exporting project...");
+    projectErrorText_.clear();
+    emit exportStatusChanged();
+    emit projectListChanged();
+
+    exportThread_ = std::thread([this, srcProjectPath, targetDir, portableBundle]() {
+        QString outPath;
+        QString err;
+        const bool ok = cernia::project::ProjectStore::exportProjectPackage(
+            srcProjectPath, targetDir, portableBundle, outPath, err);
+        QMetaObject::invokeMethod(
+            this,
+            [this, ok, outPath, err]() {
+                isExporting_ = false;
+                if (ok) {
+                    exportStatusText_ = QStringLiteral("Exported to %1").arg(QFileInfo(outPath).fileName());
+                    projectErrorText_.clear();
+                } else {
+                    exportStatusText_.clear();
+                    projectErrorText_ = err.isEmpty() ? QStringLiteral("Export failed") : err;
+                }
+                emit exportStatusChanged();
+                emit projectListChanged();
+            },
+            Qt::QueuedConnection);
+    });
+}
+
+void AppController::openProjectFolder(const QString& projectId) {
+    const QString dir = projectStore_.projectDirForId(projectId);
+    if (!dir.isEmpty() && QFileInfo::exists(dir)) {
+        QDesktopServices::openUrl(QUrl::fromLocalFile(dir));
+    }
+}
+
+bool AppController::relinkMediaItem(int index, const QUrl& newFileUrl) {
+    if (!newFileUrl.isLocalFile() || index < 0 || index >= static_cast<int>(mediaBin_.size())) {
+        return false;
+    }
+    const QString newPath = newFileUrl.toLocalFile();
+    const QByteArray utf8 = newPath.toUtf8();
+    const std::string utf8Str(utf8.constData(), static_cast<size_t>(utf8.size()));
+    const auto info = cernia::media::probeMediaFile(utf8Str);
+    if (!info.valid) {
+        errorMessage_ = QString::fromStdString(info.errorMessage);
+        emit mediaChanged();
+        return false;
+    }
+
+    MediaBinEntry& e = mediaBin_[static_cast<size_t>(index)];
+    const QString oldPath = e.filePath;
+    e.pathKey = normalizePathKey(QString::fromStdString(info.filePath));
+    e.filePath = QString::fromStdString(info.filePath);
+    e.fileName = QString::fromStdString(info.fileName);
+    e.durationMs = std::max<qint64>(0, static_cast<qint64>(std::llround(info.durationSec * 1000.0)));
+    e.fps = (info.hasVideo && info.fps > 0.5) ? info.fps : 30.0;
+    e.durationText = formatSmpteTimecode(e.durationMs, e.fps);
+    e.hasVideo = info.hasVideo;
+    e.missing = false;
+    if (info.hasVideo && info.width > 0 && info.height > 0) {
+        e.resolutionText = QStringLiteral("%1 x %2").arg(info.width).arg(info.height);
+        e.aspectRatio = static_cast<double>(info.width) / static_cast<double>(info.height);
+    }
+
+    if (filmstripProvider_) {
+        filmstripProvider_->removeSourcePrefix(QStringLiteral("fs_%1_").arg(e.sourceId));
+    }
+    timelineModel_.relinkSourcePath(oldPath, e.filePath, e.fileName, e.durationMs, e.aspectRatio);
+    if (e.hasVideo) {
+        thumbnailWorker_.enqueue(utf8Str, e.durationMs);
+    }
+    if (selectedBinIndex_ == index) {
+        applyInspectorFromBinIndex(index);
+    }
+    markDirty();
+    emit mediaBinChanged();
+    refreshScrubPreview();
+    return true;
+}
+
+void AppController::flushBeforeExit() {
+    autoSaveTimer_.stop();
+    if (appMode_ == QStringLiteral("editor") && isDirty_) {
+        saveCurrentProject();
+    } else if (appMode_ == QStringLiteral("editor") && !currentProjectPath_.isEmpty()) {
+        savePosterForCurrentProject(currentProjectPath_, currentPosterFile_);
+    }
+}
+
+QString AppController::sequenceSummaryText() const {
+    const double fps = sequenceFps_;
+    QString fpsStr;
+    if (std::abs(fps - std::round(fps)) < 0.005) {
+        fpsStr = QString::number(static_cast<int>(std::llround(fps)));
+    } else {
+        fpsStr = QString::number(fps, 'f', 2);
+        while (fpsStr.endsWith(QLatin1Char('0'))) fpsStr.chop(1);
+        if (fpsStr.endsWith(QLatin1Char('.'))) fpsStr.chop(1);
+    }
+    return QStringLiteral("%1x%2 \u2022 %3fps").arg(sequenceWidth_).arg(sequenceHeight_).arg(fpsStr);
+}
+
+double AppController::frameDurationMs() const {
+    return 1000.0 / normalizeSequenceFps(sequenceFps_);
+}
+
+void AppController::setSequencePreset(const QString& preset) {
+    int w = 1920;
+    int h = 1080;
+    if (preset == QStringLiteral("9:16")) {
+        w = 1080;
+        h = 1920;
+    } else if (preset == QStringLiteral("1:1")) {
+        w = 1080;
+        h = 1080;
+    }
+    setSequenceSettings(w, h, sequenceFps_);
+}
+
+bool AppController::setSequenceSettings(int width, int height, double fps, const QString& background) {
+    if (!std::isfinite(fps)) fps = 30.0;
+    const int clampedW = std::max(128, std::min(7680, (width / 2) * 2));
+    const int clampedH = std::max(128, std::min(4320, (height / 2) * 2));
+    const double clampedFps = normalizeSequenceFps(fps);
+    const QString nextBg = background.isEmpty()
+                               ? sequenceBackground_
+                               : cernia::project::normalizeSequenceBackground(background);
+
+    const bool same = (sequenceWidth_ == clampedW && sequenceHeight_ == clampedH &&
+                       std::abs(sequenceFps_ - clampedFps) < 0.0005 &&
+                       sequenceBackground_ == nextBg);
+    if (same) return false;
+
+    const bool fpsChanged = std::abs(sequenceFps_ - clampedFps) >= 0.0005;
+    sequenceWidth_ = clampedW;
+    sequenceHeight_ = clampedH;
+    sequenceFps_ = clampedFps;
+    sequenceBackground_ = nextBg;
+    sequenceFpsAutoSet_ = true;
+
+    if (clampedW == 1920 && clampedH == 1080) sequencePreset_ = QStringLiteral("16:9");
+    else if (clampedW == 1080 && clampedH == 1920) sequencePreset_ = QStringLiteral("9:16");
+    else if (clampedW == 1080 && clampedH == 1080) sequencePreset_ = QStringLiteral("1:1");
+    else sequencePreset_ = QStringLiteral("Custom");
+
+    if (previewItem_) previewItem_->setSequenceSize(sequenceWidth_, sequenceHeight_);
+
+    if (fpsChanged && timelineModel_.count() > 0) {
+        const qint64 snapped = std::clamp<qint64>(
+            snapMsToFrameGrid(timelineModel_.positionMs(), sequenceFps_),
+            0,
+            timelineModel_.totalDurationMs());
+        timelineModel_.setPositionMs(snapped);
+    }
+
+    emit sequenceSettingsChanged();
+    emit sequenceChanged();
+    emit playbackChanged();
+    emit selectedClipInfoChanged();
+    if (fpsChanged && previewMode_ == QStringLiteral("program") && !isPlaying_) {
+        refreshScrubPreview();
+    }
+    return true;
+}
+
+int AppController::sourceIdForPath(const QString& localPath) const {
+    const QString key = normalizePathKey(localPath);
+    for (const auto& entry : mediaBin_) {
+        if (entry.pathKey == key) return entry.sourceId;
+    }
+    return 0;
+}
+
+QString AppController::filmstripUrlForKey(const QString& key) const {
+    if (!filmstripProvider_ || key.isEmpty()) return {};
+    if (!filmstripProvider_->hasTile(key)) return {};
+    return QStringLiteral("image://filmstrip/") + key;
+}
+
+void AppController::requestFilmstripTiles(const QVariantList& requests) {
+    if (!filmstripProvider_) return;
+    std::vector<cernia::media::FilmstripRequest> missing;
+    missing.reserve(std::min<size_t>(static_cast<size_t>(requests.size()), 96));
+    for (const QVariant& v : requests) {
+        if (missing.size() >= 96) break;
+        const QVariantMap map = v.toMap();
+        const QString key = map.value(QStringLiteral("key")).toString();
+        const QString path = map.value(QStringLiteral("sourcePath")).toString();
+        const qint64 srcMs = map.value(QStringLiteral("sourceMs")).toLongLong();
+        if (key.isEmpty() || path.isEmpty() || filmstripProvider_->hasTile(key)) continue;
+        const QByteArray u8 = path.toUtf8();
+        missing.push_back(cernia::media::FilmstripRequest{
+            key,
+            std::string(u8.constData(), static_cast<size_t>(u8.size())),
+            srcMs
+        });
+    }
+    filmstripBatchGen_ += 1;
+    filmstripWorker_.replacePendingBatch(filmstripBatchGen_, std::move(missing));
+}
+
+void AppController::maybeAdoptSequenceFps(double fps) {
+    if (sequenceFpsAutoSet_ || fps <= 0.5 || fps > 240.0 || !std::isfinite(fps)) return;
+    sequenceFps_ = normalizeSequenceFps(fps);
+    sequenceFpsAutoSet_ = true;
+    emit sequenceSettingsChanged();
+    emit sequenceChanged();
+    emit playbackChanged();
+    emit selectedClipInfoChanged();
+}
+
+qint64 AppController::safeSeekMs(qint64 targetMs, qint64 durationMs, double fps) const {
+    if (durationMs <= 0) return 0;
+    const double safeFps = (fps > 0.5 && std::isfinite(fps)) ? fps : 30.0;
+    const qint64 frameMs = std::max<qint64>(1, static_cast<qint64>(std::ceil(1000.0 / safeFps)));
+    return std::clamp<qint64>(targetMs, 0, std::max<qint64>(0, durationMs - frameMs));
+}
+
+QVariantList AppController::mediaBinItems() const {
+    QVariantList out;
+    out.reserve(static_cast<qsizetype>(mediaBin_.size()));
+    for (const auto& entry : mediaBin_) {
+        QVariantMap item;
+        item.insert(QStringLiteral("filePath"), entry.filePath);
+        item.insert(QStringLiteral("fileName"), entry.fileName);
+        item.insert(QStringLiteral("resolutionText"), entry.resolutionText);
+        item.insert(QStringLiteral("durationText"), entry.durationText);
+        item.insert(QStringLiteral("durationMs"), entry.durationMs);
+        item.insert(QStringLiteral("fileSizeText"), entry.fileSizeText);
+        item.insert(QStringLiteral("aspectRatio"), entry.aspectRatio);
+        item.insert(QStringLiteral("thumbnailUrl"), entry.thumbnailUrl);
+        item.insert(QStringLiteral("hasVideo"), entry.hasVideo);
+        item.insert(QStringLiteral("missing"), entry.missing);
+        out.push_back(item);
+    }
+    return out;
+}
+
+int AppController::selectedClipTrack() const {
+    const auto* clip = timelineModel_.clipById(timelineModel_.selectedClipId());
+    return clip ? (clip->trackIndex + 1) : 0;
+}
+
+QString AppController::selectedClipStartText() const {
+    const auto* clip = timelineModel_.clipById(timelineModel_.selectedClipId());
+    return clip ? formatSmpteTimecode(clip->startMs, sequenceFps_) : QStringLiteral("-");
+}
+
+QString AppController::selectedClipDurationText() const {
+    const auto* clip = timelineModel_.clipById(timelineModel_.selectedClipId());
+    return clip ? formatSmpteTimecode(clip->durationMs, sequenceFps_) : QStringLiteral("-");
+}
+
+QString AppController::selectedClipName() const {
+    const auto* clip = timelineModel_.clipById(timelineModel_.selectedClipId());
+    return clip ? clip->fileName : QStringLiteral("-");
+}
+
+double AppController::selectedClipScale() const {
+    const auto* clip = timelineModel_.clipById(timelineModel_.selectedClipId());
+    return clip ? clip->scale : 1.0;
+}
+
+double AppController::selectedClipOffsetX() const {
+    const auto* clip = timelineModel_.clipById(timelineModel_.selectedClipId());
+    return clip ? clip->offsetX : 0.0;
+}
+
+double AppController::selectedClipOffsetY() const {
+    const auto* clip = timelineModel_.clipById(timelineModel_.selectedClipId());
+    return clip ? clip->offsetY : 0.0;
+}
+
+double AppController::selectedClipOpacity() const {
+    const auto* clip = timelineModel_.clipById(timelineModel_.selectedClipId());
+    return clip ? clip->opacity : 1.0;
+}
+
+double AppController::selectedClipVolume() const {
+    const auto* clip = timelineModel_.clipById(timelineModel_.selectedClipId());
+    return clip ? clip->volume : 1.0;
+}
+
+qint64 AppController::positionMs() const {
+    return previewMode_ == QStringLiteral("program") ? timelineModel_.positionMs() : sourcePositionMs_;
+}
+
+QString AppController::positionText() const {
+    const double fps = previewMode_ == QStringLiteral("program") ? sequenceFps_ : selectedFps_;
+    return formatSmpteTimecode(positionMs(), fps);
+}
+
+qint64 AppController::activeDurationMs() const {
+    return previewMode_ == QStringLiteral("program") ? timelineModel_.totalDurationMs() : selectedDurationMs_;
+}
+
+QString AppController::activeDurationText() const {
+    const double fps = previewMode_ == QStringLiteral("program") ? sequenceFps_ : selectedFps_;
+    return formatSmpteTimecode(activeDurationMs(), fps);
+}
+
+bool AppController::canPlay() const {
+    if (previewMode_ == QStringLiteral("program")) {
+        return timelineModel_.count() > 0 && timelineModel_.totalDurationMs() > 0;
+    }
+    return selectedBinIndex_ >= 0 && selectedBinIndex_ < static_cast<int>(mediaBin_.size()) &&
+           mediaBin_[static_cast<size_t>(selectedBinIndex_)].hasVideo && selectedDurationMs_ > 0;
+}
+
+void AppController::setActivePane(const QString& pane) {
+    if (activePane_ == pane) return;
+    activePane_ = pane;
+    emit focusChanged();
+}
+
+void AppController::setPreviewMode(const QString& mode) {
+    const QString normalized = mode == QStringLiteral("program") ? QStringLiteral("program") : QStringLiteral("source");
+    if (previewMode_ == normalized) return;
+    pauseInternal(false);
+    previewMode_ = normalized;
+    emit previewModeChanged();
+    emit sequenceChanged();
+    emit playbackChanged();
+    refreshScrubPreview();
+}
+
+void AppController::setEditTool(const QString& tool) {
+    const QString next = tool == QStringLiteral("razor") ? QStringLiteral("razor") : QStringLiteral("select");
+    if (editTool_ == next) return;
+    editTool_ = next;
+    emit editToolChanged();
+}
+
+void AppController::deleteActiveSelection() {
+    if (activePane_ == QStringLiteral("mediaBin") && selectedBinIndex_ >= 0) {
+        removeBinItem(selectedBinIndex_);
+        return;
+    }
+    if (activePane_ == QStringLiteral("timeline") && timelineModel_.selectedClipId() >= 0) {
+        removeSelectedClip();
+    }
+}
+
+void AppController::rippleDeleteSelected() {
+    if (activePane_ == QStringLiteral("timeline") && timelineModel_.selectedClipId() >= 0) {
+        timelineModel_.rippleDeleteClip(timelineModel_.selectedClipId());
+    }
+}
+
+void AppController::undo() {
+    timelineModel_.undo();
+}
+
+void AppController::redo() {
+    timelineModel_.redo();
+}
+
+void AppController::copySelectedClip() {
+    timelineModel_.copySelectedClip();
+}
+
+void AppController::pasteAtPlayhead() {
+    setActivePane(QStringLiteral("timeline"));
+    timelineModel_.pasteClipAt(timelineModel_.positionMs());
+}
+
+void AppController::duplicateSelectedClip() {
+    setActivePane(QStringLiteral("timeline"));
+    timelineModel_.duplicateSelectedClip();
+}
+
+void AppController::openFileUrl(const QUrl& fileUrl) {
+    if (!fileUrl.isLocalFile()) {
+        errorMessage_ = QStringLiteral("Only local video files are supported");
+        emit mediaChanged();
+        return;
+    }
+    openFilePath(fileUrl.toLocalFile());
+}
+
+void AppController::openFilePath(const QString& localPath) {
+    const int idx = ensureBinEntry(localPath, true);
+    if (idx < 0) return;
+    setActivePane(QStringLiteral("mediaBin"));
+    pauseInternal(false);
+    sourcePositionMs_ = 0;
+    applyInspectorFromBinIndex(idx);
+    if (previewMode_ != QStringLiteral("source")) {
+        previewMode_ = QStringLiteral("source");
+        emit previewModeChanged();
+        emit sequenceChanged();
+    }
+    emit mediaBinChanged();
+    emit playbackChanged();
+    refreshScrubPreview();
+}
+
+int AppController::ensureBinEntry(const QString& localPath, bool selectAdded) {
+    const QString key = normalizePathKey(localPath);
+    for (size_t i = 0; i < mediaBin_.size(); ++i) {
+        if (mediaBin_[i].pathKey == key) {
+            if (selectAdded) selectedBinIndex_ = static_cast<int>(i);
+            errorMessage_.clear();
+            return static_cast<int>(i);
+        }
+    }
+
+    const QByteArray utf8 = localPath.toUtf8();
+    const std::string utf8Str(utf8.constData(), static_cast<size_t>(utf8.size()));
+    const auto info = cernia::media::probeMediaFile(utf8Str);
+    if (!info.valid) {
+        errorMessage_ = QString::fromStdString(info.errorMessage);
+        emit mediaChanged();
+        return -1;
+    }
+
+    MediaBinEntry entry;
+    entry.sourceId = nextThumbId_++;
+    entry.thumbId = QStringLiteral("thumb_%1").arg(entry.sourceId);
+    entry.pathKey = key;
+    entry.filePath = QString::fromStdString(info.filePath);
+    entry.fileName = QString::fromStdString(info.fileName);
+    entry.containerFormat = info.containerFormat.empty() ? QStringLiteral("-") : QString::fromStdString(info.containerFormat);
+    entry.containerLongName = QString::fromStdString(info.containerLongName);
+    entry.durationMs = std::max<qint64>(0, static_cast<qint64>(std::llround(info.durationSec * 1000.0)));
+    entry.fps = (info.hasVideo && info.fps > 0.5) ? info.fps : 30.0;
+    entry.durationText = formatSmpteTimecode(entry.durationMs, entry.fps);
+    entry.bitrateText = formatBitrate(info.totalBitrateBps);
+    entry.fileSizeText = formatBytes(info.fileSizeBytes);
+    entry.hasVideo = info.hasVideo;
+
+    if (info.hasVideo && info.width > 0 && info.height > 0) {
+        entry.resolutionText = QStringLiteral("%1 x %2").arg(info.width).arg(info.height);
+        entry.aspectRatio = static_cast<double>(info.width) / static_cast<double>(info.height);
+    } else {
+        entry.resolutionText = info.hasVideo ? QStringLiteral("Unknown") : QStringLiteral("None");
+        entry.aspectRatio = 16.0 / 9.0;
+    }
+
+    entry.fpsText = (info.hasVideo && info.fps > 0.0) ? QStringLiteral("%1 fps").arg(info.fps, 0, 'f', 2) : QStringLiteral("-");
+
+    if (info.hasVideo) {
+        QString v = QString::fromStdString(info.videoCodec).toUpper();
+        if (!info.pixelFormat.empty()) v += QStringLiteral(" (%1)").arg(QString::fromStdString(info.pixelFormat));
+        entry.videoCodecText = v;
+    } else {
+        entry.videoCodecText = QStringLiteral("None");
+    }
+
+    if (info.hasAudio) {
+        QString a = QString::fromStdString(info.audioCodec).toUpper();
+        if (info.audioSampleRate > 0) a += QStringLiteral(" / %1 Hz").arg(info.audioSampleRate);
+        if (info.audioChannels > 0) a += QStringLiteral(" / %1 ch").arg(info.audioChannels);
+        entry.audioCodecText = a;
+    } else {
+        entry.audioCodecText = QStringLiteral("None");
+    }
+
+    const qint64 durForThumb = entry.durationMs;
+    const bool hasVid = entry.hasVideo;
+    mediaBin_.push_back(std::move(entry));
+    const int newIdx = static_cast<int>(mediaBin_.size()) - 1;
+    if (selectAdded) selectedBinIndex_ = newIdx;
+    errorMessage_.clear();
+
+    if (hasVid) thumbnailWorker_.enqueue(utf8Str, durForThumb);
+    markDirty();
+    return newIdx;
+}
+
+void AppController::applyInspectorFromBinIndex(int index) {
+    if (index < 0 || index >= static_cast<int>(mediaBin_.size())) {
+        hasMedia_ = false;
+        fileName_.clear();
+        filePath_.clear();
+        containerFormat_ = QStringLiteral("-");
+        containerDetail_.clear();
+        resolutionText_ = QStringLiteral("-");
+        aspectRatio_ = 16.0 / 9.0;
+        selectedFps_ = 30.0;
+        fpsText_ = QStringLiteral("-");
+        selectedDurationMs_ = 0;
+        durationText_ = QStringLiteral("00:00:00:00");
+        videoCodecText_ = QStringLiteral("-");
+        audioCodecText_ = QStringLiteral("-");
+        bitrateText_ = QStringLiteral("-");
+        fileSizeText_ = QStringLiteral("-");
+        emit mediaChanged();
+        emit sequenceChanged();
+        return;
+    }
+
+    const MediaBinEntry& e = mediaBin_[static_cast<size_t>(index)];
+    hasMedia_ = true;
+    errorMessage_.clear();
+    fileName_ = e.fileName;
+    filePath_ = e.filePath;
+    containerFormat_ = e.containerFormat;
+    containerDetail_ = e.containerLongName;
+    resolutionText_ = e.resolutionText;
+    aspectRatio_ = e.aspectRatio;
+    selectedFps_ = e.fps;
+    fpsText_ = e.fpsText;
+    selectedDurationMs_ = e.durationMs;
+    durationText_ = e.durationText;
+    videoCodecText_ = e.videoCodecText;
+    audioCodecText_ = e.audioCodecText;
+    bitrateText_ = e.bitrateText;
+    fileSizeText_ = e.fileSizeText;
+    emit mediaChanged();
+    emit sequenceChanged();
+}
+
+void AppController::selectBinItem(int index) {
+    if (index < 0 || index >= static_cast<int>(mediaBin_.size())) return;
+    setActivePane(QStringLiteral("mediaBin"));
+    pauseInternal(false);
+    selectedBinIndex_ = index;
+    sourcePositionMs_ = 0;
+    applyInspectorFromBinIndex(index);
+    if (previewMode_ != QStringLiteral("source")) {
+        previewMode_ = QStringLiteral("source");
+        emit previewModeChanged();
+        emit sequenceChanged();
+    }
+    emit mediaBinChanged();
+    emit playbackChanged();
+    refreshScrubPreview();
+}
+
+void AppController::removeBinItem(int index) {
+    if (index < 0 || index >= static_cast<int>(mediaBin_.size())) return;
+    pauseInternal(false);
+    const QString removedPath = mediaBin_[static_cast<size_t>(index)].filePath;
+    const QString removedThumbId = mediaBin_[static_cast<size_t>(index)].thumbId;
+    const int removedSourceId = mediaBin_[static_cast<size_t>(index)].sourceId;
+    if (thumbnailProvider_) thumbnailProvider_->removeThumbnail(removedThumbId);
+    if (filmstripProvider_) filmstripProvider_->removeSourcePrefix(QStringLiteral("fs_%1_").arg(removedSourceId));
+
+    mediaBin_.erase(mediaBin_.begin() + index);
+    timelineModel_.removeClipsBySourcePath(removedPath);
+
+    if (mediaBin_.empty()) {
+        selectedBinIndex_ = -1;
+        sourcePositionMs_ = 0;
+    } else if (selectedBinIndex_ >= static_cast<int>(mediaBin_.size())) {
+        selectedBinIndex_ = static_cast<int>(mediaBin_.size()) - 1;
+        sourcePositionMs_ = 0;
+    }
+    applyInspectorFromBinIndex(selectedBinIndex_);
+    markDirty();
+    emit mediaBinChanged();
+    emit playbackChanged();
+    refreshScrubPreview();
+}
+
+void AppController::clearMedia() {
+    pauseInternal(false);
+    filmstripWorker_.cancelAll();
+    if (thumbnailProvider_) thumbnailProvider_->clear();
+    if (filmstripProvider_) filmstripProvider_->clear();
+    mediaBin_.clear();
+    timelineModel_.clear();
+    selectedBinIndex_ = -1;
+    sourcePositionMs_ = 0;
+    errorMessage_.clear();
+    applyInspectorFromBinIndex(-1);
+    markDirty();
+    emit mediaBinChanged();
+    emit playbackChanged();
+    clearPreview();
+}
+
+void AppController::addBinItemToTimeline(int index) {
+    if (index < 0 || index >= static_cast<int>(mediaBin_.size())) return;
+    const MediaBinEntry& e = mediaBin_[static_cast<size_t>(index)];
+    if (!e.hasVideo || e.durationMs <= 0) {
+        errorMessage_ = QStringLiteral("Only video clips with valid duration can be placed on Timeline");
+        emit mediaChanged();
+        return;
+    }
+    if (timelineModel_.count() == 0) maybeAdoptSequenceFps(e.fps);
+    setActivePane(QStringLiteral("timeline"));
+    timelineModel_.addClipAt(e.filePath, e.fileName, e.durationMs, 0, -1, e.aspectRatio);
+    if (previewMode_ != QStringLiteral("program")) {
+        previewMode_ = QStringLiteral("program");
+        emit previewModeChanged();
+        emit sequenceChanged();
+    }
+    emit playbackChanged();
+}
+
+void AppController::addPathToTimelineAt(const QString& localPath, int trackIndex, qint64 startMs) {
+    const int idx = ensureBinEntry(localPath, true);
+    if (idx < 0) return;
+    applyInspectorFromBinIndex(idx);
+    emit mediaBinChanged();
+    const MediaBinEntry& e = mediaBin_[static_cast<size_t>(idx)];
+    if (!e.hasVideo || e.durationMs <= 0) {
+        errorMessage_ = QStringLiteral("Only video clips with valid duration can be placed on Timeline");
+        emit mediaChanged();
+        return;
+    }
+    if (timelineModel_.count() == 0) maybeAdoptSequenceFps(e.fps);
+    setActivePane(QStringLiteral("timeline"));
+    timelineModel_.addClipAt(e.filePath, e.fileName, e.durationMs, trackIndex, startMs, e.aspectRatio);
+    if (previewMode_ != QStringLiteral("program")) {
+        previewMode_ = QStringLiteral("program");
+        emit previewModeChanged();
+        emit sequenceChanged();
+    }
+    emit playbackChanged();
+}
+
+void AppController::dropExternalUrlsToTimelineAt(const QList<QUrl>& urls, int trackIndex, qint64 startMs) {
+    qint64 cursor = startMs;
+    bool addedAny = false;
+    for (const QUrl& url : urls) {
+        if (!url.isLocalFile()) continue;
+        const int idx = ensureBinEntry(url.toLocalFile(), true);
+        if (idx < 0) continue;
+        applyInspectorFromBinIndex(idx);
+        const MediaBinEntry& e = mediaBin_[static_cast<size_t>(idx)];
+        if (e.hasVideo && e.durationMs > 0) {
+            if (timelineModel_.count() == 0) maybeAdoptSequenceFps(e.fps);
+            const int cid = timelineModel_.addClipAt(e.filePath, e.fileName, e.durationMs, trackIndex, cursor, e.aspectRatio);
+            if (cid >= 0) {
+                if (const auto* placed = timelineModel_.clipById(cid)) {
+                    cursor = placed->startMs + placed->durationMs;
+                }
+                addedAny = true;
+            }
+        }
+    }
+    if (addedAny) {
+        setActivePane(QStringLiteral("timeline"));
+        if (previewMode_ != QStringLiteral("program")) {
+            previewMode_ = QStringLiteral("program");
+            emit previewModeChanged();
+            emit sequenceChanged();
+        }
+        emit mediaBinChanged();
+        emit playbackChanged();
+    }
+}
+
+void AppController::moveTimelineClip(int clipId, int targetTrackIndex, qint64 targetStartMs) {
+    setActivePane(QStringLiteral("timeline"));
+    timelineModel_.moveClip(clipId, targetTrackIndex, targetStartMs);
+}
+
+void AppController::trimTimelineClipLeft(int clipId, qint64 newStartMs) {
+    setActivePane(QStringLiteral("timeline"));
+    const qint64 frameMs = std::max<qint64>(16, static_cast<qint64>(std::llround(frameDurationMs())));
+    timelineModel_.trimClipLeft(clipId, newStartMs, frameMs);
+}
+
+void AppController::trimTimelineClipRight(int clipId, qint64 newEndMs) {
+    setActivePane(QStringLiteral("timeline"));
+    const qint64 frameMs = std::max<qint64>(16, static_cast<qint64>(std::llround(frameDurationMs())));
+    timelineModel_.trimClipRight(clipId, newEndMs, frameMs);
+}
+
+void AppController::splitAtPlayhead() {
+    if (previewMode_ != QStringLiteral("program") || timelineModel_.count() == 0) return;
+    const qint64 frameMs = std::max<qint64>(16, static_cast<qint64>(std::llround(frameDurationMs())));
+    timelineModel_.splitClipAt(timelineModel_.positionMs(), frameMs);
+}
+
+void AppController::splitClipByIdAt(int clipId, qint64 posMs) {
+    const qint64 frameMs = std::max<qint64>(16, static_cast<qint64>(std::llround(frameDurationMs())));
+    setActivePane(QStringLiteral("timeline"));
+    timelineModel_.splitClipByIdAt(clipId, posMs, frameMs);
+}
+
+void AppController::setSelectedClipTransform(
+    double scale,
+    double offsetX,
+    double offsetY,
+    double opacity,
+    double volume,
+    bool recordUndo) {
+    const int id = timelineModel_.selectedClipId();
+    if (id < 0) return;
+    audioMixer_.setClipVolume(id, static_cast<float>(volume));
+    timelineModel_.updateClipProperties(id, scale, offsetX, offsetY, opacity, volume, recordUndo);
+}
+
+void AppController::resetSelectedClipProp(const QString& propName) {
+    const auto* c = timelineModel_.clipById(timelineModel_.selectedClipId());
+    if (!c) return;
+    double sc = c->scale, ox = c->offsetX, oy = c->offsetY, op = c->opacity, vol = c->volume;
+    if (propName == QStringLiteral("scale")) sc = 1.0;
+    else if (propName == QStringLiteral("offsetX")) ox = 0.0;
+    else if (propName == QStringLiteral("offsetY")) oy = 0.0;
+    else if (propName == QStringLiteral("opacity")) op = 1.0;
+    else if (propName == QStringLiteral("volume")) vol = 1.0;
+    setSelectedClipTransform(sc, ox, oy, op, vol, true);
+}
+
+void AppController::resetSelectedClipTransform() {
+    const auto* c = timelineModel_.clipById(timelineModel_.selectedClipId());
+    if (!c) return;
+    setSelectedClipTransform(1.0, 0.0, 0.0, 1.0, c->volume, true);
+}
+
+void AppController::addTimelineTrack() {
+    timelineModel_.addTrack();
+}
+
+void AppController::removeTimelineTrack(int trackIndex) {
+    timelineModel_.removeTrack(trackIndex);
+}
+
+void AppController::removeSelectedClip() {
+    const int id = timelineModel_.selectedClipId();
+    if (id >= 0) timelineModel_.removeClipById(id);
+}
+
+void AppController::clearTimeline() {
+    pauseInternal(false);
+    timelineModel_.clear();
+    sequenceFpsAutoSet_ = false;
+    clearPreview();
+}
+
+void AppController::seekToMs(qint64 posMs) {
+    if (previewMode_ == QStringLiteral("program")) {
+        if (timelineModel_.count() == 0) return;
+        timelineModel_.setPositionMs(posMs);
+    } else {
+        if (selectedDurationMs_ <= 0) return;
+        sourcePositionMs_ = std::clamp<qint64>(posMs, 0, selectedDurationMs_);
+        emit playbackChanged();
+    }
+
+    if (isPlaying_) {
+        pauseInternal(true);
+    } else {
+        refreshScrubPreview();
+    }
+}
+
+void AppController::jumpToStart() {
+    seekToMs(0);
+}
+
+void AppController::jumpToEnd() {
+    seekToMs(activeDurationMs());
+}
+
+void AppController::jumpToPrevClipEdge() {
+    if (previewMode_ != QStringLiteral("program") || timelineModel_.count() == 0) return;
+    seekToMs(timelineModel_.nextClipEdgeMs(timelineModel_.positionMs(), -1));
+}
+
+void AppController::jumpToNextClipEdge() {
+    if (previewMode_ != QStringLiteral("program") || timelineModel_.count() == 0) return;
+    seekToMs(timelineModel_.nextClipEdgeMs(timelineModel_.positionMs(), 1));
+}
+
+void AppController::togglePlayPause() {
+    if (!canPlay()) return;
+    if (isPlaying_) {
+        pauseInternal(false);
+        return;
+    }
+    startForwardPlayback(1.0);
+}
+
+void AppController::stopPlayback() {
+    jumpToStart();
+}
+
+void AppController::shuttleReverse() {
+    if (!canPlay()) return;
+    audioMixer_.pause();
+    audioOutput_.stopAndFlush();
+    for (auto& dec : trackDecoders_) {
+        if (dec) dec->pausePlayback();
+    }
+    usingAudioClock_ = false;
+
+    playbackRate_ = (playbackRate_ < 0.0) ? -2.0 : -1.0;
+    isPlaying_ = true;
+    timelineModel_.setPlaying(previewMode_ == QStringLiteral("program"));
+    playStartClock_ = std::chrono::steady_clock::now();
+    playStartPosMs_ = positionMs();
+    playbackTimer_.start();
+    emit playbackChanged();
+}
+
+void AppController::shuttlePause() {
+    pauseInternal(false);
+}
+
+void AppController::shuttleForward() {
+    if (!canPlay()) return;
+    const double nextRate = (isPlaying_ && playbackRate_ >= 1.0) ? 2.0 : 1.0;
+    startForwardPlayback(nextRate);
+}
+
+void AppController::stepFrames(int deltaFrames) {
+    if (!canPlay() || deltaFrames == 0) return;
+    const double fps = normalizeSequenceFps(previewMode_ == QStringLiteral("program") ? sequenceFps_ : selectedFps_);
+    const qint64 stepMs = std::max<qint64>(1, static_cast<qint64>(std::llround((1000.0 / fps) * static_cast<double>(deltaFrames))));
+    seekToMs(positionMs() + stepMs);
+}
+
+void AppController::toggleMuteActive() {
+    if (previewMode_ == QStringLiteral("program")) {
+        const auto* clip = timelineModel_.clipById(timelineModel_.selectedClipId());
+        const int trackIdx = clip ? clip->trackIndex : 0;
+        timelineModel_.toggleTrackMuted(trackIdx);
+    } else {
+        auto flags = timelineModel_.liveTrackFlags();
+        const bool next = !flags->masterMuted.load(std::memory_order_acquire);
+        flags->masterMuted.store(next, std::memory_order_release);
+    }
+}
+
+void AppController::startForwardPlayback(double rate, qint64 explicitStartMs) {
+    if (explicitStartMs < 0 && positionMs() >= activeDurationMs()) {
+        if (previewMode_ == QStringLiteral("program")) timelineModel_.setPositionMs(0);
+        else sourcePositionMs_ = 0;
+    }
+
+    const qint64 startMs = explicitStartMs >= 0 ? explicitStartMs : positionMs();
+    const qint64 endMs = activeDurationMs();
+    if (endMs <= startMs) {
+        pauseInternal(false);
+        return;
+    }
+
+    audioMixer_.pause();
+    audioOutput_.stopAndFlush();
+    usingAudioClock_ = false;
+    activePlaybackGens_.fill(0);
+    cachedTrackFrames_.fill(CachedTrackFrame{});
+
+    cernia::media::MixerJob mixJob;
+    mixJob.startMs = startMs;
+    mixJob.endMs = endMs;
+
+    if (previewMode_ == QStringLiteral("program")) {
+        const int tCount = timelineModel_.trackCount();
+        mixJob.clipsByTrack.resize(static_cast<size_t>(tCount));
+        for (int t = 0; t < tCount; ++t) {
+            const auto segs = timelineModel_.buildTrackVideoSegments(t, startMs);
+            std::vector<cernia::media::DecoderSegment> vSegs;
+            vSegs.reserve(segs.size());
+            for (const auto& s : segs) {
+                std::string pathUtf8;
+                if (!s.sourcePath.isEmpty()) {
+                    const QByteArray u8 = s.sourcePath.toUtf8();
+                    pathUtf8.assign(u8.constData(), static_cast<size_t>(u8.size()));
+                    audioMixer_.setClipVolume(s.clipId, static_cast<float>(s.volume));
+                    mixJob.clipsByTrack[static_cast<size_t>(t)].push_back(cernia::media::MixerAudioClip{
+                        s.clipId, t, s.timelineStartMs, s.timelineEndMs, s.sourceInMs, pathUtf8, static_cast<float>(s.volume)
+                    });
+                }
+                vSegs.push_back(cernia::media::DecoderSegment{s.timelineStartMs, s.timelineEndMs, pathUtf8, s.sourceInMs});
+            }
+            if (!vSegs.empty()) {
+                activePlaybackGens_[static_cast<size_t>(t)] = ensureTrackDecoder(t).startPlayback(std::move(vSegs), startMs);
+            }
+        }
+    } else if (selectedBinIndex_ >= 0 && selectedBinIndex_ < static_cast<int>(mediaBin_.size())) {
+        const MediaBinEntry& e = mediaBin_[static_cast<size_t>(selectedBinIndex_)];
+        const QByteArray u8 = e.filePath.toUtf8();
+        const std::string pathUtf8(u8.constData(), static_cast<size_t>(u8.size()));
+        activePlaybackGens_[0] = ensureTrackDecoder(0).startPlayback(
+            {cernia::media::DecoderSegment{startMs, e.durationMs, pathUtf8, startMs}},
+            startMs);
+        mixJob.clipsByTrack.resize(1);
+        mixJob.clipsByTrack[0].push_back(cernia::media::MixerAudioClip{
+            -100, 0, startMs, e.durationMs, startMs, pathUtf8, 1.0f
+        });
+    }
+
+    if (std::abs(rate - 1.0) < 0.01 && audioOutput_.start()) {
+        audioMixer_.startPlayback(std::move(mixJob));
+        usingAudioClock_ = true;
+    }
+
+    isPlaying_ = true;
+    playbackRate_ = rate;
+    timelineModel_.setPlaying(previewMode_ == QStringLiteral("program"));
+    playStartClock_ = std::chrono::steady_clock::now();
+    playStartPosMs_ = startMs;
+    setPreviewError({});
+    playbackTimer_.start();
+    emit playbackChanged();
+}
+
+void AppController::resyncLivePlayback() {
+    if (!isPlaying_ || previewMode_ != QStringLiteral("program")) return;
+    const qint64 curMs = std::min<qint64>(timelineModel_.totalDurationMs(), timelineModel_.positionMs());
+    if (curMs >= timelineModel_.totalDurationMs()) {
+        pauseInternal(false);
+        return;
+    }
+    startForwardPlayback(playbackRate_ > 0.0 ? playbackRate_ : 1.0, curMs);
+    pushProgramLayersToPreview();
+}
+
+void AppController::pauseInternal(bool refreshFrame) {
+    const bool wasPlaying = isPlaying_;
+    playbackTimer_.stop();
+    isPlaying_ = false;
+    playbackRate_ = 0.0;
+    usingAudioClock_ = false;
+    timelineModel_.setPlaying(false);
+    audioMixer_.pause();
+    audioOutput_.stopAndFlush();
+    if (wasPlaying) {
+        for (auto& dec : trackDecoders_) {
+            if (dec) dec->pausePlayback();
+        }
+        emit playbackChanged();
+    }
+    if (refreshFrame) {
+        refreshScrubPreview();
+    }
+}
+
+void AppController::onPlaybackTick() {
+    if (!isPlaying_) {
+        playbackTimer_.stop();
+        return;
+    }
+
+    const qint64 dur = activeDurationMs();
+    if (playbackRate_ < 0.0) {
+        const auto now = std::chrono::steady_clock::now();
+        const auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(now - playStartClock_).count();
+        const qint64 targetPos = std::max<qint64>(0, playStartPosMs_ + static_cast<qint64>(elapsedMs * playbackRate_));
+        if (previewMode_ == QStringLiteral("program")) timelineModel_.setPositionMs(targetPos);
+        else {
+            sourcePositionMs_ = targetPos;
+            emit playbackChanged();
+        }
+        refreshScrubPreview();
+        if (targetPos <= 0) pauseInternal(false);
+        return;
+    }
+
+    qint64 targetPos = playStartPosMs_;
+    if (usingAudioClock_ && audioOutput_.isDeviceActive()) {
+        targetPos = playStartPosMs_ + audioOutput_.playedMs();
+    } else {
+        usingAudioClock_ = false;
+        const auto now = std::chrono::steady_clock::now();
+        const auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(now - playStartClock_).count();
+        targetPos = playStartPosMs_ + static_cast<qint64>(elapsedMs * playbackRate_);
+    }
+    targetPos = std::min<qint64>(dur, targetPos);
+
+    if (previewMode_ == QStringLiteral("program")) timelineModel_.setPositionMs(targetPos);
+    else {
+        sourcePositionMs_ = targetPos;
+        emit playbackChanged();
+    }
+
+    if (previewMode_ == QStringLiteral("program")) {
+        const int tCount = timelineModel_.trackCount();
+        bool anyChange = false;
+        bool allEof = true;
+        for (int t = 0; t < tCount; ++t) {
+            auto& dec = trackDecoders_[static_cast<size_t>(t)];
+            const uint64_t pGen = activePlaybackGens_[static_cast<size_t>(t)];
+            if (!dec || pGen == 0) continue;
+
+            cernia::media::DecodedFrame f;
+            bool eof = false;
+            if (dec->popDuePlaybackFrame(pGen, targetPos, f, eof)) {
+                if (f.frameId == 0) {
+                    cachedTrackFrames_[static_cast<size_t>(t)] = CachedTrackFrame{};
+                } else {
+                    cachedTrackFrames_[static_cast<size_t>(t)] = CachedTrackFrame{wrapFrameZeroCopy(f), f.frameId};
+                }
+                anyChange = true;
+            }
+            if (!eof) allEof = false;
+        }
+        if (anyChange) {
+            pushProgramLayersToPreview();
+        }
+        if (allEof || targetPos >= dur) {
+            pauseInternal(false);
+        }
+    } else {
+        bool eof = false;
+        cernia::media::DecodedFrame f;
+        if (trackDecoders_[0] && trackDecoders_[0]->popDuePlaybackFrame(activePlaybackGens_[0], targetPos, f, eof)) {
+            if (previewItem_) {
+                if (f.frameId == 0) previewItem_->clearFrame();
+                else previewItem_->setLayers({PreviewLayer{0, wrapFrameZeroCopy(f), f.frameId, 1.0, 0.0, 0.0, 1.0}});
+            }
+        }
+        if (eof || targetPos >= dur) pauseInternal(false);
+    }
+}
+
+void AppController::attachPreviewItem(QObject* item) {
+    previewItem_ = qobject_cast<VideoPreviewItem*>(item);
+    if (previewItem_) previewItem_->setSequenceSize(sequenceWidth_, sequenceHeight_);
+    refreshScrubPreview();
+}
+
+void AppController::setPreviewError(const QString& text) {
+    if (previewErrorText_ == text) return;
+    previewErrorText_ = text;
+    emit previewStatusChanged();
+}
+
+void AppController::pushProgramLayersToPreview() {
+    if (!previewItem_) return;
+    const auto stack = timelineModel_.clipStackAtPosition(timelineModel_.positionMs());
+    if (stack.empty()) {
+        previewItem_->clearFrame();
+        return;
+    }
+
+    std::vector<PreviewLayer> layers;
+    layers.reserve(stack.size());
+    for (const auto& entry : stack) {
+        const auto& cached = cachedTrackFrames_[static_cast<size_t>(entry.trackIndex)];
+        if (cached.image.isNull() || cached.frameId == 0) continue;
+        layers.push_back(PreviewLayer{
+            entry.trackIndex,
+            cached.image,
+            cached.frameId,
+            entry.scale,
+            entry.offsetX,
+            entry.offsetY,
+            entry.opacity
+        });
+    }
+
+    if (layers.empty()) previewItem_->clearFrame();
+    else previewItem_->setLayers(std::move(layers));
+}
+
+void AppController::refreshScrubPreview() {
+    if (previewMode_ == QStringLiteral("program")) {
+        if (timelineModel_.count() == 0) {
+            clearPreview();
+            return;
+        }
+        const auto stack = timelineModel_.clipStackAtPosition(timelineModel_.positionMs());
+        if (stack.empty()) {
+            clearPreview();
+            return;
+        }
+        for (int t = 0; t < kMaxTracks; ++t) {
+            bool active = false;
+            for (const auto& entry : stack) {
+                if (entry.trackIndex == t) {
+                    active = true;
+                    const auto* clip = timelineModel_.clipById(entry.clipId);
+                    const qint64 clipDur = clip ? clip->outMs : entry.localPtsMs + 1;
+                    const qint64 safeMs = safeSeekMs(entry.localPtsMs, clipDur, sequenceFps_);
+                    const QByteArray utf8 = entry.sourcePath.toUtf8();
+                    activeScrubGens_[static_cast<size_t>(t)] = ensureTrackDecoder(t).requestScrubFrame(
+                        std::string(utf8.constData(), static_cast<size_t>(utf8.size())), safeMs);
+                    break;
+                }
+            }
+            if (!active) {
+                cachedTrackFrames_[static_cast<size_t>(t)] = CachedTrackFrame{};
+                activeScrubGens_[static_cast<size_t>(t)] = 0;
+            }
+        }
+        pushProgramLayersToPreview();
+        return;
+    }
+
+    if (selectedBinIndex_ >= 0 && selectedBinIndex_ < static_cast<int>(mediaBin_.size())) {
+        const MediaBinEntry& e = mediaBin_[static_cast<size_t>(selectedBinIndex_)];
+        if (e.missing) {
+            clearPreview(QStringLiteral("Missing media file"));
+            return;
+        }
+        if (e.hasVideo) {
+            const qint64 safeMs = safeSeekMs(sourcePositionMs_, e.durationMs, e.fps);
+            const QByteArray utf8 = e.filePath.toUtf8();
+            activeScrubGens_[0] = ensureTrackDecoder(0).requestScrubFrame(
+                std::string(utf8.constData(), static_cast<size_t>(utf8.size())), safeMs);
+            return;
+        }
+    }
+    clearPreview();
+}
+
+void AppController::clearPreview(const QString& errorText) {
+    activeScrubGens_.fill(0);
+    cachedTrackFrames_.fill(CachedTrackFrame{});
+    for (auto& dec : trackDecoders_) {
+        if (dec) dec->clear();
+    }
+    if (previewItem_) previewItem_->clearFrame();
+    setPreviewError(errorText);
+}
+
+void AppController::reprobeHardware() {
+    const auto enc = cernia::media::detectVideoEncoder();
+    encoderBackend_ = QString::fromStdString(enc.activeBackend);
+    nvencReady_ = enc.nvencAvailable;
+    encoderDetail_ = QString::fromStdString(enc.detailMessage);
+    emit hardwareChanged();
+}
