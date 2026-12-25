@@ -1,0 +1,554 @@
+#include "export/ExportEngine.h"
+
+#include "export/ExportCompositor.h"
+#include "export/ExportMediaIO.h"
+#include "media/AudioMixerEngine.h"
+
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+
+#include <algorithm>
+#include <cmath>
+#include <memory>
+#include <string>
+#include <unordered_map>
+#include <utility>
+#include <vector>
+
+#pragma warning(push, 0)
+extern "C" {
+#include <libavcodec/avcodec.h>
+#include <libavformat/avformat.h>
+#include <libavutil/audio_fifo.h>
+#include <libavutil/channel_layout.h>
+#include <libavutil/dict.h>
+#include <libavutil/error.h>
+#include <libavutil/opt.h>
+#include <libswscale/swscale.h>
+}
+#pragma warning(pop)
+
+namespace cernia::exporter {
+namespace {
+
+struct AvOutFormatDeleter {
+    void operator()(AVFormatContext* ctx) const noexcept {
+        if (!ctx) return;
+        if (ctx->pb) avio_closep(&ctx->pb);
+        avformat_free_context(ctx);
+    }
+};
+struct AvCodecDeleter {
+    void operator()(AVCodecContext* ctx) const noexcept { if (ctx) avcodec_free_context(&ctx); }
+};
+struct AvFrameDeleter {
+    void operator()(AVFrame* frame) const noexcept { if (frame) av_frame_free(&frame); }
+};
+struct AvPacketDeleter {
+    void operator()(AVPacket* packet) const noexcept { if (packet) av_packet_free(&packet); }
+};
+struct AudioFifoDeleter {
+    void operator()(AVAudioFifo* fifo) const noexcept { if (fifo) av_audio_fifo_free(fifo); }
+};
+struct SwsDeleter {
+    void operator()(SwsContext* ctx) const noexcept { if (ctx) sws_freeContext(ctx); }
+};
+
+using OutFmtPtr = std::unique_ptr<AVFormatContext, AvOutFormatDeleter>;
+using CodecPtr = std::unique_ptr<AVCodecContext, AvCodecDeleter>;
+using FramePtr = std::unique_ptr<AVFrame, AvFrameDeleter>;
+using PacketPtr = std::unique_ptr<AVPacket, AvPacketDeleter>;
+using AudioFifoPtr = std::unique_ptr<AVAudioFifo, AudioFifoDeleter>;
+using SwsPtr = std::unique_ptr<SwsContext, SwsDeleter>;
+
+std::string ffErrorString(int error) {
+    char buffer[AV_ERROR_MAX_STRING_SIZE] = {};
+    av_strerror(error, buffer, sizeof(buffer));
+    return std::string(buffer);
+}
+
+struct VideoEncoderCandidate {
+    std::string name;
+    AVPixelFormat pixFmt;
+    bool isNvenc;
+};
+
+std::vector<VideoEncoderCandidate> buildVideoCandidates(const ExportJobSpec& spec) {
+    std::vector<VideoEncoderCandidate> list;
+    const bool isHevc = (spec.codec.compare(QStringLiteral("hevc"), Qt::CaseInsensitive) == 0);
+    if (spec.preferNvenc) {
+        const std::string nvName = !spec.forceNvencEncoderName.empty()
+            ? spec.forceNvencEncoderName
+            : (isHevc ? "hevc_nvenc" : "h264_nvenc");
+        list.push_back({nvName, AV_PIX_FMT_NV12, true});
+    }
+    if (isHevc) {
+        list.push_back({"libx265", AV_PIX_FMT_YUV420P, false});
+        list.push_back({"libx264", AV_PIX_FMT_YUV420P, false});
+    } else {
+        list.push_back({"libx264", AV_PIX_FMT_YUV420P, false});
+        list.push_back({"mpeg4", AV_PIX_FMT_YUV420P, false});
+    }
+    return list;
+}
+
+bool encodeAndWritePackets(
+    AVCodecContext* ctx,
+    AVStream* stream,
+    AVFrame* frame,
+    AVFormatContext* fmtCtx,
+    AVPacket* pkt,
+    std::string& errorOut) {
+    int ret = avcodec_send_frame(ctx, frame);
+    if (ret < 0) {
+        errorOut = "avcodec_send_frame failed: " + ffErrorString(ret);
+        return false;
+    }
+    while (true) {
+        ret = avcodec_receive_packet(ctx, pkt);
+        if (ret == AVERROR(EAGAIN) || ret == AVERROR_EOF) {
+            return true;
+        }
+        if (ret < 0) {
+            errorOut = "avcodec_receive_packet failed: " + ffErrorString(ret);
+            return false;
+        }
+        av_packet_rescale_ts(pkt, ctx->time_base, stream->time_base);
+        pkt->stream_index = stream->index;
+        ret = av_interleaved_write_frame(fmtCtx, pkt);
+        av_packet_unref(pkt);
+        if (ret < 0) {
+            errorOut = "av_interleaved_write_frame failed: " + ffErrorString(ret);
+            return false;
+        }
+    }
+}
+
+}
+
+AvailableEncoders probeExportEncoders() {
+    AvailableEncoders encoders;
+    encoders.h264Nvenc = avcodec_find_encoder_by_name("h264_nvenc") != nullptr;
+    encoders.hevcNvenc = avcodec_find_encoder_by_name("hevc_nvenc") != nullptr;
+    encoders.h264Cpu = avcodec_find_encoder_by_name("libx264") != nullptr;
+    encoders.hevcCpu = avcodec_find_encoder_by_name("libx265") != nullptr;
+    encoders.aac = avcodec_find_encoder_by_name("aac") != nullptr;
+    return encoders;
+}
+
+ExportResult runExportJob(
+    const ExportJobSpec& spec,
+    ExportProgress& progress,
+    const std::atomic<bool>& cancelFlag) {
+    ExportResult result;
+    progress.currentFrame.store(0, std::memory_order_release);
+    progress.totalFrames.store(0, std::memory_order_release);
+    progress.done.store(false, std::memory_order_release);
+    progress.succeeded.store(false, std::memory_order_release);
+    progress.cancelled.store(false, std::memory_order_release);
+    progress.usedFallback.store(false, std::memory_order_release);
+
+    int fpsNum = 30;
+    int fpsDen = 1;
+    int64_t totalFrames = 0;
+    if (spec.totalDurationMs <= 0) {
+        result.errorMessage = "Export duration must be greater than zero";
+    } else if (spec.outputPath.trimmed().isEmpty()) {
+        result.errorMessage = "Export output path is empty";
+    } else {
+        computeFpsRational(spec.fps, fpsNum, fpsDen);
+        totalFrames = computeTotalFrames(spec.totalDurationMs, fpsNum, fpsDen);
+        if (totalFrames <= 0) {
+            result.errorMessage = "Export duration produces no video frames";
+        }
+    }
+
+    if (result.errorMessage.empty()) {
+        progress.totalFrames.store(totalFrames, std::memory_order_release);
+        const QString partPath = spec.outputPath + QStringLiteral(".part");
+
+        auto runCore = [&]() -> ExportResult {
+            ExportResult out;
+            const int outW = makeEvenDimension(spec.width, 16, 7680);
+            const int outH = makeEvenDimension(spec.height, 16, 4320);
+            const std::string partUtf8 = partPath.toUtf8().toStdString();
+
+            auto fail = [&](std::string message) {
+                out.ok = false;
+                out.errorMessage = std::move(message);
+                return out;
+            };
+
+            OutFmtPtr fmtCtx;
+            {
+                AVFormatContext* rawOut = nullptr;
+                const int allocRet = avformat_alloc_output_context2(
+                    &rawOut, nullptr, "mp4", partUtf8.c_str());
+                if (allocRet < 0 || !rawOut) {
+                    if (rawOut) avformat_free_context(rawOut);
+                    return fail("avformat_alloc_output_context2 failed: " + ffErrorString(allocRet));
+                }
+                fmtCtx.reset(rawOut);
+            }
+
+            CodecPtr vCtx;
+            std::string actualEncoderName;
+            bool usedFallback = false;
+            std::string lastOpenError;
+            for (const auto& cand : buildVideoCandidates(spec)) {
+                const AVCodec* enc = avcodec_find_encoder_by_name(cand.name.c_str());
+                if (!enc) {
+                    lastOpenError = "Video encoder not found: " + cand.name;
+                    continue;
+                }
+                CodecPtr ctx(avcodec_alloc_context3(enc));
+                if (!ctx) {
+                    lastOpenError = "Failed to allocate encoder context: " + cand.name;
+                    continue;
+                }
+                ctx->width = outW;
+                ctx->height = outH;
+                ctx->pix_fmt = cand.pixFmt;
+                ctx->time_base = AVRational{fpsDen, fpsNum};
+                ctx->framerate = AVRational{fpsNum, fpsDen};
+                ctx->bit_rate = std::max<int64_t>(500'000, spec.videoBitrateBps);
+                ctx->gop_size = std::max(
+                    1, static_cast<int>(std::llround(static_cast<double>(fpsNum) / fpsDen)) * 2);
+                ctx->max_b_frames = cand.isNvenc ? 0 : 2;
+                if (fmtCtx->oformat->flags & AVFMT_GLOBALHEADER) {
+                    ctx->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
+                }
+                AVDictionary* opts = nullptr;
+                if (cand.isNvenc) {
+                    av_dict_set(&opts, "preset", "p4", 0);
+                    av_dict_set(&opts, "rc", "vbr", 0);
+                } else if (cand.name == "libx264" || cand.name == "libx265") {
+                    av_dict_set(&opts, "preset", "medium", 0);
+                }
+                const int openRet = avcodec_open2(ctx.get(), enc, &opts);
+                av_dict_free(&opts);
+                if (openRet < 0) {
+                    lastOpenError = "Failed to open encoder " + cand.name + ": " + ffErrorString(openRet);
+                    continue;
+                }
+                vCtx = std::move(ctx);
+                actualEncoderName = cand.name;
+                usedFallback = spec.preferNvenc && !cand.isNvenc;
+                break;
+            }
+            if (!vCtx) {
+                return fail(lastOpenError.empty() ? "No usable video encoder found" : lastOpenError);
+            }
+            out.actualEncoderName = actualEncoderName;
+            out.usedFallback = usedFallback;
+            progress.usedFallback.store(usedFallback, std::memory_order_release);
+
+            AVStream* vStream = avformat_new_stream(fmtCtx.get(), nullptr);
+            if (!vStream) return fail("Failed to create video stream");
+            if (avcodec_parameters_from_context(vStream->codecpar, vCtx.get()) < 0) {
+                return fail("Failed to copy video encoder parameters");
+            }
+            vStream->time_base = vCtx->time_base;
+            if (vCtx->codec_id == AV_CODEC_ID_HEVC) {
+                // hvc1 lets Windows Media Player and QuickTime open the MP4.
+                vStream->codecpar->codec_tag = MKTAG('h', 'v', 'c', '1');
+            }
+
+            const AVCodec* aEnc = avcodec_find_encoder_by_name("aac");
+            if (!aEnc) return fail("AAC encoder is not available");
+            CodecPtr aCtx(avcodec_alloc_context3(aEnc));
+            if (!aCtx) return fail("Failed to allocate AAC encoder context");
+            AVChannelLayout stereo = AV_CHANNEL_LAYOUT_STEREO;
+            aCtx->sample_fmt = AV_SAMPLE_FMT_FLTP;
+            aCtx->sample_rate = SequentialAudioReader::kSampleRate;
+            if (av_channel_layout_copy(&aCtx->ch_layout, &stereo) < 0) {
+                return fail("Failed to set AAC channel layout");
+            }
+            aCtx->bit_rate = std::clamp(spec.audioBitrateBps, 64'000, 320'000);
+            aCtx->time_base = AVRational{1, SequentialAudioReader::kSampleRate};
+            if (fmtCtx->oformat->flags & AVFMT_GLOBALHEADER) {
+                aCtx->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
+            }
+            const int audioOpenRet = avcodec_open2(aCtx.get(), aEnc, nullptr);
+            if (audioOpenRet < 0) {
+                return fail("Failed to open AAC encoder: " + ffErrorString(audioOpenRet));
+            }
+
+            AVStream* aStream = avformat_new_stream(fmtCtx.get(), nullptr);
+            if (!aStream) return fail("Failed to create audio stream");
+            if (avcodec_parameters_from_context(aStream->codecpar, aCtx.get()) < 0) {
+                return fail("Failed to copy audio encoder parameters");
+            }
+            aStream->time_base = aCtx->time_base;
+
+            const int aFrameSize = aCtx->frame_size > 0 ? aCtx->frame_size : 1024;
+            AudioFifoPtr fifo(av_audio_fifo_alloc(
+                AV_SAMPLE_FMT_FLTP, SequentialAudioReader::kChannels, aFrameSize * 4));
+            if (!fifo) return fail("Failed to allocate audio FIFO");
+
+            FramePtr vFrame(av_frame_alloc());
+            FramePtr aFrame(av_frame_alloc());
+            if (!vFrame || !aFrame) return fail("Failed to allocate encoder frames");
+
+            vFrame->format = vCtx->pix_fmt;
+            vFrame->width = outW;
+            vFrame->height = outH;
+            if (av_frame_get_buffer(vFrame.get(), 0) < 0) {
+                return fail("Failed to allocate video frame buffer");
+            }
+
+            aFrame->nb_samples = aFrameSize;
+            aFrame->format = AV_SAMPLE_FMT_FLTP;
+            aFrame->sample_rate = SequentialAudioReader::kSampleRate;
+            if (av_channel_layout_copy(&aFrame->ch_layout, &stereo) < 0) {
+                return fail("Failed to set audio frame layout");
+            }
+            if (av_frame_get_buffer(aFrame.get(), 0) < 0) {
+                return fail("Failed to allocate audio frame buffer");
+            }
+
+            PacketPtr pkt(av_packet_alloc());
+            if (!pkt) return fail("Failed to allocate packet");
+
+            SwsPtr sws(sws_getContext(
+                outW, outH, AV_PIX_FMT_RGBA,
+                outW, outH, vCtx->pix_fmt,
+                SWS_BILINEAR, nullptr, nullptr, nullptr));
+            if (!sws) return fail("Failed to initialize image converter");
+
+            if (!QDir().mkpath(QFileInfo(spec.outputPath).absolutePath())) {
+                return fail("Failed to create output directory");
+            }
+            const int ioRet = avio_open(&fmtCtx->pb, partUtf8.c_str(), AVIO_FLAG_WRITE);
+            if (ioRet < 0) return fail("avio_open failed: " + ffErrorString(ioRet));
+
+            AVDictionary* muxOpts = nullptr;
+            av_dict_set(&muxOpts, "movflags", "+faststart", 0);
+            const int headerRet = avformat_write_header(fmtCtx.get(), &muxOpts);
+            av_dict_free(&muxOpts);
+            if (headerRet < 0) {
+                return fail("avformat_write_header failed: " + ffErrorString(headerRet));
+            }
+
+            const size_t trackCount = spec.tracks.size();
+            std::vector<SequentialVideoReader> videoReaders(trackCount);
+            std::vector<SequentialAudioReader> audioReaders(trackCount);
+            ExportCompositor compositor(
+                outW, outH, spec.sequenceWidth, spec.sequenceHeight, spec.background);
+
+            const int64_t frameStepMs = std::max<int64_t>(
+                1, static_cast<int64_t>(std::llround(1000.0 * fpsDen / fpsNum)));
+            const int64_t totalAudioSamples = std::llround(
+                (static_cast<double>(spec.totalDurationMs) / 1000.0) * SequentialAudioReader::kSampleRate);
+            int64_t nextAudioSample = 0;
+            int64_t audioPts = 0;
+            int64_t framesWritten = 0;
+            std::vector<CompositeLayer> layers;
+            layers.reserve(trackCount);
+            std::vector<float> mixInterleaved;
+            std::vector<float> tmpBuf;
+            tmpBuf.resize(960 * 2);
+            std::vector<float> left;
+            std::vector<float> right;
+            std::string encodeError;
+
+            for (int64_t fIdx = 0; fIdx < totalFrames; ++fIdx) {
+                if (cancelFlag.load(std::memory_order_acquire)) {
+                    out.cancelled = true;
+                    out.framesWritten = framesWritten;
+                    return out;
+                }
+                const int64_t tMs = frameIndexToTimelineMs(fIdx, fpsNum, fpsDen);
+
+                layers.clear();
+                for (size_t t = 0; t < trackCount; ++t) {
+                    if (!spec.tracks[t].visible) continue;
+                    const TimelineClip* active = nullptr;
+                    for (const auto& c : spec.clips) {
+                        if (c.trackIndex != static_cast<int>(t)) continue;
+                        if (c.missing || c.sourcePath.isEmpty()) continue;
+                        if (tMs >= c.startMs && tMs < c.startMs + c.durationMs) {
+                            active = &c;
+                            break;
+                        }
+                    }
+                    if (!active) continue;
+                    const int64_t sourceMs = (tMs - active->startMs) + active->inMs;
+                    if (videoReaders[t].activeClipId() != active->id) {
+                        videoReaders[t].open(
+                            active->sourcePath.toUtf8().toStdString(), active->id, sourceMs);
+                    }
+                    QImage img;
+                    if (videoReaders[t].readFrameAt(sourceMs, img, frameStepMs) && !img.isNull()) {
+                        layers.push_back(CompositeLayer{
+                            static_cast<int>(t),
+                            img,
+                            active->scale,
+                            active->offsetX,
+                            active->offsetY,
+                            active->opacity});
+                    }
+                }
+
+                const QImage& composed = compositor.composeFrame(layers);
+                if (av_frame_make_writable(vFrame.get()) < 0) {
+                    return fail("Failed to make video frame writable");
+                }
+                const uint8_t* srcData[4] = { composed.constBits(), nullptr, nullptr, nullptr };
+                const int srcLinesize[4] = { static_cast<int>(composed.bytesPerLine()), 0, 4 * 0, 0 };
+                if (sws_scale(
+                        sws.get(), srcData, srcLinesize, 0, outH,
+                        vFrame->data, vFrame->linesize) <= 0) {
+                    return fail("Failed to convert composed frame");
+                }
+                vFrame->pts = fIdx;
+                if (!encodeAndWritePackets(
+                        vCtx.get(), vStream, vFrame.get(), fmtCtx.get(), pkt.get(), encodeError)) {
+                    return fail(encodeError);
+                }
+                ++framesWritten;
+                out.framesWritten = framesWritten;
+
+                const int64_t targetSample = std::min<int64_t>(
+                    totalAudioSamples,
+                    std::llround(
+                        (static_cast<double>(fIdx + 1) * fpsDen / fpsNum) *
+                        SequentialAudioReader::kSampleRate));
+
+                while (nextAudioSample < targetSample) {
+                    const int64_t chunk = std::min<int64_t>(960, targetSample - nextAudioSample);
+                    const int64_t audioMs =
+                        (nextAudioSample * 1000) / SequentialAudioReader::kSampleRate;
+                    mixInterleaved.assign(
+                        static_cast<size_t>(chunk) * SequentialAudioReader::kChannels, 0.0f);
+
+                    for (size_t t = 0; t < trackCount; ++t) {
+                        if (!spec.tracks[t].visible || spec.tracks[t].muted) continue;
+                        const TimelineClip* active = nullptr;
+                        for (const auto& c : spec.clips) {
+                            if (c.trackIndex != static_cast<int>(t)) continue;
+                            if (c.missing || c.sourcePath.isEmpty()) continue;
+                            if (audioMs >= c.startMs && audioMs < c.startMs + c.durationMs) {
+                                active = &c;
+                                break;
+                            }
+                        }
+                        if (!active) continue;
+                        const int64_t sourceMs = (audioMs - active->startMs) + active->inMs;
+                        if (audioReaders[t].activeClipId() != active->id) {
+                            audioReaders[t].open(
+                                active->sourcePath.toUtf8().toStdString(), active->id, sourceMs);
+                        }
+                        const size_t got = audioReaders[t].readInterleavedFrames(
+                            tmpBuf.data(), static_cast<size_t>(chunk));
+                        if (got > 0) {
+                            cernia::media::mixAndClampFloat(
+                                mixInterleaved.data(),
+                                tmpBuf.data(),
+                                got * SequentialAudioReader::kChannels,
+                                static_cast<float>(active->volume));
+                        }
+                    }
+
+                    left.resize(static_cast<size_t>(chunk));
+                    right.resize(static_cast<size_t>(chunk));
+                    for (int64_t i = 0; i < chunk; ++i) {
+                        const size_t base = static_cast<size_t>(i) * SequentialAudioReader::kChannels;
+                        left[static_cast<size_t>(i)] = mixInterleaved[base];
+                        right[static_cast<size_t>(i)] = mixInterleaved[base + 1];
+                    }
+                    void* writePlanes[2] = { left.data(), right.data() };
+                    if (av_audio_fifo_write(fifo.get(), writePlanes, static_cast<int>(chunk)) < chunk) {
+                        return fail("Failed to write audio to FIFO");
+                    }
+
+                    while (av_audio_fifo_size(fifo.get()) >= aFrameSize) {
+                        if (av_frame_make_writable(aFrame.get()) < 0) {
+                            return fail("Failed to make audio frame writable");
+                        }
+                        void* readPlanes[2] = { aFrame->data[0], aFrame->data[1] };
+                        if (av_audio_fifo_read(fifo.get(), readPlanes, aFrameSize) < aFrameSize) {
+                            return fail("Failed to read audio from FIFO");
+                        }
+                        aFrame->nb_samples = aFrameSize;
+                        aFrame->pts = audioPts;
+                        audioPts += aFrameSize;
+                        if (!encodeAndWritePackets(
+                                aCtx.get(), aStream, aFrame.get(), fmtCtx.get(), pkt.get(), encodeError)) {
+                            return fail(encodeError);
+                        }
+                    }
+
+                    nextAudioSample += chunk;
+                }
+
+                progress.currentFrame.store(fIdx + 1, std::memory_order_release);
+            }
+
+            const int remaining = av_audio_fifo_size(fifo.get());
+            if (remaining > aFrameSize) {
+                return fail("Audio FIFO has more samples than one frame");
+            }
+            if (remaining > 0) {
+                if (av_frame_make_writable(aFrame.get()) < 0) {
+                    return fail("Failed to make audio frame writable");
+                }
+                av_samples_set_silence(
+                    aFrame->data, 0, aFrameSize,
+                    SequentialAudioReader::kChannels, AV_SAMPLE_FMT_FLTP);
+                void* readPlanes[2] = { aFrame->data[0], aFrame->data[1] };
+                if (av_audio_fifo_read(fifo.get(), readPlanes, remaining) != remaining) {
+                    return fail("Failed to read trailing audio from FIFO");
+                }
+                aFrame->nb_samples = aFrameSize;
+                aFrame->pts = audioPts;
+                audioPts += aFrameSize;
+                if (!encodeAndWritePackets(
+                        aCtx.get(), aStream, aFrame.get(), fmtCtx.get(), pkt.get(), encodeError)) {
+                    return fail(encodeError);
+                }
+            }
+
+            if (!encodeAndWritePackets(
+                    vCtx.get(), vStream, nullptr, fmtCtx.get(), pkt.get(), encodeError)) {
+                return fail(encodeError);
+            }
+            if (!encodeAndWritePackets(
+                    aCtx.get(), aStream, nullptr, fmtCtx.get(), pkt.get(), encodeError)) {
+                return fail(encodeError);
+            }
+            const int trailerRet = av_write_trailer(fmtCtx.get());
+            if (trailerRet < 0) {
+                return fail("av_write_trailer failed: " + ffErrorString(trailerRet));
+            }
+            avio_closep(&fmtCtx->pb);
+
+            out.ok = true;
+            out.framesWritten = framesWritten;
+            return out;
+        };
+
+        result = runCore();
+        if (result.ok) {
+            if (QFile::exists(spec.outputPath) && !QFile::remove(spec.outputPath)) {
+                QFile::remove(partPath);
+                result.ok = false;
+                result.errorMessage = "Failed to replace existing output file";
+            } else if (!QFile::rename(partPath, spec.outputPath)) {
+                QFile::remove(partPath);
+                result.ok = false;
+                result.errorMessage = "Failed to move exported file into place";
+            }
+        } else {
+            QFile::remove(partPath);
+        }
+    }
+
+    progress.succeeded.store(result.ok, std::memory_order_release);
+    progress.cancelled.store(result.cancelled, std::memory_order_release);
+    progress.done.store(true, std::memory_order_release);
+    return result;
+}
+
+}

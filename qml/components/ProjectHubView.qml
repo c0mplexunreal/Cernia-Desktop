@@ -8,12 +8,14 @@ Rectangle {
     id: root
     signal newProjectRequested()
     signal openProjectRequested()
+    signal exportVideoRequested(string projectFilePath)
 
     property string searchQuery: ""
     property string sortMode: "recent"
     property string selectedProjectId: ""
     property string menuProjectId: ""
     property string menuProjectName: ""
+    property string menuProjectPath: ""
     property bool exportBundleMode: true
 
     readonly property var filteredProjects: {
@@ -335,6 +337,20 @@ Rectangle {
                 root.exportBundleMode = true
                 exportPopup.open()
             }
+            contentItem: Text {
+                text: parent.text
+                font.family: Theme.fontSans
+                font.pixelSize: Theme.fontSizeXs
+                color: parent.highlighted ? Theme.textPrimary : Theme.textSecondary
+                verticalAlignment: Text.AlignVCenter
+            }
+            background: Rectangle { radius: Theme.radiusXs; color: parent.highlighted ? Theme.bgSurfaceHover : "transparent" }
+        }
+
+        MenuItem {
+            text: "Export Video..."
+            enabled: root.menuProjectPath !== ""
+            onTriggered: root.exportVideoRequested(root.menuProjectPath)
             contentItem: Text {
                 text: parent.text
                 font.family: Theme.fontSans
@@ -733,6 +749,7 @@ Rectangle {
                                     onClicked: {
                                         root.menuProjectId = cardWrap.modelData.id
                                         root.menuProjectName = cardWrap.modelData.name
+                                        root.menuProjectPath = cardWrap.modelData.projectFilePath
                                         cardMenu.popup(this, -148, height)
                                     }
                                 }

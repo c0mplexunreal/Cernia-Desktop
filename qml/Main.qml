@@ -27,6 +27,7 @@ ApplicationWindow {
     property int relinkTargetIndex: -1
     readonly property bool typingInInput: window.activeFocusItem instanceof TextInput
     readonly property bool editorActive: appController.appMode === "editor" && !window.typingInInput
+    readonly property bool exportDialogOpen: exportDialog.opened
 
     onClosing: appController.flushBeforeExit()
 
@@ -89,42 +90,47 @@ ApplicationWindow {
         return Number(rate).toFixed(1) + "x"
     }
 
-    Shortcut { sequence: "F11"; context: Qt.ApplicationShortcut; onActivated: window.toggleFullscreen() }
-    Shortcut { sequence: "Ctrl+Shift+O"; context: Qt.ApplicationShortcut; enabled: !window.typingInInput; onActivated: openProjectDialog.open() }
-    Shortcut { sequence: "Ctrl+S"; context: Qt.ApplicationShortcut; enabled: appController.appMode === "editor"; onActivated: appController.saveCurrentProject() }
-    Shortcut { sequence: "Ctrl+Shift+S"; context: Qt.ApplicationShortcut; enabled: appController.appMode === "editor"; onActivated: saveProjectAsDialog.open() }
-    Shortcut { sequence: "Space"; context: Qt.ApplicationShortcut; enabled: window.editorActive && appController.canPlay; onActivated: appController.togglePlayPause() }
-    Shortcut { sequence: "V"; context: Qt.ApplicationShortcut; enabled: window.editorActive; onActivated: appController.setEditTool("select") }
-    Shortcut { sequence: "C"; context: Qt.ApplicationShortcut; enabled: window.editorActive; onActivated: appController.setEditTool("razor") }
-    Shortcut { sequence: "J"; context: Qt.ApplicationShortcut; enabled: window.editorActive && appController.canPlay; onActivated: appController.shuttleReverse() }
-    Shortcut { sequence: "K"; context: Qt.ApplicationShortcut; enabled: window.editorActive && appController.canPlay; onActivated: appController.shuttlePause() }
-    Shortcut { sequence: "L"; context: Qt.ApplicationShortcut; enabled: window.editorActive && appController.canPlay; onActivated: appController.shuttleForward() }
-    Shortcut { sequence: "Left"; context: Qt.ApplicationShortcut; enabled: window.editorActive && appController.canPlay; onActivated: appController.stepFrames(-1) }
-    Shortcut { sequence: "Right"; context: Qt.ApplicationShortcut; enabled: window.editorActive && appController.canPlay; onActivated: appController.stepFrames(1) }
-    Shortcut { sequence: "Shift+Left"; context: Qt.ApplicationShortcut; enabled: window.editorActive && appController.canPlay; onActivated: appController.stepFrames(-10) }
-    Shortcut { sequence: "Shift+Right"; context: Qt.ApplicationShortcut; enabled: window.editorActive && appController.canPlay; onActivated: appController.stepFrames(10) }
-    Shortcut { sequence: "Up"; context: Qt.ApplicationShortcut; enabled: window.editorActive && appController.timelineModel.count > 0; onActivated: appController.jumpToPrevClipEdge() }
-    Shortcut { sequence: "Down"; context: Qt.ApplicationShortcut; enabled: window.editorActive && appController.timelineModel.count > 0; onActivated: appController.jumpToNextClipEdge() }
-    Shortcut { sequence: "S"; context: Qt.ApplicationShortcut; enabled: window.editorActive && appController.timelineModel.count > 0; onActivated: appController.splitAtPlayhead() }
-    Shortcut { sequence: "Ctrl+K"; context: Qt.ApplicationShortcut; enabled: window.editorActive && appController.timelineModel.count > 0; onActivated: appController.splitAtPlayhead() }
-    Shortcut { sequence: "Ctrl+Z"; context: Qt.ApplicationShortcut; enabled: window.editorActive && appController.timelineModel.canUndo; onActivated: appController.undo() }
-    Shortcut { sequence: "Ctrl+Shift+Z"; context: Qt.ApplicationShortcut; enabled: window.editorActive && appController.timelineModel.canRedo; onActivated: appController.redo() }
-    Shortcut { sequence: "Ctrl+Y"; context: Qt.ApplicationShortcut; enabled: window.editorActive && appController.timelineModel.canRedo; onActivated: appController.redo() }
-    Shortcut { sequence: "Ctrl+C"; context: Qt.ApplicationShortcut; enabled: window.editorActive && appController.timelineModel.selectedClipId >= 0; onActivated: appController.copySelectedClip() }
-    Shortcut { sequence: "Ctrl+V"; context: Qt.ApplicationShortcut; enabled: window.editorActive && appController.timelineModel.hasClipboard; onActivated: appController.pasteAtPlayhead() }
-    Shortcut { sequence: "Ctrl+D"; context: Qt.ApplicationShortcut; enabled: window.editorActive && appController.timelineModel.selectedClipId >= 0; onActivated: appController.duplicateSelectedClip() }
-    Shortcut { sequence: "\\"; context: Qt.ApplicationShortcut; enabled: window.editorActive; onActivated: timelineView.fitZoom() }
-    Shortcut { sequence: "M"; context: Qt.ApplicationShortcut; enabled: window.editorActive; onActivated: appController.toggleMuteActive() }
-    Shortcut { sequence: "Home"; context: Qt.ApplicationShortcut; enabled: window.editorActive && appController.canPlay; onActivated: appController.jumpToStart() }
-    Shortcut { sequence: "End"; context: Qt.ApplicationShortcut; enabled: window.editorActive && appController.canPlay; onActivated: appController.jumpToEnd() }
-    Shortcut { sequence: "Shift+Delete"; context: Qt.ApplicationShortcut; enabled: window.editorActive; onActivated: appController.rippleDeleteSelected() }
-    Shortcut { sequence: "Delete"; context: Qt.ApplicationShortcut; enabled: window.editorActive; onActivated: appController.deleteActiveSelection() }
-    Shortcut { sequence: "Backspace"; context: Qt.ApplicationShortcut; enabled: window.editorActive; onActivated: appController.deleteActiveSelection() }
+    Shortcut { sequence: "F11"; context: Qt.ApplicationShortcut; enabled: !window.exportDialogOpen; onActivated: window.toggleFullscreen() }
+    Shortcut { sequence: "Ctrl+Shift+O"; context: Qt.ApplicationShortcut; enabled: !window.typingInInput && !window.exportDialogOpen; onActivated: openProjectDialog.open() }
+    Shortcut { sequence: "Ctrl+S"; context: Qt.ApplicationShortcut; enabled: appController.appMode === "editor" && !window.exportDialogOpen; onActivated: appController.saveCurrentProject() }
+    Shortcut { sequence: "Ctrl+Shift+S"; context: Qt.ApplicationShortcut; enabled: appController.appMode === "editor" && !window.exportDialogOpen; onActivated: saveProjectAsDialog.open() }
+    Shortcut { sequence: "Ctrl+E"; context: Qt.ApplicationShortcut; enabled: window.editorActive && !window.exportDialogOpen; onActivated: exportDialog.openFromEditor() }
+    Shortcut { sequence: "Space"; context: Qt.ApplicationShortcut; enabled: window.editorActive && appController.canPlay && !window.exportDialogOpen; onActivated: appController.togglePlayPause() }
+    Shortcut { sequence: "V"; context: Qt.ApplicationShortcut; enabled: window.editorActive && !window.exportDialogOpen; onActivated: appController.setEditTool("select") }
+    Shortcut { sequence: "C"; context: Qt.ApplicationShortcut; enabled: window.editorActive && !window.exportDialogOpen; onActivated: appController.setEditTool("razor") }
+    Shortcut { sequence: "J"; context: Qt.ApplicationShortcut; enabled: window.editorActive && appController.canPlay && !window.exportDialogOpen; onActivated: appController.shuttleReverse() }
+    Shortcut { sequence: "K"; context: Qt.ApplicationShortcut; enabled: window.editorActive && appController.canPlay && !window.exportDialogOpen; onActivated: appController.shuttlePause() }
+    Shortcut { sequence: "L"; context: Qt.ApplicationShortcut; enabled: window.editorActive && appController.canPlay && !window.exportDialogOpen; onActivated: appController.shuttleForward() }
+    Shortcut { sequence: "Left"; context: Qt.ApplicationShortcut; enabled: window.editorActive && appController.canPlay && !window.exportDialogOpen; onActivated: appController.stepFrames(-1) }
+    Shortcut { sequence: "Right"; context: Qt.ApplicationShortcut; enabled: window.editorActive && appController.canPlay && !window.exportDialogOpen; onActivated: appController.stepFrames(1) }
+    Shortcut { sequence: "Shift+Left"; context: Qt.ApplicationShortcut; enabled: window.editorActive && appController.canPlay && !window.exportDialogOpen; onActivated: appController.stepFrames(-10) }
+    Shortcut { sequence: "Shift+Right"; context: Qt.ApplicationShortcut; enabled: window.editorActive && appController.canPlay && !window.exportDialogOpen; onActivated: appController.stepFrames(10) }
+    Shortcut { sequence: "Up"; context: Qt.ApplicationShortcut; enabled: window.editorActive && appController.timelineModel.count > 0 && !window.exportDialogOpen; onActivated: appController.jumpToPrevClipEdge() }
+    Shortcut { sequence: "Down"; context: Qt.ApplicationShortcut; enabled: window.editorActive && appController.timelineModel.count > 0 && !window.exportDialogOpen; onActivated: appController.jumpToNextClipEdge() }
+    Shortcut { sequence: "S"; context: Qt.ApplicationShortcut; enabled: window.editorActive && appController.timelineModel.count > 0 && !window.exportDialogOpen; onActivated: appController.splitAtPlayhead() }
+    Shortcut { sequence: "Ctrl+K"; context: Qt.ApplicationShortcut; enabled: window.editorActive && appController.timelineModel.count > 0 && !window.exportDialogOpen; onActivated: appController.splitAtPlayhead() }
+    Shortcut { sequence: "Ctrl+Z"; context: Qt.ApplicationShortcut; enabled: window.editorActive && appController.timelineModel.canUndo && !window.exportDialogOpen; onActivated: appController.undo() }
+    Shortcut { sequence: "Ctrl+Shift+Z"; context: Qt.ApplicationShortcut; enabled: window.editorActive && appController.timelineModel.canRedo && !window.exportDialogOpen; onActivated: appController.redo() }
+    Shortcut { sequence: "Ctrl+Y"; context: Qt.ApplicationShortcut; enabled: window.editorActive && appController.timelineModel.canRedo && !window.exportDialogOpen; onActivated: appController.redo() }
+    Shortcut { sequence: "Ctrl+C"; context: Qt.ApplicationShortcut; enabled: window.editorActive && appController.timelineModel.selectedClipId >= 0 && !window.exportDialogOpen; onActivated: appController.copySelectedClip() }
+    Shortcut { sequence: "Ctrl+V"; context: Qt.ApplicationShortcut; enabled: window.editorActive && appController.timelineModel.hasClipboard && !window.exportDialogOpen; onActivated: appController.pasteAtPlayhead() }
+    Shortcut { sequence: "Ctrl+D"; context: Qt.ApplicationShortcut; enabled: window.editorActive && appController.timelineModel.selectedClipId >= 0 && !window.exportDialogOpen; onActivated: appController.duplicateSelectedClip() }
+    Shortcut { sequence: "\\"; context: Qt.ApplicationShortcut; enabled: window.editorActive && !window.exportDialogOpen; onActivated: timelineView.fitZoom() }
+    Shortcut { sequence: "M"; context: Qt.ApplicationShortcut; enabled: window.editorActive && !window.exportDialogOpen; onActivated: appController.toggleMuteActive() }
+    Shortcut { sequence: "Home"; context: Qt.ApplicationShortcut; enabled: window.editorActive && appController.canPlay && !window.exportDialogOpen; onActivated: appController.jumpToStart() }
+    Shortcut { sequence: "End"; context: Qt.ApplicationShortcut; enabled: window.editorActive && appController.canPlay && !window.exportDialogOpen; onActivated: appController.jumpToEnd() }
+    Shortcut { sequence: "Shift+Delete"; context: Qt.ApplicationShortcut; enabled: window.editorActive && !window.exportDialogOpen; onActivated: appController.rippleDeleteSelected() }
+    Shortcut { sequence: "Delete"; context: Qt.ApplicationShortcut; enabled: window.editorActive && !window.exportDialogOpen; onActivated: appController.deleteActiveSelection() }
+    Shortcut { sequence: "Backspace"; context: Qt.ApplicationShortcut; enabled: window.editorActive && !window.exportDialogOpen; onActivated: appController.deleteActiveSelection() }
 
     SequenceSettingsDialog {
         id: sequenceSettingsDialog
         onSettingsApplied: (w, h, fps, bg) => appController.setSequenceSettings(w, h, fps, bg)
         onProjectCreated: (name, w, h, fps, bg, saveDir, rem) => appController.createNewProject(name, w, h, fps, bg, saveDir, rem)
+    }
+
+    ExportDialog {
+        id: exportDialog
     }
 
     Popup {
@@ -213,6 +219,7 @@ ApplicationWindow {
             appController.sequenceBackground,
             appController.defaultProjectsRoot)
         onOpenProjectRequested: openProjectDialog.open()
+        onExportVideoRequested: (projectFilePath) => exportDialog.openFromProject(projectFilePath)
     }
 
     Rectangle {
@@ -392,8 +399,8 @@ ApplicationWindow {
                     iconSource: "qrc:/qt/qml/Cernia/resources/icons/ic_export.svg"
                     iconSize: 13
                     variant: "primary"
-                    enabled: false
-                    tooltipText: "Export is scheduled for the next milestone"
+                    tooltipText: "Export Video (Ctrl+E)"
+                    onClicked: exportDialog.openFromEditor()
                 }
             }
 

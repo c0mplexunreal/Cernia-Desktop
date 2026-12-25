@@ -1,4 +1,5 @@
 #include "app/AppController.h"
+#include "app/ExportController.h"
 #include "render/FilmstripImageProvider.h"
 #include "render/ThumbnailImageProvider.h"
 #include "render/VideoPreviewItem.h"
@@ -53,6 +54,7 @@ int main(int argc, char* argv[]) {
     qmlRegisterType<VideoPreviewItem>("Cernia", 1, 0, "VideoPreviewItem");
 
     AppController controller;
+    ExportController exportController(&controller);
     auto* thumbProvider = new ThumbnailImageProvider();
     auto* filmstripProvider = new FilmstripImageProvider();
     controller.setThumbnailProvider(thumbProvider);
@@ -60,12 +62,14 @@ int main(int argc, char* argv[]) {
     QObject::connect(&app, &QCoreApplication::aboutToQuit, &controller, &AppController::flushBeforeExit);
     QObject::connect(&app, &QCoreApplication::aboutToQuit, &controller, &AppController::detachThumbnailProvider);
     QObject::connect(&app, &QCoreApplication::aboutToQuit, &controller, &AppController::detachFilmstripProvider);
+    QObject::connect(&app, &QCoreApplication::aboutToQuit, &exportController, &ExportController::cancelExport);
 
     QQmlApplicationEngine engine;
     // QQmlEngine takes ownership of both image providers.
     engine.addImageProvider(QStringLiteral("thumbs"), thumbProvider);
     engine.addImageProvider(QStringLiteral("filmstrip"), filmstripProvider);
     engine.rootContext()->setContextProperty(QStringLiteral("appController"), &controller);
+    engine.rootContext()->setContextProperty(QStringLiteral("exportController"), &exportController);
 
     QObject::connect(
         &engine,

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(CerniaWindows VERSION 0.6.0 LANGUAGES CXX)
+project(CerniaWindows VERSION 0.7.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -42,6 +42,13 @@ add_library(cernia_core STATIC
     src/audio/IAudioOutput.h
     src/audio/WasapiAudioOutput.h
     src/audio/WasapiAudioOutput.cpp
+    src/export/ExportTypes.h
+    src/export/ExportCompositor.h
+    src/export/ExportCompositor.cpp
+    src/export/ExportMediaIO.h
+    src/export/ExportMediaIO.cpp
+    src/export/ExportEngine.h
+    src/export/ExportEngine.cpp
 )
 
 target_include_directories(cernia_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
@@ -49,6 +56,7 @@ target_compile_definitions(cernia_core PUBLIC NOMINMAX WIN32_LEAN_AND_MEAN)
 target_compile_options(cernia_core PRIVATE /utf-8 /W4)
 target_link_libraries(cernia_core PUBLIC
     Qt6::Core
+    Qt6::Gui
     FFmpeg::avformat
     FFmpeg::avcodec
     FFmpeg::avutil
@@ -66,6 +74,8 @@ qt_add_executable(cernia WIN32
     src/app/main.cpp
     src/app/AppController.h
     src/app/AppController.cpp
+    src/app/ExportController.h
+    src/app/ExportController.cpp
     src/render/VideoPreviewItem.h
     src/render/VideoPreviewItem.cpp
     src/render/ThumbnailImageProvider.h
@@ -84,6 +94,7 @@ qt_add_qml_module(cernia
         qml/components/AppButton.qml
         qml/components/AppSlider.qml
         qml/components/SequenceSettingsDialog.qml
+        qml/components/ExportDialog.qml
         qml/components/ProjectHubView.qml
         qml/components/StatusBadge.qml
         qml/components/PanelFrame.qml

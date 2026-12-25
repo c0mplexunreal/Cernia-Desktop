@@ -1,4 +1,6 @@
 #include "audio/WasapiAudioOutput.h"
+#include "export/ExportCompositor.h"
+#include "export/ExportEngine.h"
 #include "media/AudioMixerEngine.h"
 #include "media/EncoderDetector.h"
 #include "media/FilmstripWorker.h"
@@ -29,6 +31,62 @@
 #include <vector>
 
 namespace {
+
+std::filesystem::path findFfmpegExe() {
+    if (const char* root = std::getenv("FFMPEG_ROOT"); root && *root) {
+        const auto candidate = std::filesystem::path(root) / L"bin" / L"ffmpeg.exe";
+        if (std::filesystem::exists(candidate)) {
+            return candidate;
+        }
+    }
+    for (const auto& candidate : { std::filesystem::path(L"D:\\Dev\\ffmpeg-dev\\bin\\ffmpeg.exe"),
+                                   std::filesystem::path(L"D:\\ffmpeg-dev\\bin\\ffmpeg.exe") }) {
+        if (std::filesystem::exists(candidate)) {
+            return candidate;
+        }
+    }
+    return {};
+}
+
+bool makeFfmpegSource(const std::filesystem::path& ffmpegExe,
+                      const std::filesystem::path& outPath,
+                      int width,
+                      int height,
+                      const wchar_t* color,
+                      int sineHz) {
+    const std::wstring cmd = L"\"\"" + ffmpegExe.wstring() +
+                             L"\" -y -f lavfi -i color=c=" + color +
+                             L":s=" + std::to_wstring(width) + L"x" + std::to_wstring(height) +
+                             L":r=30:d=1.2 -f lavfi -i sine=frequency=" + std::to_wstring(sineHz) +
+                             L":sample_rate=48000:duration=1.2 -c:v libx264 -pix_fmt yuv420p -c:a aac -shortest \"" +
+                             outPath.wstring() + L"\" >nul 2>&1\"";
+    return _wsystem(cmd.c_str()) == 0 && std::filesystem::exists(outPath);
+}
+
+bool makeSourceVideo(const QString& outputPath,
+                     int width,
+                     int height,
+                     const QString& background,
+                     const wchar_t* ffmpegColor,
+                     int sineHz,
+                     const std::filesystem::path& ffmpegExe) {
+    if (!ffmpegExe.empty() &&
+        makeFfmpegSource(ffmpegExe, std::filesystem::path(outputPath.toStdWString()), width, height, ffmpegColor, sineHz)) {
+        return true;
+    }
+    cernia::exporter::ExportJobSpec spec;
+    spec.width = width;
+    spec.height = height;
+    spec.sequenceWidth = width;
+    spec.sequenceHeight = height;
+    spec.fps = 30.0;
+    spec.background = background;
+    spec.totalDurationMs = 1200;
+    spec.outputPath = outputPath;
+    cernia::exporter::ExportProgress progress;
+    const std::atomic<bool> cancel{false};
+    return cernia::exporter::runExportJob(spec, progress, cancel).ok;
+}
 
 void testPhase5TimelineAndMixer() {
     TimelineModel model;
@@ -169,8 +227,8 @@ void testPhase55FpsAndFilmstrip() {
 
     // Optional real Vietnamese-named mp4 filmstrip decode if ffmpeg CLI exists.
     bool viDecodeOk = false;
-    const std::filesystem::path ffmpegExe = L"D:\\ffmpeg-dev\\bin\\ffmpeg.exe";
-    if (std::filesystem::exists(ffmpegExe)) {
+    const std::filesystem::path ffmpegExe = findFfmpegExe();
+    if (!ffmpegExe.empty()) {
         const std::filesystem::path tmpMp4 = std::filesystem::temp_directory_path() / L"thu_filmstrip_tieng_viet_\u0111\u00e3_test.mp4";
         std::wstring cmd = L"\"\"" + ffmpegExe.wstring() +
                            L"\" -y -f lavfi -i testsrc=duration=1:size=160x90:rate=30 -c:v libx264 -pix_fmt yuv420p \"" +
@@ -202,7 +260,19 @@ void testPhase6ProjectStore() {
     QString projPath;
     QString err;
     const QString viName = QStringLiteral("D\u1ef1 \u00e1n th\u1eed nghi\u1ec7m ti\u1ebfng Vi\u1ec7t");
-    assert(store.createProject(viName, 1080, 1920, 29.97, doc, projPath, err));
+    const bool created = store.createProject(viName, 1080, 1920, 29.97, doc, projPath, err);
+    if (!created) {
+        std::error_code ec;
+        const bool fsOk = std::filesystem::create_directories(std::filesystem::path(tempRoot.toStdWString()), ec);
+        std::cerr << "createProject failed: " << err.toStdString()
+                  << " | tempRoot=" << tempRoot.toStdString()
+                  << " | tempExists=" << QDir(tempRoot).exists()
+                  << " | cwd=" << QDir::currentPath().toStdString()
+                  << " | fsOk=" << fsOk
+                  << " | win32_err=" << ec.value() << " (" << ec.message() << ")"
+                  << std::endl;
+    }
+    assert(created);
     assert(doc.name == viName);
 
     doc.tracks = { TrackState{true, true}, TrackState{false, false} };
@@ -368,6 +438,113 @@ void testPhase6Delta() {
     std::cout << "Phase 6 Delta OK | bg=yes | custom_save=yes | safe_delete=yes | portable_bundle=yes\n";
 }
 
+void testPhase7Export() {
+    int fpsNum = 0;
+    int fpsDen = 0;
+    cernia::exporter::computeFpsRational(29.97, fpsNum, fpsDen);
+    assert(fpsNum == 30000 && fpsDen == 1001);
+
+    const QString tag = QUuid::createUuid().toString(QUuid::Id128).left(8);
+    const QString tempDir = QDir::tempPath() + QStringLiteral("/cernia_phase7_") + tag;
+    assert(QDir().mkpath(tempDir));
+
+    const std::filesystem::path ffmpegExe = findFfmpegExe();
+    const QString srcV1 = tempDir + QStringLiteral("/src_v1.mp4");
+    const QString srcV2 = tempDir + QStringLiteral("/src_v2.mp4");
+    assert(makeSourceVideo(srcV1, 320, 180, QStringLiteral("#2266cc"), L"0x2266cc", 440, ffmpegExe));
+    assert(makeSourceVideo(srcV2, 180, 320, QStringLiteral("#cc3344"), L"0xcc3344", 880, ffmpegExe));
+
+    auto makeClip = [](int id, int track, const QString& sourcePath, qint64 startMs, qint64 durationMs, double aspect) {
+        TimelineClip c;
+        c.id = id;
+        c.trackIndex = track;
+        c.sourcePath = sourcePath;
+        c.fileName = QFileInfo(sourcePath).fileName();
+        c.startMs = startMs;
+        c.outMs = durationMs;
+        c.durationMs = durationMs;
+        c.sourceDurationMs = 1200;
+        c.aspectRatio = aspect;
+        return c;
+    };
+
+    cernia::exporter::ExportJobSpec spec;
+    spec.width = 320;
+    spec.height = 180;
+    spec.sequenceWidth = 1920;
+    spec.sequenceHeight = 1080;
+    spec.fps = 29.97;
+    spec.tracks = { TrackState{true, false}, TrackState{true, true}, TrackState{false, false} };
+    spec.totalDurationMs = 1500;
+    spec.outputPath = tempDir + QStringLiteral("/xu\u1ea5t_video_ti\u1ebfng_vi\u1ec7t.mp4");
+
+    TimelineClip v1 = makeClip(1, 0, srcV1, 0, 1000, 16.0 / 9.0);
+    TimelineClip v2 = makeClip(2, 1, srcV2, 0, 1000, 9.0 / 16.0);
+    v2.scale = 0.5;
+    v2.offsetX = 200.0;
+    v2.offsetY = -50.0;
+    v2.opacity = 0.8;
+    TimelineClip v3 = makeClip(3, 2, srcV2, 0, 1000, 9.0 / 16.0);
+    TimelineClip missing;
+    missing.id = 4;
+    missing.trackIndex = 0;
+    missing.sourcePath = QStringLiteral("D:/no_such_missing_phase7.mp4");
+    missing.fileName = QStringLiteral("no_such_missing_phase7.mp4");
+    missing.startMs = 1000;
+    missing.outMs = 500;
+    missing.durationMs = 500;
+    missing.sourceDurationMs = 500;
+    missing.missing = true;
+    spec.clips = { v1, v2, v3, missing };
+
+    cernia::exporter::ExportProgress progress;
+    std::atomic<bool> cancel{false};
+    const cernia::exporter::ExportResult res1 = cernia::exporter::runExportJob(spec, progress, cancel);
+    assert(res1.ok);
+    assert(!res1.cancelled);
+    assert(QFileInfo::exists(spec.outputPath));
+    assert(!QFileInfo::exists(spec.outputPath + QStringLiteral(".part")));
+
+    const std::string utf8Output = spec.outputPath.toUtf8().toStdString();
+    const cernia::media::MediaInfo info = cernia::media::probeMediaFile(utf8Output);
+    assert(info.valid);
+    assert(info.hasVideo);
+    assert(info.width == 320 && info.height == 180);
+    assert(info.hasAudio && info.audioCodec == "aac");
+    assert(info.durationSec >= 1.3 && info.durationSec <= 1.7);
+
+    cernia::exporter::ExportJobSpec fallbackSpec = spec;
+    fallbackSpec.preferNvenc = true;
+    fallbackSpec.forceNvencEncoderName = "nonexistent_nvenc_test";
+    fallbackSpec.codec = "h264";
+    fallbackSpec.totalDurationMs = 400;
+    fallbackSpec.outputPath = tempDir + QStringLiteral("/fallback_test.mp4");
+    cernia::exporter::ExportProgress fallbackProgress;
+    std::atomic<bool> fallbackCancel{false};
+    const cernia::exporter::ExportResult resFallback =
+        cernia::exporter::runExportJob(fallbackSpec, fallbackProgress, fallbackCancel);
+    assert(resFallback.ok);
+    assert(resFallback.usedFallback);
+    assert(resFallback.actualEncoderName == "libx264" || resFallback.actualEncoderName == "mpeg4");
+
+    cernia::exporter::ExportJobSpec cancelSpec = spec;
+    cancelSpec.totalDurationMs = 400;
+    cancelSpec.outputPath = tempDir + QStringLiteral("/cancelled_test.mp4");
+    cernia::exporter::ExportProgress cancelProgress;
+    std::atomic<bool> cancelFlag{true};
+    const cernia::exporter::ExportResult resCancel =
+        cernia::exporter::runExportJob(cancelSpec, cancelProgress, cancelFlag);
+    assert(resCancel.cancelled);
+    assert(!resCancel.ok);
+    assert(!QFileInfo::exists(cancelSpec.outputPath));
+    assert(!QFileInfo::exists(cancelSpec.outputPath + QStringLiteral(".part")));
+
+    QDir(tempDir).removeRecursively();
+    std::cout << "Phase 7 OK | encoder=" << res1.actualEncoderName
+              << " | fallback=" << resFallback.actualEncoderName
+              << " | vi_mp4=yes | cancel_cleanup=yes\n";
+}
+
 }
 
 int main() {
@@ -376,6 +553,7 @@ int main() {
     testPhase55FpsAndFilmstrip();
     testPhase6ProjectStore();
     testPhase6Delta();
+    testPhase7Export();
 
     const auto enc = cernia::media::detectVideoEncoder();
     assert(enc.activeBackend == "NVENC" || enc.activeBackend == "CPU");
