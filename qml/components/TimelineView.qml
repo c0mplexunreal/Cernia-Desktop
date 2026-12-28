@@ -13,18 +13,77 @@ Rectangle {
     property real totalDurationMs: appController.timelineModel.totalDurationMs
     property real positionMs: appController.timelineModel.positionMs
     property int clipCount: appController.timelineModel.count
-    property int logicalClipCount: appController.timelineModel.logicalClipCount
-    property int trackCount: appController.timelineModel.trackCount
-    property int videoTrackCount: appController.timelineModel.trackCount
-    property int audioTrackCount: appController.timelineModel.audioTrackCount
-    property int trackStateVersion: appController.timelineModel.trackStateVersion
     property int selectedClipId: appController.timelineModel.selectedClipId
     property real sequenceFps: appController.sequenceFps
     property string editTool: appController.editTool
+    readonly property var layerOrderIds: appController.orderedLayerIds
+    readonly property int layerCount: layerOrderIds.length
+    readonly property int layerRowH: Theme.layerRowHeight
+    readonly property real tracksTotalHeight: Math.max(layerRowH * 4, Math.max(1, layerCount) * layerRowH + 16)
+    property int reorderDropRow: -1
 
     signal toggleMaximizeRequested()
     signal toggleShortcutsHelpRequested()
     signal textClipAdded()
+    signal layerSelected()
+    signal addMediaRequested()
+
+    Menu {
+        id: addLayerMenu
+        padding: 4
+        background: Rectangle {
+            implicitWidth: 196
+            color: Theme.bgPopover
+            radius: Theme.radiusSm
+            border.width: 1
+            border.color: Theme.borderStrong
+        }
+        delegate: MenuItem {
+            id: addMenuItem
+            implicitHeight: 28
+            font.family: Theme.fontSans
+            font.pixelSize: Theme.fontSizeXs
+            contentItem: Text {
+                text: addMenuItem.text
+                font: addMenuItem.font
+                color: addMenuItem.highlighted ? Theme.textPrimary : Theme.textSecondary
+                verticalAlignment: Text.AlignVCenter
+                elide: Text.ElideRight
+            }
+            background: Rectangle {
+                radius: Theme.radiusXs
+                color: addMenuItem.highlighted ? Theme.bgSurfaceHover : "transparent"
+            }
+        }
+        MenuItem {
+            text: "Import Video / Audio..."
+            onTriggered: root.handleAddLayer("import", "")
+        }
+        MenuItem {
+            text: "Text (T)"
+            onTriggered: root.handleAddLayer("text", "")
+        }
+        MenuItem {
+            text: "Shape: Rectangle"
+            onTriggered: root.handleAddLayer("shape", "rect")
+        }
+        MenuItem {
+            text: "Shape: Rounded Rect"
+            onTriggered: root.handleAddLayer("shape", "roundedRect")
+        }
+        MenuItem {
+            text: "Shape: Circle"
+            onTriggered: root.handleAddLayer("shape", "ellipse")
+        }
+        MenuItem {
+            text: "Shape: Triangle"
+            onTriggered: root.handleAddLayer("shape", "triangle")
+        }
+        MenuItem {
+            text: "Shape: Star"
+            onTriggered: root.handleAddLayer("shape", "star")
+        }
+    }
 
     property real pixelsPerSecond: 32.0
     property real snapGuideMs: -1
@@ -35,20 +94,12 @@ Rectangle {
     readonly property real framePx: pixelsPerSecond / Math.max(1.0, sequenceFps)
     readonly property int headerHeight: Theme.timelineHeaderHeight
     readonly property int rulerHeight: Theme.timelineRulerHeight
-    readonly property int gutterWidth: Theme.trackGutterWidth
+    readonly property int gutterWidth: Theme.layerGutterWidth
     readonly property int zoomBarH: Theme.zoomBarHeight
     readonly property int tileWidth: 64
 
     readonly property real horizonMs: Math.max(30000, totalDurationMs + 10000)
     readonly property real canvasWidth: Math.max(timelineFlick.width, (horizonMs / 1000.0) * pixelsPerSecond)
-    readonly property int vRowH: Theme.videoRowHeight
-    readonly property int aRowH: Theme.audioRowHeight
-    readonly property int dividerH: Theme.trackDividerHeight
-    readonly property real videoAreaHeight: videoTrackCount * vRowH
-    readonly property real audioAreaTop: videoAreaHeight + dividerH
-    readonly property real audioAreaHeight: audioTrackCount * aRowH
-    readonly property real tracksTotalHeight: videoAreaHeight + dividerH + audioAreaHeight
-
     readonly property real filmstripBucketMs: {
         const rawMs = (tileWidth / Math.max(minPps, pixelsPerSecond)) * 1000.0
         const tiers = [100, 250, 500, 1000, 2000, 5000, 10000]
@@ -121,14 +172,6 @@ Rectangle {
         filmstripDebounce.restart()
     }
 
-    function visualRowToTrackIndex(visualRow) {
-        return Math.max(0, Math.min(videoTrackCount - 1, videoTrackCount - 1 - visualRow))
-    }
-
-    function trackIndexToVisualRow(trackIdx) {
-        return Math.max(0, Math.min(videoTrackCount - 1, videoTrackCount - 1 - trackIdx))
-    }
-
     function quantizeSourceMs(sourceMs, sourceDurationMs) {
         const bucket = root.filmstripBucketMs
         const q = Math.floor(Math.max(0, sourceMs) / bucket) * bucket
@@ -187,18 +230,32 @@ Rectangle {
         return appController.timelineModel.snapStartMs(rawMs, clipDurationMs, thresholdMs, ignoreClipId)
     }
 
-    function computeDropStartMs(dropX, trackIdx, isAudio) {
+    function computeDropStartMs(dropX) {
         if (root.clipCount === 0) return 0
         const rawMs = Math.max(0, Math.round((dropX / Math.max(root.minPps, root.pixelsPerSecond)) * 1000.0))
-        const trackEmpty = isAudio
-            ? appController.timelineModel.hasClipsOnAudioTrack(trackIdx)
-            : appController.timelineModel.hasClipsOnTrack(trackIdx)
-        if (dropX <= 48 && !trackEmpty) {
-            return 0
-        }
         const thresholdMs = Math.max(40, Math.round((14.0 / Math.max(root.minPps, root.pixelsPerSecond)) * 1000.0))
         const snap = root.snapIfEnabled(rawMs, 0, thresholdMs, -1)
         return snap.snappedMs
+    }
+
+    function openClipContext(clipId) {
+        appController.setActivePane("timeline")
+        appController.setPreviewMode("program")
+        appController.timelineModel.setSelectedClipId(clipId)
+        clipContextMenu.targetClipId = clipId
+        clipContextMenu.popup()
+    }
+
+    function handleAddLayer(kind, shapeType) {
+        appController.setActivePane("timeline")
+        if (kind === "import") {
+            root.addMediaRequested()
+            return
+        }
+        const newId = kind === "text"
+            ? appController.addTextClipAtPlayhead()
+            : appController.addShapeClipAtPlayhead(shapeType)
+        if (newId > 0) root.textClipAdded()
     }
 
     TapHandler {
@@ -242,7 +299,7 @@ Rectangle {
 
             Text {
                 Layout.leftMargin: 2
-                text: root.logicalClipCount > 0 ? (root.logicalClipCount + (root.logicalClipCount === 1 ? " clip" : " clips")) : "Empty"
+                text: root.layerCount + (root.layerCount === 1 ? " layer" : " layers")
                 font.family: Theme.fontMono
                 font.pixelSize: Theme.fontSizeXs
                 color: Theme.textDisabled
@@ -342,43 +399,17 @@ Rectangle {
             }
 
             AppButton {
+                id: addLayerButton
                 Layout.leftMargin: 2
                 implicitHeight: 28
                 leftPadding: Theme.spaceSm
                 rightPadding: Theme.spaceSm
-                text: "+V"
-                variant: "ghost"
-                tooltipText: "Add video track"
-                onClicked: {
-                    appController.setActivePane("timeline")
-                    appController.addTimelineTrack()
-                }
-            }
-
-            AppButton {
-                implicitHeight: 28
-                leftPadding: Theme.spaceSm
-                rightPadding: Theme.spaceSm
-                text: "+A"
-                variant: "ghost"
-                tooltipText: "Add audio track"
-                onClicked: {
-                    appController.setActivePane("timeline")
-                    appController.addAudioTrack()
-                }
-            }
-
-            AppButton {
-                implicitHeight: 28
-                leftPadding: Theme.spaceSm
-                rightPadding: Theme.spaceSm
-                text: "+T"
-                variant: "ghost"
-                tooltipText: "Add Text Overlay (T)"
-                onClicked: {
-                    appController.setActivePane("timeline")
-                    if (appController.addTextClipAtPlayhead() > 0) root.textClipAdded()
-                }
+                iconSource: "qrc:/qt/qml/Cernia/resources/icons/ic_plus.svg"
+                iconSize: 13
+                text: "Layer"
+                variant: "primary"
+                tooltipText: "Add Layer"
+                onClicked: addLayerMenu.popup(addLayerButton, 0, addLayerButton.height + 4)
             }
 
             Item { Layout.fillWidth: true }
@@ -462,7 +493,11 @@ Rectangle {
     Menu {
         id: clipContextMenu
         property int targetClipId: -1
-        property bool targetLinked: false
+        readonly property bool ctxIsAudio: appController.selectedClipIsAudio
+        readonly property bool ctxVisible: appController.selectedClipLayerVisible
+        readonly property bool ctxMuted: appController.selectedClipLayerMuted
+        readonly property bool ctxLocked: appController.selectedClipLayerLocked
+        readonly property bool ctxLinked: appController.selectedClipLinked
         padding: 4
         background: Rectangle {
             implicitWidth: 196
@@ -471,104 +506,123 @@ Rectangle {
             border.width: 1
             border.color: Theme.borderStrong
         }
-
-        MenuItem {
-            text: "Unlink (Ctrl+L)"
-            enabled: clipContextMenu.targetLinked
-            onTriggered: appController.unlinkSelectedClip()
+        delegate: MenuItem {
+            id: ctxItem
+            readonly property bool isDanger: text === "Delete Layer"
+            implicitHeight: visible ? 28 : 0
+            height: visible ? 28 : 0
+            font.family: Theme.fontSans
+            font.pixelSize: Theme.fontSizeXs
             contentItem: Text {
-                text: parent.text
-                font.family: Theme.fontSans
-                font.pixelSize: Theme.fontSizeXs
-                color: parent.enabled
-                    ? (parent.highlighted ? Theme.textPrimary : Theme.textSecondary)
-                    : Theme.textDisabled
+                text: ctxItem.text
+                font: ctxItem.font
+                color: !ctxItem.enabled
+                    ? Theme.textDisabled
+                    : (ctxItem.isDanger ? Theme.dangerText : (ctxItem.highlighted ? Theme.textPrimary : Theme.textSecondary))
                 verticalAlignment: Text.AlignVCenter
+                elide: Text.ElideRight
             }
-            background: Rectangle { radius: Theme.radiusXs; color: parent.highlighted ? Theme.bgSurfaceHover : "transparent" }
+            background: Rectangle {
+                radius: Theme.radiusXs
+                color: ctxItem.highlighted
+                    ? (ctxItem.isDanger ? Theme.dangerSoft : Theme.bgSurfaceHover)
+                    : "transparent"
+            }
         }
 
         MenuItem {
-            text: "Cross Dissolve with Previous (0.5s)"
-            onTriggered: appController.crossDissolveSelectedWithPrevious(500)
-            contentItem: Text {
-                text: parent.text
-                font.family: Theme.fontSans
-                font.pixelSize: Theme.fontSizeXs
-                color: parent.highlighted ? Theme.textPrimary : Theme.textSecondary
-                verticalAlignment: Text.AlignVCenter
+            text: "Duplicate Layer"
+            onTriggered: {
+                appController.timelineModel.setSelectedClipId(clipContextMenu.targetClipId)
+                appController.duplicateSelectedClip()
             }
-            background: Rectangle { radius: Theme.radiusXs; color: parent.highlighted ? Theme.bgSurfaceHover : "transparent" }
         }
-
         MenuItem {
-            text: "Split at Playhead (S)"
-            onTriggered: appController.splitAtPlayhead()
-            contentItem: Text {
-                text: parent.text
-                font.family: Theme.fontSans
-                font.pixelSize: Theme.fontSizeXs
-                color: parent.highlighted ? Theme.textPrimary : Theme.textSecondary
-                verticalAlignment: Text.AlignVCenter
+            text: "Copy Layer"
+            onTriggered: {
+                appController.timelineModel.setSelectedClipId(clipContextMenu.targetClipId)
+                appController.copySelectedClip()
             }
-            background: Rectangle { radius: Theme.radiusXs; color: parent.highlighted ? Theme.bgSurfaceHover : "transparent" }
         }
-
         MenuItem {
-            text: "Duplicate (Ctrl+D)"
-            onTriggered: appController.duplicateSelectedClip()
-            contentItem: Text {
-                text: parent.text
-                font.family: Theme.fontSans
-                font.pixelSize: Theme.fontSizeXs
-                color: parent.highlighted ? Theme.textPrimary : Theme.textSecondary
-                verticalAlignment: Text.AlignVCenter
-            }
-            background: Rectangle { radius: Theme.radiusXs; color: parent.highlighted ? Theme.bgSurfaceHover : "transparent" }
+            text: "Paste Layer"
+            enabled: appController.timelineModel.hasClipboard
+            onTriggered: appController.pasteAtPlayhead()
         }
-
         MenuItem {
-            text: "Copy (Ctrl+C)"
-            onTriggered: appController.copySelectedClip()
-            contentItem: Text {
-                text: parent.text
-                font.family: Theme.fontSans
-                font.pixelSize: Theme.fontSizeXs
-                color: parent.highlighted ? Theme.textPrimary : Theme.textSecondary
-                verticalAlignment: Text.AlignVCenter
-            }
-            background: Rectangle { radius: Theme.radiusXs; color: parent.highlighted ? Theme.bgSurfaceHover : "transparent" }
+            text: "Split at Playhead"
+            onTriggered: appController.splitClipByIdAt(clipContextMenu.targetClipId, appController.positionMs)
         }
-
         MenuSeparator {
-            height: 1
+            padding: 3
             contentItem: Rectangle { implicitHeight: 1; color: Theme.borderSubtle }
         }
-
         MenuItem {
-            text: "Delete (Del)"
-            onTriggered: appController.removeSelectedClip()
-            contentItem: Text {
-                text: parent.text
-                font.family: Theme.fontSans
-                font.pixelSize: Theme.fontSizeXs
-                color: Theme.dangerText
-                verticalAlignment: Text.AlignVCenter
-            }
-            background: Rectangle { radius: Theme.radiusXs; color: parent.highlighted ? Theme.dangerSoft : "transparent" }
+            text: "Fill Composition Area"
+            visible: !clipContextMenu.ctxIsAudio
+            height: visible ? 28 : 0
+            onTriggered: appController.fillLayerToCanvas(clipContextMenu.targetClipId, false)
         }
-
         MenuItem {
-            text: "Ripple Delete (Shift+Del)"
-            onTriggered: appController.rippleDeleteSelected()
-            contentItem: Text {
-                text: parent.text
-                font.family: Theme.fontSans
-                font.pixelSize: Theme.fontSizeXs
-                color: Theme.dangerText
-                verticalAlignment: Text.AlignVCenter
-            }
-            background: Rectangle { radius: Theme.radiusXs; color: parent.highlighted ? Theme.dangerSoft : "transparent" }
+            text: "Stretch to Composition Area"
+            visible: !clipContextMenu.ctxIsAudio
+            height: visible ? 28 : 0
+            onTriggered: appController.fillLayerToCanvas(clipContextMenu.targetClipId, true)
+        }
+        MenuItem {
+            text: "Flip Horizontal"
+            visible: !clipContextMenu.ctxIsAudio
+            height: visible ? 28 : 0
+            onTriggered: appController.flipLayer(clipContextMenu.targetClipId, true)
+        }
+        MenuItem {
+            text: "Flip Vertical"
+            visible: !clipContextMenu.ctxIsAudio
+            height: visible ? 28 : 0
+            onTriggered: appController.flipLayer(clipContextMenu.targetClipId, false)
+        }
+        MenuSeparator {
+            padding: 3
+            contentItem: Rectangle { implicitHeight: 1; color: Theme.borderSubtle }
+        }
+        MenuItem {
+            text: "Move Up (Bring Forward)"
+            onTriggered: appController.moveLayerOrder(clipContextMenu.targetClipId, 1)
+        }
+        MenuItem {
+            text: "Move Down (Send Backward)"
+            onTriggered: appController.moveLayerOrder(clipContextMenu.targetClipId, -1)
+        }
+        MenuItem {
+            text: clipContextMenu.ctxVisible ? "Hide Layer" : "Show Layer"
+            visible: !clipContextMenu.ctxIsAudio
+            height: visible ? 28 : 0
+            onTriggered: appController.setLayerVisible(clipContextMenu.targetClipId, !clipContextMenu.ctxVisible)
+        }
+        MenuItem {
+            text: clipContextMenu.ctxMuted ? "Unmute Layer" : "Mute Layer"
+            visible: clipContextMenu.ctxIsAudio
+            height: visible ? 28 : 0
+            onTriggered: appController.setLayerMuted(clipContextMenu.targetClipId, !clipContextMenu.ctxMuted)
+        }
+        MenuItem {
+            text: clipContextMenu.ctxLocked ? "Unlock Layer" : "Lock Layer"
+            onTriggered: appController.setLayerLocked(clipContextMenu.targetClipId, !clipContextMenu.ctxLocked)
+        }
+        MenuItem {
+            text: "Unlink"
+            visible: clipContextMenu.ctxLinked
+            height: visible ? 28 : 0
+            onTriggered: appController.timelineModel.unlinkClip(clipContextMenu.targetClipId)
+        }
+        MenuSeparator {
+            padding: 3
+            contentItem: Rectangle { implicitHeight: 1; color: Theme.borderSubtle }
+        }
+        MenuItem {
+            text: "Delete Layer"
+            enabled: !clipContextMenu.ctxLocked
+            onTriggered: appController.timelineModel.removeClipById(clipContextMenu.targetClipId)
         }
     }
 
@@ -616,134 +670,61 @@ Rectangle {
                 interactive: false
                 clip: true
 
-                Column {
+                Item {
                     width: leftGutter.width
+                    height: root.tracksTotalHeight
 
                     Repeater {
-                        model: root.videoTrackCount
+                        model: appController.timelineModel
 
                         Rectangle {
-                            required property int index
-                            readonly property int tIdx: root.visualRowToTrackIndex(index)
-                            readonly property color tColor: Theme.trackAccent(tIdx)
-                            readonly property bool emptyTrack: {
-                                const _v = root.clipCount
-                                return appController.timelineModel.isTrackEmpty(tIdx)
-                            }
-                            readonly property bool tVisible: {
-                                const _v = root.trackStateVersion
-                                return appController.timelineModel.isTrackVisible(tIdx)
-                            }
+                            id: gutterRow
+                            required property int clipId
+                            required property string fileName
+                            required property bool isAudio
+                            required property bool isText
+                            required property bool isShape
+                            required property bool layerVisible
+                            required property bool layerLocked
+                            required property bool layerMuted
 
+                            readonly property int visualRow: Math.max(0, root.layerOrderIds.indexOf(clipId))
+                            readonly property color typeAccent: isAudio
+                                ? "#5eead4"
+                                : (isText ? "#a78bfa" : (isShape ? "#f59e0b" : "#a1a1aa"))
+                            readonly property bool rowDimmed: isAudio ? layerMuted : !layerVisible
+
+                            y: visualRow * root.layerRowH
                             width: leftGutter.width
-                            height: root.vRowH
-                            color: index % 2 === 1 ? Theme.trackLaneAlt : Theme.bgTopBar
+                            height: root.layerRowH
+                            color: visualRow % 2 === 1 ? Theme.layerRowAlt : Theme.layerRowBg
+
+                            MouseArea {
+                                anchors.fill: parent
+                                acceptedButtons: Qt.LeftButton
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: {
+                                    appController.timelineModel.setSelectedClipId(gutterRow.clipId)
+                                    root.layerSelected()
+                                }
+                            }
 
                             Rectangle {
                                 anchors.left: parent.left
                                 anchors.top: parent.top
                                 anchors.bottom: parent.bottom
                                 width: 3
-                                color: tVisible ? tColor : Theme.textDisabled
-                            }
-
-                            RowLayout {
-                                anchors.fill: parent
-                                anchors.leftMargin: Theme.spaceSm + 2
-                                anchors.rightMargin: 4
-                                spacing: 2
-
-                                Text {
-                                    Layout.fillWidth: true
-                                    text: "V" + (tIdx + 1)
-                                    font.family: Theme.fontMono
-                                    font.pixelSize: Theme.fontSizeXs
-                                    font.weight: Font.DemiBold
-                                    color: tVisible ? Theme.textPrimary : Theme.textDisabled
-                                }
-
-                                AppButton {
-                                    implicitWidth: 24
-                                    implicitHeight: 24
-                                    iconSource: tVisible
-                                        ? "qrc:/qt/qml/Cernia/resources/icons/ic_eye.svg"
-                                        : "qrc:/qt/qml/Cernia/resources/icons/ic_eye_off.svg"
-                                    iconSize: 13
-                                    variant: "ghost"
-                                    activeTone: tVisible ? "" : "warn"
-                                    tooltipText: tVisible ? "Hide Track" : "Show Track"
-                                    onClicked: appController.timelineModel.toggleTrackVisible(tIdx)
-                                }
-
-                                AppButton {
-                                    visible: root.videoTrackCount > 1 && emptyTrack
-                                    implicitWidth: 20
-                                    implicitHeight: 24
-                                    iconSource: "qrc:/qt/qml/Cernia/resources/icons/ic_close.svg"
-                                    iconSize: 10
-                                    variant: "ghost"
-                                    tooltipText: "Remove empty track"
-                                    onClicked: appController.removeTimelineTrack(tIdx)
-                                }
+                                color: gutterRow.rowDimmed ? Theme.textDisabled : gutterRow.typeAccent
                             }
 
                             Rectangle {
-                                anchors.left: parent.left
+                                visible: gutterRow.layerLocked
                                 anchors.right: parent.right
-                                anchors.bottom: parent.bottom
-                                height: 1
-                                color: Theme.borderSubtle
-                            }
-                        }
-                    }
-
-                    Rectangle {
-                        width: leftGutter.width
-                        height: root.dividerH
-                        color: Theme.bgCanvas
-
-                        Rectangle {
-                            anchors.left: parent.left
-                            anchors.right: parent.right
-                            anchors.top: parent.top
-                            height: 1
-                            color: Theme.borderStrong
-                        }
-
-                        Rectangle {
-                            anchors.left: parent.left
-                            anchors.right: parent.right
-                            anchors.bottom: parent.bottom
-                            height: 1
-                            color: Theme.borderStrong
-                        }
-                    }
-
-                    Repeater {
-                        model: root.audioTrackCount
-
-                        Rectangle {
-                            required property int index
-                            readonly property int aIdx: index
-                            readonly property bool emptyTrack: {
-                                const _v = root.clipCount
-                                return appController.timelineModel.isAudioTrackEmpty(aIdx)
-                            }
-                            readonly property bool tMuted: {
-                                const _v = root.trackStateVersion
-                                return appController.timelineModel.isAudioTrackMuted(aIdx)
-                            }
-
-                            width: leftGutter.width
-                            height: root.aRowH
-                            color: index % 2 === 1 ? Theme.trackLaneAlt : Theme.bgTopBar
-
-                            Rectangle {
-                                anchors.left: parent.left
                                 anchors.top: parent.top
                                 anchors.bottom: parent.bottom
-                                width: 3
-                                color: tMuted ? Theme.textDisabled : Theme.audioWaveColor
+                                width: 2
+                                color: Theme.warn
                             }
 
                             RowLayout {
@@ -752,37 +733,77 @@ Rectangle {
                                 anchors.rightMargin: 4
                                 spacing: 2
 
+                                AppButton {
+                                    Layout.preferredWidth: 28
+                                    Layout.preferredHeight: 28
+                                    iconSize: 15
+                                    variant: "ghost"
+                                    iconSource: gutterRow.isAudio
+                                        ? (gutterRow.layerMuted
+                                            ? "qrc:/qt/qml/Cernia/resources/icons/ic_volume_off.svg"
+                                            : "qrc:/qt/qml/Cernia/resources/icons/ic_volume.svg")
+                                        : (gutterRow.layerVisible
+                                            ? "qrc:/qt/qml/Cernia/resources/icons/ic_eye.svg"
+                                            : "qrc:/qt/qml/Cernia/resources/icons/ic_eye_off.svg")
+                                    activeTone: (gutterRow.isAudio ? gutterRow.layerMuted : !gutterRow.layerVisible) ? "warn" : ""
+                                    tooltipText: gutterRow.isAudio
+                                        ? (gutterRow.layerMuted ? "Unmute Layer" : "Mute Layer")
+                                        : (gutterRow.layerVisible ? "Hide Layer" : "Show Layer")
+                                    onClicked: {
+                                        if (gutterRow.isAudio) appController.setLayerMuted(gutterRow.clipId, !gutterRow.layerMuted)
+                                        else appController.setLayerVisible(gutterRow.clipId, !gutterRow.layerVisible)
+                                    }
+                                }
+
+                                AppButton {
+                                    Layout.preferredWidth: 26
+                                    Layout.preferredHeight: 28
+                                    iconSource: gutterRow.layerLocked
+                                        ? "qrc:/qt/qml/Cernia/resources/icons/ic_lock.svg"
+                                        : "qrc:/qt/qml/Cernia/resources/icons/ic_unlock.svg"
+                                    iconSize: 14
+                                    variant: "ghost"
+                                    activeTone: gutterRow.layerLocked ? "warn" : ""
+                                    tooltipText: gutterRow.layerLocked ? "Unlock Layer" : "Lock Layer"
+                                    onClicked: appController.setLayerLocked(gutterRow.clipId, !gutterRow.layerLocked)
+                                }
+
+                                Image {
+                                    Layout.preferredWidth: 12
+                                    Layout.preferredHeight: 12
+                                    source: gutterRow.isAudio
+                                        ? "qrc:/qt/qml/Cernia/resources/icons/ic_volume.svg"
+                                        : (gutterRow.isText
+                                            ? "qrc:/qt/qml/Cernia/resources/icons/ic_text.svg"
+                                            : (gutterRow.isShape
+                                                ? "qrc:/qt/qml/Cernia/resources/icons/ic_shape.svg"
+                                                : "qrc:/qt/qml/Cernia/resources/icons/ic_video.svg"))
+                                    sourceSize.width: 24
+                                    sourceSize.height: 24
+                                    opacity: gutterRow.rowDimmed ? 0.45 : 1.0
+                                }
+
                                 Text {
                                     Layout.fillWidth: true
-                                    text: "A" + (aIdx + 1)
-                                    font.family: Theme.fontMono
-                                    font.pixelSize: Theme.fontSizeXs
-                                    font.weight: Font.DemiBold
-                                    color: tMuted ? Theme.textDisabled : Theme.textPrimary
+                                    text: gutterRow.fileName
+                                    maximumLineCount: 1
+                                    elide: Text.ElideMiddle
+                                    font.family: Theme.fontSans
+                                    font.pixelSize: 12
+                                    font.weight: Font.Medium
+                                    color: gutterRow.rowDimmed
+                                        ? Theme.textDisabled
+                                        : (gutterRow.clipId === root.selectedClipId ? Theme.textPrimary : Theme.textSecondary)
                                 }
 
                                 AppButton {
-                                    implicitWidth: 24
-                                    implicitHeight: 24
-                                    iconSource: tMuted
-                                        ? "qrc:/qt/qml/Cernia/resources/icons/ic_volume_off.svg"
-                                        : "qrc:/qt/qml/Cernia/resources/icons/ic_volume.svg"
-                                    iconSize: 13
+                                    Layout.preferredWidth: 28
+                                    Layout.preferredHeight: 28
+                                    iconSource: "qrc:/qt/qml/Cernia/resources/icons/ic_more.svg"
+                                    iconSize: 15
                                     variant: "ghost"
-                                    activeTone: tMuted ? "danger" : ""
-                                    tooltipText: tMuted ? "Unmute Audio Track" : "Mute Audio Track"
-                                    onClicked: appController.timelineModel.toggleAudioTrackMuted(aIdx)
-                                }
-
-                                AppButton {
-                                    visible: root.audioTrackCount > 1 && emptyTrack
-                                    implicitWidth: 20
-                                    implicitHeight: 24
-                                    iconSource: "qrc:/qt/qml/Cernia/resources/icons/ic_close.svg"
-                                    iconSize: 10
-                                    variant: "ghost"
-                                    tooltipText: "Remove empty audio track"
-                                    onClicked: appController.timelineModel.removeAudioTrack(aIdx)
+                                    tooltipText: "Layer Menu"
+                                    onClicked: root.openClipContext(gutterRow.clipId)
                                 }
                             }
 
@@ -1009,56 +1030,13 @@ Rectangle {
                 height: root.tracksTotalHeight
 
                 Repeater {
-                    model: root.videoTrackCount
+                    model: Math.max(4, root.layerCount)
 
                     Rectangle {
                         required property int index
-                        y: index * root.vRowH
+                        y: index * root.layerRowH
                         width: lanesArea.width
-                        height: root.vRowH
-                        color: index % 2 === 1 ? Theme.trackLaneAlt : Theme.bgSurface
-
-                        Rectangle {
-                            anchors.left: parent.left
-                            anchors.right: parent.right
-                            anchors.bottom: parent.bottom
-                            height: 1
-                            color: Theme.borderSubtle
-                        }
-                    }
-                }
-
-                Rectangle {
-                    y: root.videoAreaHeight
-                    width: lanesArea.width
-                    height: root.dividerH
-                    color: Theme.bgCanvas
-
-                    Rectangle {
-                        anchors.left: parent.left
-                        anchors.right: parent.right
-                        anchors.top: parent.top
-                        height: 1
-                        color: Theme.borderStrong
-                    }
-
-                    Rectangle {
-                        anchors.left: parent.left
-                        anchors.right: parent.right
-                        anchors.bottom: parent.bottom
-                        height: 1
-                        color: Theme.borderStrong
-                    }
-                }
-
-                Repeater {
-                    model: root.audioTrackCount
-
-                    Rectangle {
-                        required property int index
-                        y: root.audioAreaTop + index * root.aRowH
-                        width: lanesArea.width
-                        height: root.aRowH
+                        height: root.layerRowH
                         color: index % 2 === 1 ? Theme.trackLaneAlt : Theme.bgSurface
 
                         Rectangle {
@@ -1088,26 +1066,23 @@ Rectangle {
                         required property bool missing
                         required property bool isAudio
                         required property bool isText
+                        required property bool isShape
+                        required property string shapeType
+                        required property int layerOrder
+                        required property bool layerVisible
+                        required property bool layerLocked
+                        required property bool layerMuted
                         required property string textContent
                         required property int linkGroupId
                         required property double volume
                         required property double fadeInMs
                         required property double fadeOutMs
+                        required property var keyframeTimes
 
                         readonly property bool isSelected: clipId === root.selectedClipId
                         readonly property color tAccent: missing ? Theme.warn : Theme.trackAccent(trackIndex)
-                        readonly property bool trackVisible: {
-                            const _v = root.trackStateVersion
-                            return isAudio ? true : appController.timelineModel.isTrackVisible(trackIndex)
-                        }
                         readonly property int srcId: appController.sourceIdForPath(sourcePath)
-                        readonly property bool showFilmstrip: !isAudio && !isText && !missing && width >= 28 && srcId > 0
-                        readonly property bool audioTrackMuted: {
-                            const _v = root.trackStateVersion
-                            return isAudio
-                                ? appController.timelineModel.isAudioTrackMuted(trackIndex)
-                                : appController.timelineModel.isTrackMuted(trackIndex)
-                        }
+                        readonly property bool showFilmstrip: !isAudio && !isText && !isShape && !missing && width >= 28 && srcId > 0
                         readonly property bool isLinkedToSelected: {
                             const _sel = root.selectedClipId
                             return linkGroupId > 0 && linkGroupId === appController.timelineModel.selectedLinkGroupId()
@@ -1120,9 +1095,8 @@ Rectangle {
                         property bool trimmingRight: false
 
                         readonly property real baseX: (startMs / 1000.0) * root.pixelsPerSecond
-                        readonly property real baseY: isAudio
-                            ? root.audioAreaTop + trackIndex * root.aRowH + 3
-                            : (root.videoTrackCount - 1 - trackIndex) * root.vRowH + 3
+                        readonly property int visualRow: Math.max(0, root.layerOrderIds.indexOf(clipId))
+                        readonly property real baseY: visualRow * root.layerRowH + 3
 
                         readonly property int visFirstTile: {
                             const viewLeft = timelineFlick.contentX
@@ -1139,21 +1113,27 @@ Rectangle {
                         x: isDragging ? Math.max(0, baseX + dragOffsetX) : baseX
                         y: isDragging ? dragY : baseY
                         width: Math.max(20, (durationMs / 1000.0) * root.pixelsPerSecond - 1)
-                        height: (isAudio ? root.aRowH : root.vRowH) - 6
-                        opacity: trackVisible ? 1.0 : 0.36
+                        height: root.layerRowH - 6
+                        opacity: (isAudio ? !layerMuted : layerVisible) ? 1.0 : 0.36
                         z: isDragging || trimmingLeft || trimmingRight ? 20 : (isSelected ? 5 : 1)
                         radius: Theme.radiusXs
                         color: clipBlock.missing
                             ? Theme.warnSoft
-                            : (isText
-                                ? ((clipMouse.containsMouse || isSelected) ? Theme.textClipBgHover : Theme.textClipBg)
-                                : (isAudio
-                                ? ((clipMouse.containsMouse || isSelected) ? Theme.audioClipBgHover : Theme.audioClipBg)
-                                : Theme.trackClipBg(trackIndex, clipMouse.containsMouse || isSelected)))
+                            : (isShape
+                                ? ((clipMouse.containsMouse || isSelected) ? Theme.shapeClipBgHover : Theme.shapeClipBg)
+                                : (isText
+                                    ? ((clipMouse.containsMouse || isSelected) ? Theme.textClipBgHover : Theme.textClipBg)
+                                    : (isAudio
+                                        ? ((clipMouse.containsMouse || isSelected) ? Theme.audioClipBgHover : Theme.audioClipBg)
+                                        : Theme.trackClipBg(trackIndex, clipMouse.containsMouse || isSelected))))
                         border.width: clipBlock.missing ? 1.5 : (isSelected ? 2 : 1)
                         border.color: clipBlock.missing
                             ? Theme.warnBorder
-                            : (isSelected ? Theme.accent : (isLinkedToSelected ? Theme.accentBorder : Theme.borderStrong))
+                            : (isSelected
+                                ? Theme.accent
+                                : (layerLocked
+                                    ? Theme.warnBorder
+                                    : (isLinkedToSelected ? Theme.accentBorder : Theme.borderStrong)))
                         clip: true
                         Behavior on opacity { NumberAnimation { duration: Theme.animNormal; easing.type: Theme.animEase } }
                         Behavior on color { enabled: !clipBlock.isDragging; ColorAnimation { duration: Theme.animFast; easing.type: Theme.animEase } }
@@ -1227,7 +1207,7 @@ Rectangle {
                                         : []
                                 }
                                 volume: clipBlock.volume
-                                muted: clipBlock.audioTrackMuted
+                                muted: clipBlock.layerMuted
                                 barColor: Theme.audioWaveColor
                                 mutedBarColor: Theme.audioWaveMuted
                                 centerLineColor: Theme.audioWaveCenterLine
@@ -1259,13 +1239,27 @@ Rectangle {
                                     sourceSize.height: 22
                                 }
 
-                                Text {
-                                    visible: clipBlock.isText
-                                    text: "T"
-                                    font.family: Theme.fontMono
-                                    font.pixelSize: 9
-                                    font.weight: Font.Bold
-                                    color: Theme.accentText
+                                Image {
+                                    Layout.preferredWidth: 10
+                                    Layout.preferredHeight: 10
+                                    source: clipBlock.isAudio
+                                        ? "qrc:/qt/qml/Cernia/resources/icons/ic_volume.svg"
+                                        : (clipBlock.isText
+                                            ? "qrc:/qt/qml/Cernia/resources/icons/ic_text.svg"
+                                            : (clipBlock.isShape
+                                                ? "qrc:/qt/qml/Cernia/resources/icons/ic_shape.svg"
+                                                : "qrc:/qt/qml/Cernia/resources/icons/ic_video.svg"))
+                                    sourceSize.width: 20
+                                    sourceSize.height: 20
+                                }
+
+                                Image {
+                                    visible: clipBlock.layerLocked
+                                    Layout.preferredWidth: 10
+                                    Layout.preferredHeight: 10
+                                    source: "qrc:/qt/qml/Cernia/resources/icons/ic_lock.svg"
+                                    sourceSize.width: 20
+                                    sourceSize.height: 20
                                 }
 
                                 Text {
@@ -1366,6 +1360,66 @@ Rectangle {
                             z: 4
                         }
 
+                        Repeater {
+                            model: clipBlock.keyframeTimes
+
+                            Rectangle {
+                                id: kfDiamond
+                                required property real modelData
+                                property real dragDeltaMs: 0
+                                property bool moved: false
+                                width: 11
+                                height: 11
+                                x: ((kfDiamond.modelData + kfDiamond.dragDeltaMs) / 1000.0) * root.pixelsPerSecond - 5.5
+                                anchors.bottom: parent.bottom
+                                anchors.bottomMargin: 4
+                                rotation: 45
+                                color: Math.abs((clipBlock.startMs + kfDiamond.modelData) - root.positionMs) <= 20
+                                    ? Theme.accentText
+                                    : Theme.warnText
+                                border.width: 1
+                                border.color: Theme.bgCanvas
+                                z: 8
+
+                                MouseArea {
+                                    anchors.fill: parent
+                                    preventStealing: true
+                                    hoverEnabled: true
+                                    cursorShape: Qt.PointingHandCursor
+                                    property real pressSceneX: 0
+
+                                    onPressed: (mouse) => {
+                                        appController.setActivePane("timeline")
+                                        appController.timelineModel.setSelectedClipId(clipBlock.clipId)
+                                        pressSceneX = mapToItem(lanesArea, mouse.x, 0).x
+                                        kfDiamond.dragDeltaMs = 0
+                                        kfDiamond.moved = false
+                                    }
+                                    onPositionChanged: (mouse) => {
+                                        if (!pressed) return
+                                        const dx = mapToItem(lanesArea, mouse.x, 0).x - pressSceneX
+                                        if (Math.abs(dx) < 3) return
+                                        kfDiamond.moved = true
+                                        kfDiamond.dragDeltaMs = (dx / root.pixelsPerSecond) * 1000.0
+                                    }
+                                    onClicked: {
+                                        if (!kfDiamond.moved)
+                                            appController.seekToMs(clipBlock.startMs + kfDiamond.modelData)
+                                    }
+                                    onReleased: {
+                                        if (kfDiamond.moved) {
+                                            const newRelMs = Math.round(kfDiamond.modelData + kfDiamond.dragDeltaMs)
+                                            appController.moveLayerKeyframeTime(clipBlock.clipId, kfDiamond.modelData, Math.max(0, newRelMs))
+                                        }
+                                        kfDiamond.dragDeltaMs = 0
+                                    }
+                                    onCanceled: {
+                                        kfDiamond.dragDeltaMs = 0
+                                    }
+                                }
+                            }
+                        }
+
                         // Center click/drag/razor area.
                         MouseArea {
                             id: clipMouse
@@ -1377,19 +1431,16 @@ Rectangle {
                             preventStealing: true
                             cursorShape: root.editTool === "razor"
                                 ? Qt.ArrowCursor
-                                : (pressed ? Qt.ClosedHandCursor : Qt.PointingHandCursor)
+                                : (clipBlock.layerLocked
+                                    ? Qt.ArrowCursor
+                                    : (pressed ? Qt.ClosedHandCursor : Qt.PointingHandCursor))
                             property real pressSceneX: 0
                             property real pressSceneY: 0
                             property real startBaseY: 0
 
                             onPressed: (mouse) => {
                                 if (mouse.button === Qt.RightButton) {
-                                    appController.setActivePane("timeline")
-                                    appController.setPreviewMode("program")
-                                    appController.timelineModel.setSelectedClipId(clipBlock.clipId)
-                                    clipContextMenu.targetClipId = clipBlock.clipId
-                                    clipContextMenu.targetLinked = clipBlock.linkGroupId > 0
-                                    clipContextMenu.popup()
+                                    root.openClipContext(clipBlock.clipId)
                                     return
                                 }
                                 appController.setActivePane("timeline")
@@ -1401,6 +1452,7 @@ Rectangle {
                                     return
                                 }
                                 appController.timelineModel.setSelectedClipId(clipBlock.clipId)
+                                root.layerSelected()
                                 const scenePt = clipMouse.mapToItem(lanesArea, mouse.x, mouse.y)
                                 pressSceneX = scenePt.x
                                 pressSceneY = scenePt.y
@@ -1409,6 +1461,7 @@ Rectangle {
                                 clipBlock.dragY = startBaseY
                                 clipBlock.isDragging = false
                                 root.snapGuideMs = -1
+                                root.reorderDropRow = -1
                             }
 
                             onPositionChanged: (mouse) => {
@@ -1418,6 +1471,7 @@ Rectangle {
                                     return
                                 }
                                 if (!(mouse.buttons & Qt.LeftButton)) return
+                                if (clipBlock.layerLocked) return
                                 const scenePt = clipMouse.mapToItem(lanesArea, mouse.x, mouse.y)
                                 const dx = scenePt.x - pressSceneX
                                 const dy = scenePt.y - pressSceneY
@@ -1430,9 +1484,11 @@ Rectangle {
                                     const snap = root.snapIfEnabled(rawStartMs, clipBlock.durationMs, thresholdMs, clipBlock.clipId)
                                     const snappedX = (snap.snappedMs / 1000.0) * root.pixelsPerSecond
                                     clipBlock.dragOffsetX = snappedX - clipBlock.baseX
-                                    clipBlock.dragY = clipBlock.isAudio
-                                        ? Math.max(root.audioAreaTop, Math.min(root.tracksTotalHeight - clipBlock.height, startBaseY + dy))
-                                        : Math.max(0, Math.min(root.videoAreaHeight - clipBlock.height, startBaseY + dy))
+                                    clipBlock.dragY = Math.max(0, Math.min(root.tracksTotalHeight - clipBlock.height, startBaseY + dy))
+                                    root.reorderDropRow = Math.abs(dy) > 4
+                                        ? Math.max(0, Math.min(Math.max(0, root.layerCount - 1),
+                                            Math.floor((clipBlock.dragY + clipBlock.height * 0.5) / root.layerRowH)))
+                                        : -1
                                     root.snapGuideMs = snap.snapped ? snap.guideMs : -1
                                 }
                             }
@@ -1448,15 +1504,15 @@ Rectangle {
                                 if (mouse.button === Qt.RightButton) return
                                 if (clipBlock.isDragging) {
                                     const newX = Math.max(0, clipBlock.baseX + clipBlock.dragOffsetX)
-                                    const centerY = clipBlock.dragY + clipBlock.height * 0.5
-                                    const targetTrack = clipBlock.isAudio
-                                        ? Math.max(0, Math.min(root.audioTrackCount - 1, Math.floor((centerY - root.audioAreaTop) / root.aRowH)))
-                                        : Math.max(0, Math.min(root.videoTrackCount - 1, root.videoTrackCount - 1 - Math.floor(centerY / root.vRowH)))
                                     const targetStartMs = Math.round((newX / root.pixelsPerSecond) * 1000.0)
+                                    const dropRow = root.reorderDropRow
                                     clipBlock.isDragging = false
                                     clipBlock.dragOffsetX = 0
                                     root.snapGuideMs = -1
-                                    appController.moveTimelineClip(clipBlock.clipId, targetTrack, targetStartMs)
+                                    root.reorderDropRow = -1
+                                    appController.moveLayerStart(clipBlock.clipId, targetStartMs)
+                                    if (dropRow >= 0 && dropRow !== clipBlock.visualRow)
+                                        appController.setLayerOrderTo(clipBlock.clipId, dropRow)
                                 }
                             }
 
@@ -1464,13 +1520,14 @@ Rectangle {
                                 clipBlock.isDragging = false
                                 clipBlock.dragOffsetX = 0
                                 root.snapGuideMs = -1
+                                root.reorderDropRow = -1
                             }
                         }
 
                         // Left edge trim handle (7px hit area).
                         MouseArea {
                             id: leftTrim
-                            visible: root.editTool === "select"
+                            visible: root.editTool === "select" && !clipBlock.layerLocked
                             anchors.left: parent.left
                             anchors.top: parent.top
                             anchors.bottom: parent.bottom
@@ -1496,7 +1553,7 @@ Rectangle {
                                 const thresholdMs = Math.max(30, Math.round((8.0 / root.pixelsPerSecond) * 1000.0))
                                 const snap = root.snapIfEnabled(rawStartMs, 0, thresholdMs, clipBlock.clipId)
                                 root.snapGuideMs = snap.snapped ? snap.guideMs : -1
-                                appController.trimTimelineClipLeft(clipBlock.clipId, snap.snappedMs)
+                                appController.trimLayerLeft(clipBlock.clipId, snap.snappedMs)
                             }
                             onReleased: {
                                 clipBlock.trimmingLeft = false
@@ -1510,7 +1567,7 @@ Rectangle {
                         // Right edge trim handle (7px hit area).
                         MouseArea {
                             id: rightTrim
-                            visible: root.editTool === "select"
+                            visible: root.editTool === "select" && !clipBlock.layerLocked
                             anchors.right: parent.right
                             anchors.top: parent.top
                             anchors.bottom: parent.bottom
@@ -1536,7 +1593,7 @@ Rectangle {
                                 const thresholdMs = Math.max(30, Math.round((8.0 / root.pixelsPerSecond) * 1000.0))
                                 const snap = root.snapIfEnabled(rawEndMs, 0, thresholdMs, clipBlock.clipId)
                                 root.snapGuideMs = snap.snapped ? snap.guideMs : -1
-                                appController.trimTimelineClipRight(clipBlock.clipId, snap.snappedMs)
+                                appController.trimLayerRight(clipBlock.clipId, snap.snappedMs)
                             }
                             onReleased: {
                                 clipBlock.trimmingRight = false
@@ -1549,6 +1606,15 @@ Rectangle {
                     }
                 }
 
+                Rectangle {
+                    visible: root.reorderDropRow >= 0
+                    y: root.reorderDropRow * root.layerRowH
+                    width: lanesArea.width
+                    height: 2
+                    color: Theme.accentText
+                    z: 22
+                }
+
                 DropArea {
                     id: internalDropArea
                     anchors.fill: parent
@@ -1558,15 +1624,7 @@ Rectangle {
                         else drag.accepted = false
                     }
                     onPositionChanged: (drag) => {
-                        const audioOnly = drag.source && drag.source.mediaIsAudioOnly === true
-                        if (drag.y >= root.audioAreaTop || audioOnly) {
-                            const audioTrackIdx = Math.max(0, Math.min(root.audioTrackCount - 1, Math.floor((drag.y - root.audioAreaTop) / root.aRowH)))
-                            root.dropGuideMs = root.computeDropStartMs(drag.x, audioTrackIdx, true)
-                        } else {
-                            const visualRow = Math.max(0, Math.min(root.videoTrackCount - 1, Math.floor(drag.y / root.vRowH)))
-                            const trackIdx = root.visualRowToTrackIndex(visualRow)
-                            root.dropGuideMs = root.computeDropStartMs(drag.x, trackIdx, false)
-                        }
+                        root.dropGuideMs = root.computeDropStartMs(drag.x)
                     }
                     onExited: {
                         root.dropGuideMs = -1
@@ -1576,16 +1634,9 @@ Rectangle {
                         if (path && path.length > 0) {
                             root.dropGuideMs = -1
                             const audioOnly = drop.source && drop.source.mediaIsAudioOnly === true
-                            if (drop.y >= root.audioAreaTop || audioOnly) {
-                                const audioTrackIdx = Math.max(0, Math.min(root.audioTrackCount - 1, Math.floor((drop.y - root.audioAreaTop) / root.aRowH)))
-                                const targetMs = root.computeDropStartMs(drop.x, audioTrackIdx, true)
-                                appController.addAudioPathToTimelineAt(path, audioTrackIdx, targetMs)
-                            } else {
-                                const visualRow = Math.max(0, Math.min(root.videoTrackCount - 1, Math.floor(drop.y / root.vRowH)))
-                                const trackIdx = root.visualRowToTrackIndex(visualRow)
-                                const targetMs = root.computeDropStartMs(drop.x, trackIdx, false)
-                                appController.addPathToTimelineAt(path, trackIdx, targetMs)
-                            }
+                            const targetMs = root.computeDropStartMs(drop.x)
+                            if (audioOnly) appController.addAudioPathToTimelineAt(path, 0, targetMs)
+                            else appController.addPathToTimelineAt(path, 0, targetMs)
                             drop.acceptProposedAction()
                         }
                     }
@@ -1599,14 +1650,7 @@ Rectangle {
                         else drag.accepted = false
                     }
                     onPositionChanged: (drag) => {
-                        if (drag.y >= root.audioAreaTop) {
-                            const audioTrackIdx = Math.max(0, Math.min(root.audioTrackCount - 1, Math.floor((drag.y - root.audioAreaTop) / root.aRowH)))
-                            root.dropGuideMs = root.computeDropStartMs(drag.x, audioTrackIdx, true)
-                        } else {
-                            const visualRow = Math.max(0, Math.min(root.videoTrackCount - 1, Math.floor(drag.y / root.vRowH)))
-                            const trackIdx = root.visualRowToTrackIndex(visualRow)
-                            root.dropGuideMs = root.computeDropStartMs(drag.x, trackIdx, false)
-                        }
+                        root.dropGuideMs = root.computeDropStartMs(drag.x)
                     }
                     onExited: {
                         root.dropGuideMs = -1
@@ -1614,16 +1658,8 @@ Rectangle {
                     onDropped: (drop) => {
                         if (drop.hasUrls && drop.urls.length > 0) {
                             root.dropGuideMs = -1
-                            if (drop.y >= root.audioAreaTop) {
-                                const audioTrackIdx = Math.max(0, Math.min(root.audioTrackCount - 1, Math.floor((drop.y - root.audioAreaTop) / root.aRowH)))
-                                const targetMs = root.computeDropStartMs(drop.x, audioTrackIdx, true)
-                                appController.dropExternalUrlsToAudioTrackAt(drop.urls, audioTrackIdx, targetMs)
-                            } else {
-                                const visualRow = Math.max(0, Math.min(root.videoTrackCount - 1, Math.floor(drop.y / root.vRowH)))
-                                const trackIdx = root.visualRowToTrackIndex(visualRow)
-                                const targetMs = root.computeDropStartMs(drop.x, trackIdx, false)
-                                appController.dropExternalUrlsToTimelineAt(drop.urls, trackIdx, targetMs)
-                            }
+                            const targetMs = root.computeDropStartMs(drop.x)
+                            appController.dropExternalUrlsToTimelineAt(drop.urls, 0, targetMs)
                             drop.acceptProposedAction()
                         }
                     }

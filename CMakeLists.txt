@@ -38,6 +38,7 @@ add_library(cernia_core STATIC
     src/project/ProjectStore.h
     src/project/ProjectStore.cpp
     src/timeline/LiveTrackFlags.h
+    src/timeline/KeyframeTrack.h
     src/timeline/TimelineModel.h
     src/timeline/TimelineModel.cpp
     src/render/IVideoRenderer.h
@@ -110,6 +111,8 @@ qt_add_qml_module(cernia
         qml/components/ZoomScrollBar.qml
         qml/components/TimelineView.qml
         qml/components/PreviewTransformOverlay.qml
+        qml/components/ColorPickerPopover.qml
+        qml/components/EasingCurvePopover.qml
     RESOURCES
         qml/theme/qmldir
         resources/icons/cernia_logo.svg
@@ -151,6 +154,24 @@ qt_add_qml_module(cernia
         resources/icons/ic_copy.svg
         resources/icons/ic_edit.svg
         resources/icons/ic_alert.svg
+        resources/icons/ic_fill.svg
+        resources/icons/ic_border.svg
+        resources/icons/ic_blend.svg
+        resources/icons/ic_move.svg
+        resources/icons/ic_shape.svg
+        resources/icons/ic_fx.svg
+        resources/icons/ic_lock.svg
+        resources/icons/ic_unlock.svg
+        resources/icons/ic_keyframe.svg
+        resources/icons/ic_curve.svg
+        resources/icons/ic_text.svg
+        resources/icons/ic_video.svg
+        resources/icons/ic_rotate.svg
+        resources/icons/ic_scale.svg
+        resources/icons/ic_pivot.svg
+        resources/icons/ic_flip_h.svg
+        resources/icons/ic_flip_v.svg
+        resources/icons/ic_fit.svg
 )
 
 target_compile_definitions(cernia PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)

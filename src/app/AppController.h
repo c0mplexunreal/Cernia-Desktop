@@ -19,12 +19,14 @@
 #include <QTimer>
 #include <QUrl>
 #include <QVariantList>
+#include <QVariantMap>
 
 #include <array>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <thread>
 #include <unordered_map>
 #include <vector>
@@ -133,6 +135,32 @@ class AppController final : public QObject {
     Q_PROPERTY(int selectedClipOutlineWidth READ selectedClipOutlineWidth NOTIFY selectedClipInfoChanged)
     Q_PROPERTY(QString selectedClipBgColor READ selectedClipBgColor NOTIFY selectedClipInfoChanged)
     Q_PROPERTY(int selectedClipTextAlign READ selectedClipTextAlign NOTIFY selectedClipInfoChanged)
+    Q_PROPERTY(bool selectedClipIsShape READ selectedClipIsShape NOTIFY selectedClipInfoChanged)
+    Q_PROPERTY(QString selectedClipShapeType READ selectedClipShapeType NOTIFY selectedClipInfoChanged)
+    Q_PROPERTY(double selectedClipShapeWidth READ selectedClipShapeWidth NOTIFY selectedClipInfoChanged)
+    Q_PROPERTY(double selectedClipShapeHeight READ selectedClipShapeHeight NOTIFY selectedClipInfoChanged)
+    Q_PROPERTY(double selectedClipCornerRadius READ selectedClipCornerRadius NOTIFY selectedClipInfoChanged)
+    Q_PROPERTY(double selectedClipScaleY READ selectedClipScaleY NOTIFY selectedClipInfoChanged)
+    Q_PROPERTY(bool selectedClipScaleLinked READ selectedClipScaleLinked NOTIFY selectedClipInfoChanged)
+    Q_PROPERTY(double selectedClipRotationDeg READ selectedClipRotationDeg NOTIFY selectedClipInfoChanged)
+    Q_PROPERTY(double selectedClipPivotX READ selectedClipPivotX NOTIFY selectedClipInfoChanged)
+    Q_PROPERTY(double selectedClipPivotY READ selectedClipPivotY NOTIFY selectedClipInfoChanged)
+    Q_PROPERTY(bool selectedClipFlipH READ selectedClipFlipH NOTIFY selectedClipInfoChanged)
+    Q_PROPERTY(bool selectedClipFlipV READ selectedClipFlipV NOTIFY selectedClipInfoChanged)
+    Q_PROPERTY(bool selectedClipFillEnabled READ selectedClipFillEnabled NOTIFY selectedClipInfoChanged)
+    Q_PROPERTY(bool selectedClipStrokeEnabled READ selectedClipStrokeEnabled NOTIFY selectedClipInfoChanged)
+    Q_PROPERTY(bool selectedClipShadowEnabled READ selectedClipShadowEnabled NOTIFY selectedClipInfoChanged)
+    Q_PROPERTY(QString selectedClipShadowColor READ selectedClipShadowColor NOTIFY selectedClipInfoChanged)
+    Q_PROPERTY(int selectedClipShadowBlur READ selectedClipShadowBlur NOTIFY selectedClipInfoChanged)
+    Q_PROPERTY(double selectedClipShadowOffsetX READ selectedClipShadowOffsetX NOTIFY selectedClipInfoChanged)
+    Q_PROPERTY(double selectedClipShadowOffsetY READ selectedClipShadowOffsetY NOTIFY selectedClipInfoChanged)
+    Q_PROPERTY(QString selectedClipBlendMode READ selectedClipBlendMode NOTIFY selectedClipInfoChanged)
+    Q_PROPERTY(bool selectedClipLayerVisible READ selectedClipLayerVisible NOTIFY selectedClipInfoChanged)
+    Q_PROPERTY(bool selectedClipLayerLocked READ selectedClipLayerLocked NOTIFY selectedClipInfoChanged)
+    Q_PROPERTY(bool selectedClipLayerMuted READ selectedClipLayerMuted NOTIFY selectedClipInfoChanged)
+    Q_PROPERTY(int selectedClipNativeWidth READ selectedClipNativeWidth NOTIFY selectedClipInfoChanged)
+    Q_PROPERTY(int selectedClipNativeHeight READ selectedClipNativeHeight NOTIFY selectedClipInfoChanged)
+    Q_PROPERTY(QVariantList orderedLayerIds READ orderedLayerIds NOTIFY selectedClipInfoChanged)
     Q_PROPERTY(int waveformRevision READ waveformRevision NOTIFY waveformRevisionChanged)
 
     Q_PROPERTY(qint64 positionMs READ positionMs NOTIFY playbackChanged)
@@ -232,6 +260,32 @@ public:
     int selectedClipOutlineWidth() const;
     QString selectedClipBgColor() const;
     int selectedClipTextAlign() const;
+    bool selectedClipIsShape() const;
+    QString selectedClipShapeType() const;
+    double selectedClipShapeWidth() const;
+    double selectedClipShapeHeight() const;
+    double selectedClipCornerRadius() const;
+    double selectedClipScaleY() const;
+    bool selectedClipScaleLinked() const;
+    double selectedClipRotationDeg() const;
+    double selectedClipPivotX() const;
+    double selectedClipPivotY() const;
+    bool selectedClipFlipH() const;
+    bool selectedClipFlipV() const;
+    bool selectedClipFillEnabled() const;
+    bool selectedClipStrokeEnabled() const;
+    bool selectedClipShadowEnabled() const;
+    QString selectedClipShadowColor() const;
+    int selectedClipShadowBlur() const;
+    double selectedClipShadowOffsetX() const;
+    double selectedClipShadowOffsetY() const;
+    QString selectedClipBlendMode() const;
+    bool selectedClipLayerVisible() const;
+    bool selectedClipLayerLocked() const;
+    bool selectedClipLayerMuted() const;
+    int selectedClipNativeWidth();
+    int selectedClipNativeHeight();
+    QVariantList orderedLayerIds() const;
     int waveformRevision() const { return waveformRevision_; }
 
     qint64 positionMs() const;
@@ -315,7 +369,36 @@ public:
     Q_INVOKABLE void setSelectedClipFadePcts(double fadeInPct, double fadeOutPct, bool recordUndo = true);
     Q_INVOKABLE int addTextClipAtPlayhead(const QString& initialText = QStringLiteral("Title"));
     Q_INVOKABLE void setSelectedClipText(const QString& textContent, const QString& fontFamily, int fontSize, bool fontBold, const QString& textColor, const QString& outlineColor, int outlineWidth, const QString& bgColor, int textAlign, bool recordUndo = true);
+    Q_INVOKABLE int addShapeClipAtPlayhead(const QString& shapeType = QStringLiteral("roundedRect"));
+    Q_INVOKABLE bool moveLayerOrder(int clipId, int delta);
+    Q_INVOKABLE bool setLayerOrderTo(int clipId, int targetVisualIndex);
+    Q_INVOKABLE bool setLayerVisible(int clipId, bool visible);
+    Q_INVOKABLE bool setLayerLocked(int clipId, bool locked);
+    Q_INVOKABLE bool setLayerMuted(int clipId, bool muted);
+    Q_INVOKABLE bool moveLayerStart(int clipId, qint64 targetStartMs);
+    Q_INVOKABLE bool trimLayerLeft(int clipId, qint64 newStartMs);
+    Q_INVOKABLE bool trimLayerRight(int clipId, qint64 newEndMs);
+    Q_INVOKABLE bool setSelectedLayerTransform(double scaleX, double scaleY, bool scaleLinked, double offsetX, double offsetY, double rotationDeg, double pivotX, double pivotY, double opacity, const QString& blendMode, bool recordUndo = true);
+    Q_INVOKABLE bool setSelectedLayerStyle(bool fillEnabled, const QString& fillColor, bool strokeEnabled, const QString& outlineColor, int outlineWidth, bool shadowEnabled, const QString& shadowColor, int shadowBlur, double shadowOffsetX, double shadowOffsetY, bool recordUndo = true);
+    Q_INVOKABLE bool setSelectedLayerShape(const QString& shapeType, double width, double height, double cornerRadius, bool recordUndo = true);
+    Q_INVOKABLE bool flipLayer(int clipId, bool horizontal);
+    Q_INVOKABLE bool fillLayerToCanvas(int clipId, bool stretch = false);
     Q_INVOKABLE bool crossDissolveSelectedWithPrevious(qint64 overlapMs = 500);
+    Q_INVOKABLE bool toggleSelectedKeyframe(const QString& propName);
+    Q_INVOKABLE bool selectedHasKeyframeAt(const QString& propName) const;
+    Q_INVOKABLE bool selectedHasAnyKeyframe(const QString& propName) const;
+    Q_INVOKABLE void jumpSelectedPrevKeyframe(const QString& propName);
+    Q_INVOKABLE void jumpSelectedNextKeyframe(const QString& propName);
+    Q_INVOKABLE QVariantMap selectedKeyframeEasing(const QString& propName) const;
+    Q_INVOKABLE bool setSelectedKeyframeEasing(
+        const QString& propName,
+        double x1,
+        double y1,
+        double x2,
+        double y2);
+    Q_INVOKABLE bool moveLayerKeyframeTime(int clipId, qint64 oldRelMs, qint64 newRelMs);
+    Q_INVOKABLE QVariantMap loadWorkspaceLayout() const;
+    Q_INVOKABLE void saveWorkspaceLayout(const QVariantMap& layout);
     Q_INVOKABLE void resetSelectedClipProp(const QString& propName);
     Q_INVOKABLE void resetSelectedClipTransform();
     Q_INVOKABLE void addTimelineTrack();
@@ -371,10 +454,15 @@ private:
         cernia::media::TextRenderSpec spec;
         QImage image;
         uint64_t frameId = 0;
+        double centerShiftX = 0.0;
+        double centerShiftY = 0.0;
+        double logicalW = 0.0;
+        double logicalH = 0.0;
     };
 
-    cernia::media::FrameDecoder& ensureTrackDecoder(int trackIndex);
-    const CachedTextFrame& ensureTextFrame(const TimelineClip& clip);
+    cernia::media::FrameDecoder& ensureClipDecoder(int key);
+    const CachedTextFrame& ensureVectorFrame(const TimelineClip& clip);
+    std::optional<TimelineClip> evaluatedSelectedClip() const;
     int ensureBinEntry(const QString& localPath, bool selectAdded);
     void applyInspectorFromBinIndex(int index);
     void maybeAdoptSequenceFps(double fps);
@@ -451,12 +539,14 @@ private:
     QPointer<VideoPreviewItem> previewItem_;
 
     std::shared_ptr<std::atomic<uint64_t>> sharedFrameId_ = std::make_shared<std::atomic<uint64_t>>(1);
-    std::array<std::unique_ptr<cernia::media::FrameDecoder>, kMaxTracks> trackDecoders_;
-    std::array<uint64_t, kMaxTracks> activeScrubGens_{};
-    std::array<uint64_t, kMaxTracks> activePlaybackGens_{};
-    std::array<CachedTrackFrame, kMaxTracks> cachedTrackFrames_{};
+    std::unordered_map<int, std::unique_ptr<cernia::media::FrameDecoder>> clipDecoders_;
+    std::unordered_map<int, uint64_t> activeScrubGens_;
+    std::unordered_map<int, uint64_t> activePlaybackGens_;
+    std::unordered_map<int, CachedTrackFrame> cachedClipFrames_;
     std::unordered_map<int, CachedTextFrame> cachedTextFrames_;
     std::vector<int> lastProgramClipIds_;
+    QTimer vectorRefreshTimer_;
+    bool throttleVectorRefresh_ = false;
 
     bool isPlaying_ = false;
     double playbackRate_ = 0.0;

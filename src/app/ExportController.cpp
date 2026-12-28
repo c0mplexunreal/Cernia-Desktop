@@ -186,10 +186,36 @@ bool ExportController::launchJob(cernia::exporter::ExportJobSpec spec) {
         spec.outputPath += QStringLiteral(".mp4");
     }
     for (const auto& clip : spec.clips) {
-        if (clip.isText && !clip.isAudio) {
-            spec.textImages[clip.id] = cernia::media::renderTextLayer(
-                cernia::media::textSpecFromClip(clip, spec.sequenceWidth, spec.sequenceHeight));
+        if (clip.isAudio || (!clip.isText && !clip.isShape)) continue;
+        if (clip.isText && clip.hasVectorStyleKeyframes()) {
+            const int64_t totalFrames = cernia::exporter::computeTotalFrames(
+                spec.totalDurationMs, spec.fpsNum, spec.fpsDen);
+            std::vector<cernia::exporter::PreRenderedVectorLayer> frames(static_cast<size_t>(totalFrames));
+            cernia::media::TextRenderSpec previousSpec;
+            cernia::exporter::PreRenderedVectorLayer previous;
+            bool hasPrevious = false;
+            for (int64_t fIdx = 0; fIdx < totalFrames; ++fIdx) {
+                const int64_t tMs = cernia::exporter::frameIndexToTimelineMs(fIdx, spec.fpsNum, spec.fpsDen);
+                if (tMs < clip.startMs || tMs >= clip.startMs + clip.durationMs) continue;
+                const TimelineClip eval = evaluateClipAt(clip, tMs);
+                const cernia::media::TextRenderSpec renderSpec =
+                    cernia::media::textSpecFromClip(eval, spec.sequenceWidth, spec.sequenceHeight);
+                if (!hasPrevious || !(renderSpec == previousSpec)) {
+                    const auto rendered = cernia::media::renderVectorLayerTight(renderSpec);
+                    previousSpec = renderSpec;
+                    previous = cernia::exporter::PreRenderedVectorLayer{
+                        rendered.image, rendered.centerShiftX, rendered.centerShiftY};
+                    hasPrevious = true;
+                }
+                frames[static_cast<size_t>(fIdx)] = previous;
+            }
+            spec.animatedTextFrames[clip.id] = std::move(frames);
+            continue;
         }
+        const auto rendered = cernia::media::renderVectorLayerTight(
+            cernia::media::textSpecFromClip(clip, spec.sequenceWidth, spec.sequenceHeight));
+        spec.vectorLayers[clip.id] = cernia::exporter::PreRenderedVectorLayer{
+            rendered.image, rendered.centerShiftX, rendered.centerShiftY};
     }
 
     activeProgress_ = std::make_shared<cernia::exporter::ExportProgress>();

@@ -15,13 +15,24 @@ struct CompositeLayer {
     double offsetX = 0.0;
     double offsetY = 0.0;
     double opacity = 1.0;
+    int layerOrder = 0;
+    double scaleY = 1.0;
+    double rotationDeg = 0.0;
+    double pivotX = 0.0;
+    double pivotY = 0.0;
+    bool flipH = false;
+    bool flipV = false;
+    bool useNativeSize = false;
+    double centerShiftX = 0.0;
+    double centerShiftY = 0.0;
+    QString blendMode = QStringLiteral("normal");
 };
 
 class ExportCompositor {
 public:
     ExportCompositor(int outWidth, int outHeight, int sequenceWidth, int sequenceHeight, const QString& background);
 
-    // Draws background then layers sorted ascending by trackIndex (V1 -> V2 -> ...).
+    // Draws background then layers sorted ascending by (layerOrder, trackIndex).
     // Returns a reusable Format_RGBA8888 canvas owned by this compositor.
     const QImage& composeFrame(const std::vector<CompositeLayer>& layers);
 

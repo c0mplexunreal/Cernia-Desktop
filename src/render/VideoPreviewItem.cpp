@@ -8,6 +8,7 @@
 #include <QSGTransformNode>
 
 #include <algorithm>
+#include <cmath>
 #include <unordered_map>
 
 namespace {
@@ -29,6 +30,10 @@ public:
     std::unordered_map<int, LayerNodeSlot> slotsByTrack;
     std::vector<int> attachedOrder;
 };
+
+int layerKeyOf(const PreviewLayer& layer) {
+    return layer.layerId != 0 ? layer.layerId : layer.trackIndex;
+}
 
 }
 
@@ -109,7 +114,7 @@ QSGNode* VideoPreviewItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData
     std::vector<int> nextOrder;
     for (const auto& l : snapshot) {
         if (!l.image.isNull() && l.frameId != 0) {
-            nextOrder.push_back(l.trackIndex);
+            nextOrder.push_back(layerKeyOf(l));
         }
     }
 
@@ -140,7 +145,8 @@ QSGNode* VideoPreviewItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData
             continue;
         }
 
-        auto& slot = root->slotsByTrack[layer.trackIndex];
+        const int key = layerKeyOf(layer);
+        auto& slot = root->slotsByTrack[key];
         if (!slot.xform) {
             slot.trackIndex = layer.trackIndex;
             slot.xform = new QSGTransformNode();
@@ -166,24 +172,41 @@ QSGNode* VideoPreviewItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData
             continue;
         }
 
-        nextOrder.push_back(layer.trackIndex);
+        nextOrder.push_back(key);
 
-        const double aspect = static_cast<double>(slot.lastSize.width()) / static_cast<double>(slot.lastSize.height());
-        const double targetW = std::min(width(), height() * aspect);
-        const double targetH = std::min(height(), width() / aspect);
-        const double x = (width() - targetW) * 0.5;
-        const double y = (height() - targetH) * 0.5;
-        const QRectF rect(x, y, targetW, targetH);
+        QRectF rect;
+        if (layer.useNativeSize) {
+            rect = QRectF(
+                cx + static_cast<float>(layer.centerShiftX - slot.lastSize.width() * 0.5) * mapX,
+                cy + static_cast<float>(layer.centerShiftY - slot.lastSize.height() * 0.5) * mapY,
+                slot.lastSize.width() * mapX,
+                slot.lastSize.height() * mapY);
+        } else {
+            const double aspect = static_cast<double>(slot.lastSize.width()) / static_cast<double>(slot.lastSize.height());
+            const double targetW = std::min(width(), height() * aspect);
+            const double targetH = std::min(height(), width() / aspect);
+            const double x = (width() - targetW) * 0.5;
+            const double y = (height() - targetH) * 0.5;
+            rect = QRectF(x, y, targetW, targetH);
+        }
         if (slot.lastRect != rect) {
             slot.texNode->setRect(rect);
             slot.lastRect = rect;
         }
 
         QMatrix4x4 mat;
-        mat.translate(cx + static_cast<float>(layer.offsetX) * mapX, cy + static_cast<float>(layer.offsetY) * mapY);
-        const float s = static_cast<float>(std::clamp(layer.scale, 0.05, 8.0));
-        mat.scale(s, s, 1.0f);
-        mat.translate(-cx, -cy);
+        mat.translate(
+            cx + static_cast<float>(layer.offsetX + layer.pivotX) * mapX,
+            cy + static_cast<float>(layer.offsetY + layer.pivotY) * mapY);
+        if (std::abs(layer.rotationDeg) > 1e-4) {
+            mat.rotate(static_cast<float>(layer.rotationDeg), 0.0f, 0.0f, 1.0f);
+        }
+        const float sx = static_cast<float>(std::clamp(layer.scale, 0.05, 8.0));
+        const float sy = static_cast<float>(std::clamp(layer.scaleY, 0.05, 8.0));
+        mat.scale((layer.flipH ? -1.0f : 1.0f) * sx, (layer.flipV ? -1.0f : 1.0f) * sy, 1.0f);
+        mat.translate(
+            -(cx + static_cast<float>(layer.pivotX) * mapX),
+            -(cy + static_cast<float>(layer.pivotY) * mapY));
         if (slot.lastMatrix != mat) {
             slot.xform->setMatrix(mat);
             slot.lastMatrix = mat;
@@ -202,8 +225,8 @@ QSGNode* VideoPreviewItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData
 
     if (orderChanged || root->attachedOrder != nextOrder) {
         root->removeAllChildNodes();
-        for (int trackIdx : nextOrder) {
-            auto it = root->slotsByTrack.find(trackIdx);
+        for (int key : nextOrder) {
+            auto it = root->slotsByTrack.find(key);
             if (it != root->slotsByTrack.end() && it->second.xform) {
                 root->appendChildNode(it->second.xform);
             }

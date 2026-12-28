@@ -4,10 +4,10 @@ import QtQuick.Layouts
 import QtQuick.Window
 import "../theme"
 
-RowLayout {
+ColumnLayout {
     id: root
     property string label: ""
-    property int labelWidth: 56
+    property int labelWidth: 68
     property real from: 0.0
     property real to: 1.0
     property real value: 0.0
@@ -18,19 +18,29 @@ RowLayout {
     property string suffix: ""
     property int decimals: 0
     property bool enabled: true
+    property string keyframeProp: ""
+    property int kfRev: 0
 
     signal valueEdited(real newValue, bool commitUndo)
     signal editStarted()
     signal editFinished()
 
     property bool cancelEdit: false
-    spacing: 6
-    implicitHeight: 24
+    spacing: 2
 
     readonly property real safeSpan: (to - from) > 0.0001 ? (to - from) : 1.0
     readonly property real clampedValue: Math.max(from, Math.min(to, value))
     readonly property real norm: (clampedValue - from) / safeSpan
     readonly property real zeroNorm: Math.max(0.0, Math.min(1.0, (0.0 - from) / safeSpan))
+    readonly property bool hasKfAt: kfRev >= 0 && keyframeProp.length > 0 && appController.selectedHasKeyframeAt(keyframeProp)
+    readonly property bool hasAnyKf: kfRev >= 0 && keyframeProp.length > 0 && appController.selectedHasAnyKeyframe(keyframeProp)
+
+    Connections {
+        target: appController
+        enabled: root.keyframeProp.length > 0
+        function onSelectedClipInfoChanged() { root.kfRev += 1 }
+        function onPlaybackChanged() { root.kfRev += 1 }
+    }
 
     function formatDisplay(v) {
         const scaled = v * displayMultiplier
@@ -54,187 +64,246 @@ RowLayout {
         }
     }
 
-    Text {
-        Layout.preferredWidth: root.labelWidth
-        text: root.label
-        elide: Text.ElideRight
-        font.family: Theme.fontSans
-        font.pixelSize: Theme.fontSizeXs
-        color: root.enabled ? Theme.textMuted : Theme.textDisabled
-    }
-
-    Item {
-        id: sliderTrack
+    RowLayout {
+        id: sliderRow
         Layout.fillWidth: true
-        Layout.minimumWidth: 64
-        Layout.preferredHeight: 22
+        spacing: 6
 
-        readonly property real knobCenterX: knob.width * 0.5 + root.norm * Math.max(0, width - knob.width)
-        readonly property real zeroX: knob.width * 0.5 + root.zeroNorm * Math.max(0, width - knob.width)
-
-        Rectangle {
-            anchors.left: parent.left
-            anchors.right: parent.right
-            anchors.verticalCenter: parent.verticalCenter
-            height: 3
-            radius: 1.5
-            color: Theme.sliderTrackBg
+        Text {
+            Layout.preferredWidth: root.labelWidth
+            text: root.label
+            elide: Text.ElideRight
+            font.family: Theme.fontSans
+            font.pixelSize: Theme.fontSizeXs
+            color: root.enabled ? Theme.textMuted : Theme.textDisabled
         }
 
-        Rectangle {
-            visible: root.centeredZero
-            x: Math.round(sliderTrack.zeroX)
-            anchors.verticalCenter: parent.verticalCenter
-            width: 1
-            height: 9
-            color: Theme.borderStrong
-        }
+        Item {
+            id: sliderTrack
+            Layout.fillWidth: true
+            Layout.minimumWidth: 64
+            Layout.preferredHeight: 26
 
-        Rectangle {
-            anchors.verticalCenter: parent.verticalCenter
-            height: 3
-            radius: 1.5
-            color: root.enabled ? Theme.accent : Theme.textDisabled
-            x: root.centeredZero ? Math.min(sliderTrack.zeroX, sliderTrack.knobCenterX) : 0
-            width: root.centeredZero
-                ? Math.abs(sliderTrack.knobCenterX - sliderTrack.zeroX)
-                : Math.max(0, sliderTrack.knobCenterX)
-        }
+            readonly property real knobCenterX: knob.width * 0.5 + root.norm * Math.max(0, width - knob.width)
+            readonly property real zeroX: knob.width * 0.5 + root.zeroNorm * Math.max(0, width - knob.width)
 
-        Rectangle {
-            id: knob
-            x: Math.max(0, Math.min(sliderTrack.width - width, sliderTrack.knobCenterX - width * 0.5))
-            anchors.verticalCenter: parent.verticalCenter
-            width: 12
-            height: 12
-            radius: 6
-            color: !root.enabled
-                ? Theme.textDisabled
-                : (trackMouse.pressed ? Theme.accentText : (trackMouse.containsMouse ? Theme.accentText : Theme.sliderKnobBg))
-            border.width: 1
-            border.color: trackMouse.pressed || trackMouse.containsMouse ? Theme.accent : Theme.bgCanvas
-            scale: !root.enabled ? 1.0 : (trackMouse.pressed ? 1.18 : (trackMouse.containsMouse ? 1.10 : 1.0))
-            Behavior on scale { NumberAnimation { duration: Theme.animFast; easing.type: Theme.animEase } }
-            Behavior on color { ColorAnimation { duration: Theme.animFast; easing.type: Theme.animEase } }
-            Behavior on border.color { ColorAnimation { duration: Theme.animFast; easing.type: Theme.animEase } }
-        }
-
-        MouseArea {
-            id: trackMouse
-            anchors.fill: parent
-            enabled: root.enabled
-            hoverEnabled: true
-            preventStealing: true
-            cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
-
-            onPressed: (mouse) => {
-                root.editStarted()
-                root.valueEdited(root.valueFromX(mouse.x), false)
+            Rectangle {
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
+                height: 3
+                radius: 1.5
+                color: Theme.sliderTrackBg
             }
-            onPositionChanged: (mouse) => {
-                if (pressed) {
+
+            Rectangle {
+                visible: root.centeredZero
+                x: Math.round(sliderTrack.zeroX)
+                anchors.verticalCenter: parent.verticalCenter
+                width: 1
+                height: 9
+                color: Theme.borderStrong
+            }
+
+            Rectangle {
+                anchors.verticalCenter: parent.verticalCenter
+                height: 3
+                radius: 1.5
+                color: root.enabled ? Theme.accent : Theme.textDisabled
+                x: root.centeredZero ? Math.min(sliderTrack.zeroX, sliderTrack.knobCenterX) : 0
+                width: root.centeredZero
+                    ? Math.abs(sliderTrack.knobCenterX - sliderTrack.zeroX)
+                    : Math.max(0, sliderTrack.knobCenterX)
+            }
+
+            Rectangle {
+                id: knob
+                x: Math.max(0, Math.min(sliderTrack.width - width, sliderTrack.knobCenterX - width * 0.5))
+                anchors.verticalCenter: parent.verticalCenter
+                width: 14
+                height: 14
+                radius: 7
+                color: !root.enabled
+                    ? Theme.textDisabled
+                    : (trackMouse.pressed ? Theme.accentText : (trackMouse.containsMouse ? Theme.accentText : Theme.sliderKnobBg))
+                border.width: 1
+                border.color: trackMouse.pressed || trackMouse.containsMouse ? Theme.accent : Theme.bgCanvas
+                scale: !root.enabled ? 1.0 : (trackMouse.pressed ? 1.18 : (trackMouse.containsMouse ? 1.10 : 1.0))
+                Behavior on scale { NumberAnimation { duration: Theme.animFast; easing.type: Theme.animEase } }
+                Behavior on color { ColorAnimation { duration: Theme.animFast; easing.type: Theme.animEase } }
+                Behavior on border.color { ColorAnimation { duration: Theme.animFast; easing.type: Theme.animEase } }
+            }
+
+            MouseArea {
+                id: trackMouse
+                anchors.fill: parent
+                enabled: root.enabled
+                hoverEnabled: true
+                preventStealing: true
+                cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+
+                onPressed: (mouse) => {
+                    root.editStarted()
                     root.valueEdited(root.valueFromX(mouse.x), false)
                 }
-            }
-            onReleased: (mouse) => {
-                root.valueEdited(root.valueFromX(mouse.x), false)
-                root.editFinished()
-            }
-            onCanceled: {
-                root.editFinished()
-            }
-            onDoubleClicked: {
-                root.valueEdited(root.defaultValue, true)
-            }
-        }
-    }
-
-    Rectangle {
-        Layout.preferredWidth: 54
-        Layout.preferredHeight: 22
-        radius: Theme.radiusXs
-        color: numInput.activeFocus ? Theme.bgCanvas : Theme.bgRecessed
-        border.width: 1
-        border.color: numInput.activeFocus ? Theme.accent : Theme.borderSubtle
-        Behavior on color { ColorAnimation { duration: Theme.animFast; easing.type: Theme.animEase } }
-        Behavior on border.color { ColorAnimation { duration: Theme.animFast; easing.type: Theme.animEase } }
-
-        TextInput {
-            id: numInput
-            anchors.fill: parent
-            anchors.leftMargin: 4
-            anchors.rightMargin: 4
-            enabled: root.enabled
-            verticalAlignment: Text.AlignVCenter
-            horizontalAlignment: Text.AlignRight
-            selectByMouse: true
-            color: root.enabled ? Theme.textPrimary : Theme.textDisabled
-            selectionColor: Theme.accentSoft
-            selectedTextColor: Theme.textPrimary
-            font.family: Theme.fontMono
-            font.pixelSize: 10
-            font.features: ({ "tnum": 1 })
-            text: root.formatDisplay(root.clampedValue)
-
-            Binding {
-                target: numInput
-                property: "text"
-                value: root.formatDisplay(root.clampedValue)
-                when: !numInput.activeFocus
-            }
-
-            onActiveFocusChanged: {
-                if (activeFocus) {
-                    root.cancelEdit = false
-                    text = (root.decimals > 0
-                        ? (root.clampedValue * root.displayMultiplier).toFixed(root.decimals)
-                        : Math.round(root.clampedValue * root.displayMultiplier).toString())
-                    selectAll()
-                }
-            }
-
-            onAccepted: {
-                const parsed = parseFloat(text.replace(/[^0-9.\-]/g, ""))
-                if (!isNaN(parsed)) {
-                    const raw = parsed / (root.displayMultiplier !== 0 ? root.displayMultiplier : 1.0)
-                    const clamped = Math.max(root.from, Math.min(root.to, raw))
-                    root.valueEdited(clamped, true)
-                }
-                root.restoreWindowFocus()
-            }
-
-            onEditingFinished: {
-                if (root.cancelEdit) {
-                    root.cancelEdit = false
-                    return
-                }
-                if (activeFocus) return
-                const parsed = parseFloat(text.replace(/[^0-9.\-]/g, ""))
-                if (!isNaN(parsed)) {
-                    const raw = parsed / (root.displayMultiplier !== 0 ? root.displayMultiplier : 1.0)
-                    const clamped = Math.max(root.from, Math.min(root.to, raw))
-                    if (Math.abs(clamped - root.clampedValue) > 0.0005) {
-                        root.valueEdited(clamped, true)
+                onPositionChanged: (mouse) => {
+                    if (pressed) {
+                        root.valueEdited(root.valueFromX(mouse.x), false)
                     }
                 }
+                onReleased: (mouse) => {
+                    root.valueEdited(root.valueFromX(mouse.x), false)
+                    root.editFinished()
+                }
+                onCanceled: {
+                    root.editFinished()
+                }
+                onDoubleClicked: {
+                    root.valueEdited(root.defaultValue, true)
+                }
             }
+        }
 
-            Keys.onEscapePressed: {
-                root.cancelEdit = true
-                text = root.formatDisplay(root.clampedValue)
-                root.restoreWindowFocus()
+        Rectangle {
+            Layout.preferredWidth: 62
+            Layout.preferredHeight: 26
+            radius: Theme.radiusXs
+            color: numInput.activeFocus ? Theme.bgCanvas : Theme.bgRecessed
+            border.width: 1
+            border.color: numInput.activeFocus ? Theme.accent : Theme.borderSubtle
+            Behavior on color { ColorAnimation { duration: Theme.animFast; easing.type: Theme.animEase } }
+            Behavior on border.color { ColorAnimation { duration: Theme.animFast; easing.type: Theme.animEase } }
+
+            TextInput {
+                id: numInput
+                anchors.fill: parent
+                anchors.leftMargin: 4
+                anchors.rightMargin: 4
+                enabled: root.enabled
+                verticalAlignment: Text.AlignVCenter
+                horizontalAlignment: Text.AlignRight
+                selectByMouse: true
+                color: root.enabled ? Theme.textPrimary : Theme.textDisabled
+                selectionColor: Theme.accentSoft
+                selectedTextColor: Theme.textPrimary
+                font.family: Theme.fontMono
+                font.pixelSize: 11
+                font.features: ({ "tnum": 1 })
+                text: root.formatDisplay(root.clampedValue)
+
+                Binding {
+                    target: numInput
+                    property: "text"
+                    value: root.formatDisplay(root.clampedValue)
+                    when: !numInput.activeFocus
+                }
+
+                onActiveFocusChanged: {
+                    if (activeFocus) {
+                        root.cancelEdit = false
+                        text = (root.decimals > 0
+                            ? (root.clampedValue * root.displayMultiplier).toFixed(root.decimals)
+                            : Math.round(root.clampedValue * root.displayMultiplier).toString())
+                        selectAll()
+                    }
+                }
+
+                onAccepted: {
+                    const parsed = parseFloat(text.replace(/[^0-9.\-]/g, ""))
+                    if (!isNaN(parsed)) {
+                        const raw = parsed / (root.displayMultiplier !== 0 ? root.displayMultiplier : 1.0)
+                        const clamped = Math.max(root.from, Math.min(root.to, raw))
+                        root.valueEdited(clamped, true)
+                    }
+                    root.restoreWindowFocus()
+                }
+
+                onEditingFinished: {
+                    if (root.cancelEdit) {
+                        root.cancelEdit = false
+                        return
+                    }
+                    if (activeFocus) return
+                    const parsed = parseFloat(text.replace(/[^0-9.\-]/g, ""))
+                    if (!isNaN(parsed)) {
+                        const raw = parsed / (root.displayMultiplier !== 0 ? root.displayMultiplier : 1.0)
+                        const clamped = Math.max(root.from, Math.min(root.to, raw))
+                        if (Math.abs(clamped - root.clampedValue) > 0.0005) {
+                            root.valueEdited(clamped, true)
+                        }
+                    }
+                }
+
+                Keys.onEscapePressed: {
+                    root.cancelEdit = true
+                    text = root.formatDisplay(root.clampedValue)
+                    root.restoreWindowFocus()
+                }
             }
+        }
+
+        AppButton {
+            Layout.preferredWidth: 26
+            Layout.preferredHeight: 26
+            iconSource: "qrc:/qt/qml/Cernia/resources/icons/ic_reset.svg"
+            iconSize: 14
+            variant: "ghost"
+            enabled: root.enabled && Math.abs(root.clampedValue - root.defaultValue) > 0.001
+            tooltipText: "Reset " + root.label
+            onClicked: root.valueEdited(root.defaultValue, true)
+        }
+
+        AppButton {
+            visible: root.keyframeProp.length > 0
+            Layout.preferredWidth: 26
+            Layout.preferredHeight: 26
+            iconSource: "qrc:/qt/qml/Cernia/resources/icons/ic_keyframe.svg"
+            iconSize: 14
+            variant: "ghost"
+            activeTone: root.hasKfAt ? "accent" : (root.hasAnyKf ? "warn" : "")
+            tooltipText: root.hasKfAt ? "Remove Keyframe" : "Add Keyframe"
+            onClicked: appController.toggleSelectedKeyframe(root.keyframeProp)
         }
     }
 
-    AppButton {
-        Layout.preferredWidth: 22
-        Layout.preferredHeight: 22
-        iconSource: "qrc:/qt/qml/Cernia/resources/icons/ic_reset.svg"
-        iconSize: 12
-        variant: "ghost"
-        enabled: root.enabled && Math.abs(root.clampedValue - root.defaultValue) > 0.001
-        tooltipText: "Reset " + root.label
-        onClicked: root.valueEdited(root.defaultValue, true)
+    RowLayout {
+        visible: root.keyframeProp.length > 0 && root.hasAnyKf
+        Layout.fillWidth: true
+        spacing: 4
+
+        Item { Layout.fillWidth: true }
+
+        AppButton {
+            implicitWidth: 26
+            implicitHeight: 26
+            text: "<"
+            variant: "ghost"
+            tooltipText: "Previous Keyframe"
+            onClicked: appController.jumpSelectedPrevKeyframe(root.keyframeProp)
+        }
+
+        AppButton {
+            implicitHeight: 26
+            iconSource: "qrc:/qt/qml/Cernia/resources/icons/ic_curve.svg"
+            iconSize: 13
+            text: "Curve"
+            variant: "ghost"
+            tooltipText: "Easing Curve"
+            onClicked: easingPopover.opened ? easingPopover.close() : easingPopover.open()
+        }
+
+        AppButton {
+            implicitWidth: 26
+            implicitHeight: 26
+            text: ">"
+            variant: "ghost"
+            tooltipText: "Next Keyframe"
+            onClicked: appController.jumpSelectedNextKeyframe(root.keyframeProp)
+        }
+    }
+
+    EasingCurvePopover {
+        id: easingPopover
+        keyframeProp: root.keyframeProp
     }
 }

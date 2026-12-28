@@ -14,23 +14,32 @@ Item {
     property real dragOrigOffsetY: 0
     property real dragOrigScale: 1.0
     property real dragStartDist: 1.0
+    property real dragStartAngle: 0
+    property real dragOrigRotation: 0
 
     readonly property real seqW: Math.max(1, appController.sequenceWidth)
     readonly property real seqH: Math.max(1, appController.sequenceHeight)
     readonly property real clipAspect: appController.selectedClipAspectRatio > 0 ? appController.selectedClipAspectRatio : (seqW / seqH)
     readonly property real clipScale: appController.selectedClipScale
+    readonly property real clipScaleY: appController.selectedClipScaleY
+    readonly property bool clipScaleLinked: appController.selectedClipScaleLinked
+    readonly property real clipRotation: appController.selectedClipRotationDeg
+    readonly property real clipPivotX: appController.selectedClipPivotX
+    readonly property real clipPivotY: appController.selectedClipPivotY
+    readonly property string clipBlendMode: appController.selectedClipBlendMode
+    readonly property int nativeW: appController.selectedClipNativeWidth
+    readonly property int nativeH: appController.selectedClipNativeHeight
     readonly property real clipOffsetX: appController.selectedClipOffsetX
     readonly property real clipOffsetY: appController.selectedClipOffsetY
     readonly property real clipOpacity: appController.selectedClipOpacity
-    readonly property real clipVolume: appController.selectedClipVolume
 
-    readonly property real fitW: Math.min(width, height * clipAspect)
-    readonly property real fitH: Math.min(height, width / clipAspect)
     readonly property real mapX: width / seqW
     readonly property real mapY: height / seqH
+    readonly property real fitW: nativeW > 0 && nativeH > 0 ? nativeW * mapX : Math.min(width, height * clipAspect)
+    readonly property real fitH: nativeW > 0 && nativeH > 0 ? nativeH * mapY : Math.min(height, width / clipAspect)
 
     readonly property real boxW: fitW * clipScale
-    readonly property real boxH: fitH * clipScale
+    readonly property real boxH: fitH * clipScaleY
     readonly property real boxCenterX: width * 0.5 + clipOffsetX * mapX
     readonly property real boxCenterY: height * 0.5 + clipOffsetY * mapY
 
@@ -63,6 +72,11 @@ Item {
         color: "transparent"
         border.width: 1.5
         border.color: Theme.accent
+        transform: Rotation {
+            origin.x: root.boxW * 0.5 + root.clipPivotX * root.mapX
+            origin.y: root.boxH * 0.5 + root.clipPivotY * root.mapY
+            angle: root.clipRotation
+        }
 
         MouseArea {
             id: moveArea
@@ -103,7 +117,18 @@ Item {
                 }
                 rawX = Math.max(-1920, Math.min(1920, rawX))
                 rawY = Math.max(-1080, Math.min(1080, rawY))
-                appController.setSelectedClipTransform(root.clipScale, rawX, rawY, root.clipOpacity, root.clipVolume, false)
+                appController.setSelectedLayerTransform(
+                    root.clipScale,
+                    root.clipScaleY,
+                    root.clipScaleLinked,
+                    rawX,
+                    rawY,
+                    root.clipRotation,
+                    root.clipPivotX,
+                    root.clipPivotY,
+                    root.clipOpacity,
+                    root.clipBlendMode,
+                    false)
             }
             onReleased: {
                 root.snapCenterX = false
@@ -118,7 +143,18 @@ Item {
                 appController.timelineModel.endUndoGroup()
             }
             onDoubleClicked: {
-                appController.setSelectedClipTransform(1.0, 0.0, 0.0, root.clipOpacity, root.clipVolume, true)
+                appController.setSelectedLayerTransform(
+                    1.0,
+                    1.0,
+                    root.clipScaleLinked,
+                    0.0,
+                    0.0,
+                    root.clipRotation,
+                    root.clipPivotX,
+                    root.clipPivotY,
+                    root.clipOpacity,
+                    root.clipBlendMode,
+                    true)
             }
         }
 
@@ -155,7 +191,21 @@ Item {
                     let rawScale = root.dragOrigScale * (dist / Math.max(12, root.dragStartDist))
                     if (Math.abs(rawScale - 1.0) <= 0.025) rawScale = 1.0
                     const nextScale = Math.max(0.1, Math.min(4.0, rawScale))
-                    appController.setSelectedClipTransform(nextScale, root.clipOffsetX, root.clipOffsetY, root.clipOpacity, root.clipVolume, false)
+                    const nextScaleY = root.clipScaleLinked
+                        ? nextScale
+                        : Math.max(0.1, Math.min(4.0, root.clipScaleY * (nextScale / Math.max(0.05, root.clipScale))))
+                    appController.setSelectedLayerTransform(
+                        nextScale,
+                        nextScaleY,
+                        root.clipScaleLinked,
+                        root.clipOffsetX,
+                        root.clipOffsetY,
+                        root.clipRotation,
+                        root.clipPivotX,
+                        root.clipPivotY,
+                        root.clipOpacity,
+                        root.clipBlendMode,
+                        false)
                 }
                 onReleased: {
                     root.activeDragMode = ""
@@ -201,7 +251,21 @@ Item {
                     let rawScale = root.dragOrigScale * (dist / Math.max(12, root.dragStartDist))
                     if (Math.abs(rawScale - 1.0) <= 0.025) rawScale = 1.0
                     const nextScale = Math.max(0.1, Math.min(4.0, rawScale))
-                    appController.setSelectedClipTransform(nextScale, root.clipOffsetX, root.clipOffsetY, root.clipOpacity, root.clipVolume, false)
+                    const nextScaleY = root.clipScaleLinked
+                        ? nextScale
+                        : Math.max(0.1, Math.min(4.0, root.clipScaleY * (nextScale / Math.max(0.05, root.clipScale))))
+                    appController.setSelectedLayerTransform(
+                        nextScale,
+                        nextScaleY,
+                        root.clipScaleLinked,
+                        root.clipOffsetX,
+                        root.clipOffsetY,
+                        root.clipRotation,
+                        root.clipPivotX,
+                        root.clipPivotY,
+                        root.clipOpacity,
+                        root.clipBlendMode,
+                        false)
                 }
                 onReleased: {
                     root.activeDragMode = ""
@@ -247,7 +311,21 @@ Item {
                     let rawScale = root.dragOrigScale * (dist / Math.max(12, root.dragStartDist))
                     if (Math.abs(rawScale - 1.0) <= 0.025) rawScale = 1.0
                     const nextScale = Math.max(0.1, Math.min(4.0, rawScale))
-                    appController.setSelectedClipTransform(nextScale, root.clipOffsetX, root.clipOffsetY, root.clipOpacity, root.clipVolume, false)
+                    const nextScaleY = root.clipScaleLinked
+                        ? nextScale
+                        : Math.max(0.1, Math.min(4.0, root.clipScaleY * (nextScale / Math.max(0.05, root.clipScale))))
+                    appController.setSelectedLayerTransform(
+                        nextScale,
+                        nextScaleY,
+                        root.clipScaleLinked,
+                        root.clipOffsetX,
+                        root.clipOffsetY,
+                        root.clipRotation,
+                        root.clipPivotX,
+                        root.clipPivotY,
+                        root.clipOpacity,
+                        root.clipBlendMode,
+                        false)
                 }
                 onReleased: {
                     root.activeDragMode = ""
@@ -293,12 +371,127 @@ Item {
                     let rawScale = root.dragOrigScale * (dist / Math.max(12, root.dragStartDist))
                     if (Math.abs(rawScale - 1.0) <= 0.025) rawScale = 1.0
                     const nextScale = Math.max(0.1, Math.min(4.0, rawScale))
-                    appController.setSelectedClipTransform(nextScale, root.clipOffsetX, root.clipOffsetY, root.clipOpacity, root.clipVolume, false)
+                    const nextScaleY = root.clipScaleLinked
+                        ? nextScale
+                        : Math.max(0.1, Math.min(4.0, root.clipScaleY * (nextScale / Math.max(0.05, root.clipScale))))
+                    appController.setSelectedLayerTransform(
+                        nextScale,
+                        nextScaleY,
+                        root.clipScaleLinked,
+                        root.clipOffsetX,
+                        root.clipOffsetY,
+                        root.clipRotation,
+                        root.clipPivotX,
+                        root.clipPivotY,
+                        root.clipOpacity,
+                        root.clipBlendMode,
+                        false)
                 }
                 onReleased: {
                     root.activeDragMode = ""
                     appController.timelineModel.endUndoGroup()
                 }
+                onCanceled: {
+                    root.activeDragMode = ""
+                    appController.timelineModel.endUndoGroup()
+                }
+            }
+        }
+
+        Rectangle {
+            visible: Math.abs(root.clipPivotX) > 1 || Math.abs(root.clipPivotY) > 1 || root.activeDragMode === "rotate"
+            x: transformBox.width * 0.5 + root.clipPivotX * root.mapX - 4
+            y: transformBox.height * 0.5 + root.clipPivotY * root.mapY - 4
+            width: 8
+            height: 8
+            radius: 4
+            color: "transparent"
+            border.width: 1
+            border.color: Theme.accentText
+            z: 6
+
+            Rectangle {
+                anchors.centerIn: parent
+                width: 2
+                height: 2
+                radius: 1
+                color: Theme.accentText
+            }
+        }
+
+        Rectangle {
+            x: transformBox.width * 0.5 - 0.5
+            y: -22
+            width: 1
+            height: 22
+            color: Theme.accent
+            z: 3
+        }
+
+        Rectangle {
+            id: rotateHandle
+            x: transformBox.width * 0.5 - 5
+            y: -32
+            width: 10
+            height: 10
+            radius: 5
+            color: Theme.accentText
+            border.width: 1
+            border.color: Theme.bgCanvas
+            z: 6
+            scale: rotateMouse.containsMouse || rotateMouse.pressed ? 1.25 : 1.0
+            Behavior on scale { NumberAnimation { duration: Theme.animFast; easing.type: Theme.animEase } }
+
+            MouseArea {
+                id: rotateMouse
+                anchors.fill: parent
+                hoverEnabled: true
+                preventStealing: true
+                cursorShape: Qt.PointingHandCursor
+
+                onPressed: (mouse) => {
+                    appController.timelineModel.beginUndoGroup()
+                    const pivotPt = transformBox.mapToItem(root,
+                        transformBox.width * 0.5 + root.clipPivotX * root.mapX,
+                        transformBox.height * 0.5 + root.clipPivotY * root.mapY)
+                    const pt = rotateMouse.mapToItem(root, mouse.x, mouse.y)
+                    root.dragStartAngle = Math.atan2(pt.y - pivotPt.y, pt.x - pivotPt.x) * 180 / Math.PI
+                    root.dragOrigRotation = root.clipRotation
+                    root.activeDragMode = "rotate"
+                }
+
+                onPositionChanged: (mouse) => {
+                    if (!pressed || root.activeDragMode !== "rotate") return
+                    const pivotPt = transformBox.mapToItem(root,
+                        transformBox.width * 0.5 + root.clipPivotX * root.mapX,
+                        transformBox.height * 0.5 + root.clipPivotY * root.mapY)
+                    const pt = rotateMouse.mapToItem(root, mouse.x, mouse.y)
+                    const angle = Math.atan2(pt.y - pivotPt.y, pt.x - pivotPt.x) * 180 / Math.PI
+                    let delta = angle - root.dragStartAngle
+                    while (delta > 180) delta -= 360
+                    while (delta < -180) delta += 360
+                    let raw = root.dragOrigRotation + delta
+                    const snapped = Math.round(raw / 45) * 45
+                    if (Math.abs(raw - snapped) <= 3) raw = snapped
+                    appController.setSelectedLayerTransform(
+                        root.clipScale,
+                        root.clipScaleY,
+                        root.clipScaleLinked,
+                        root.clipOffsetX,
+                        root.clipOffsetY,
+                        raw,
+                        root.clipPivotX,
+                        root.clipPivotY,
+                        root.clipOpacity,
+                        root.clipBlendMode,
+                        false)
+                }
+
+                onReleased: {
+                    root.activeDragMode = ""
+                    appController.timelineModel.endUndoGroup()
+                }
+
                 onCanceled: {
                     root.activeDragMode = ""
                     appController.timelineModel.endUndoGroup()
@@ -326,7 +519,9 @@ Item {
             font.pixelSize: 11
             text: root.activeDragMode === "move"
                 ? "X: " + Math.round(root.clipOffsetX) + "  Y: " + Math.round(root.clipOffsetY)
-                : "Scale: " + Math.round(root.clipScale * 100) + "%"
+                : (root.activeDragMode === "rotate"
+                    ? "Rot: " + Math.round(root.clipRotation) + "°"
+                    : "Scale: " + Math.round(root.clipScale * 100) + "%")
         }
     }
 }

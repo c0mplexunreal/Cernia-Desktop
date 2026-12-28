@@ -15,6 +15,16 @@ struct PreviewLayer {
     double offsetX = 0.0;
     double offsetY = 0.0;
     double opacity = 1.0;
+    int layerId = 0;
+    double scaleY = 1.0;
+    double rotationDeg = 0.0;
+    double pivotX = 0.0;
+    double pivotY = 0.0;
+    bool flipH = false;
+    bool flipV = false;
+    bool useNativeSize = false;
+    double centerShiftX = 0.0;
+    double centerShiftY = 0.0;
 };
 
 class VideoPreviewItem : public QQuickItem {

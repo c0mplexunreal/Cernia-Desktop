@@ -15,6 +15,12 @@
 
 namespace cernia::exporter {
 
+struct PreRenderedVectorLayer {
+    QImage image;
+    double centerShiftX = 0.0;
+    double centerShiftY = 0.0;
+};
+
 struct ExportJobSpec {
     int width = 1920;
     int height = 1080;
@@ -29,6 +35,8 @@ struct ExportJobSpec {
     std::vector<TrackState> audioTracks;
     std::vector<TimelineClip> clips;
     std::unordered_map<int, QImage> textImages;
+    std::unordered_map<int, PreRenderedVectorLayer> vectorLayers;
+    std::unordered_map<int, std::vector<PreRenderedVectorLayer>> animatedTextFrames;
     qint64 totalDurationMs = 0;
 
     QString outputPath;

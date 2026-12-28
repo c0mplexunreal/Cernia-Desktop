@@ -19,10 +19,31 @@ struct TextRenderSpec {
     int textAlign = 1;
     int canvasWidth = 1920;
     int canvasHeight = 1080;
+    bool isShape = false;
+    QString shapeType = QStringLiteral("roundedRect");
+    double shapeWidth = 360.0;
+    double shapeHeight = 360.0;
+    double cornerRadius = 32.0;
+    bool fillEnabled = true;
+    bool strokeEnabled = true;
+    bool shadowEnabled = false;
+    QString shadowColor = QStringLiteral("#99000000");
+    int shadowBlur = 12;
+    double shadowOffsetX = 6.0;
+    double shadowOffsetY = 6.0;
     bool operator==(const TextRenderSpec&) const = default;
 };
 
+struct TightLayerRender {
+    QImage image;
+    double logicalW = 0.0;
+    double logicalH = 0.0;
+    double centerShiftX = 0.0;
+    double centerShiftY = 0.0;
+};
+
 QImage renderTextLayer(const TextRenderSpec& spec);
+TightLayerRender renderVectorLayerTight(const TextRenderSpec& spec);
 TextRenderSpec textSpecFromClip(const TimelineClip& clip, int canvasWidth, int canvasHeight);
 
 }

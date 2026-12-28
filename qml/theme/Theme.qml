@@ -56,6 +56,10 @@ QtObject {
     readonly property color clipBgHover: "#26262c"
     readonly property color textClipBg: "#20202a"
     readonly property color textClipBgHover: "#2a2a38"
+    readonly property color shapeClipBg: "#241e18"
+    readonly property color shapeClipBgHover: "#302820"
+    readonly property color layerRowBg: "#111114"
+    readonly property color layerRowAlt: "#141418"
     readonly property color clipBorderSelected: "#f4f4f5"
     readonly property color scrubTrackBg: "#1e1e22"
     readonly property color sliderTrackBg: "#222226"
@@ -109,37 +113,39 @@ QtObject {
     readonly property string fontSans: "IBM Plex Sans, Segoe UI Variable, Segoe UI"
     readonly property string fontMono: "JetBrains Mono, Cascadia Mono, Consolas"
 
-    readonly property int fontSizeXs: 11
-    readonly property int fontSizeSm: 12
-    readonly property int fontSizeMd: 13
-    readonly property int fontSizeBase: 14
-    readonly property int fontSizeTitle: 15
+    readonly property int fontSizeXs: 12
+    readonly property int fontSizeSm: 13
+    readonly property int fontSizeMd: 14
+    readonly property int fontSizeBase: 15
+    readonly property int fontSizeTitle: 17
 
-    readonly property int spaceXs: 4
-    readonly property int spaceSm: 8
-    readonly property int spaceMd: 12
-    readonly property int spaceLg: 16
-    readonly property int spaceXl: 24
+    readonly property int spaceXs: 5
+    readonly property int spaceSm: 9
+    readonly property int spaceMd: 14
+    readonly property int spaceLg: 18
+    readonly property int spaceXl: 26
 
-    readonly property int radiusXs: 4
-    readonly property int radiusSm: 6
-    readonly property int radiusMd: 8
+    readonly property int radiusXs: 5
+    readonly property int radiusSm: 7
+    readonly property int radiusMd: 9
     readonly property int radiusLg: 12
 
-    readonly property int topBarHeight: 44
-    readonly property int panelHeaderHeight: 32
-    readonly property int leftPanelWidth: 300
-    readonly property int mediaBinWidth: 276
-    readonly property int inspectorWidth: 256
-    readonly property int transportBarHeight: 40
-    readonly property int timelineHeight: 236
-    readonly property int timelineCollapsedHeight: 38
-    readonly property int timelineHeaderHeight: 38
-    readonly property int timelineRulerHeight: 28
-    readonly property int trackGutterWidth: 122
-    readonly property int trackRowHeight: 64
-    readonly property int videoRowHeight: 58
-    readonly property int audioRowHeight: 48
+    readonly property int topBarHeight: 48
+    readonly property int panelHeaderHeight: 36
+    readonly property int leftPanelWidth: 360
+    readonly property int mediaBinWidth: 300
+    readonly property int inspectorWidth: 280
+    readonly property int transportBarHeight: 44
+    readonly property int timelineHeight: 256
+    readonly property int timelineCollapsedHeight: 40
+    readonly property int timelineHeaderHeight: 42
+    readonly property int timelineRulerHeight: 30
+    readonly property int trackGutterWidth: 126
+    readonly property int layerRowHeight: 50
+    readonly property int layerGutterWidth: 224
+    readonly property int trackRowHeight: 68
+    readonly property int videoRowHeight: 62
+    readonly property int audioRowHeight: 52
     readonly property int trackDividerHeight: 4
     readonly property color audioClipBg: "#1e1e22"
     readonly property color audioClipBgHover: "#29292f"
@@ -149,8 +155,8 @@ QtObject {
     readonly property color audioWaveCenterLine: "#24ffffff"
     readonly property int splitHandleHitSize: 9
     readonly property int splitTimelineHandleHitSize: 12
-    readonly property int zoomBarHeight: 16
-    readonly property int previewTabsHeight: 34
+    readonly property int zoomBarHeight: 18
+    readonly property int previewTabsHeight: 38
     readonly property color snapGuideColor: "#e4e4e7"
     readonly property color razorGuideColor: "#ef4444"
     readonly property color zoomTrackBg: "#0d0d0f"

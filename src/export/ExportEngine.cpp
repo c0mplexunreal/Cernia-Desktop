@@ -3,6 +3,7 @@
 #include "export/ExportCompositor.h"
 #include "export/ExportMediaIO.h"
 #include "media/AudioMixerEngine.h"
+#include "media/TextRenderer.h"
 
 #include <QDir>
 #include <QFile>
@@ -340,9 +341,8 @@ ExportResult runExportJob(
             }
             const bool useSplitAudio = hasAudioClip || !spec.audioTracks.empty();
             const size_t trackCount = spec.tracks.size();
-            const size_t audioTrackCount = useSplitAudio ? spec.audioTracks.size() : spec.tracks.size();
-            std::vector<SequentialVideoReader> videoReaders(trackCount);
-            std::vector<SequentialAudioReader> audioReaders(audioTrackCount);
+            std::unordered_map<int, SequentialVideoReader> videoReaders;
+            std::unordered_map<int, SequentialAudioReader> audioReaders;
             ExportCompositor compositor(
                 outW, outH, spec.sequenceWidth, spec.sequenceHeight, spec.background);
 
@@ -371,46 +371,107 @@ ExportResult runExportJob(
                 const int64_t tMs = frameIndexToTimelineMs(fIdx, fpsNum, fpsDen);
 
                 layers.clear();
-                for (size_t t = 0; t < trackCount; ++t) {
-                    if (!spec.tracks[t].visible) continue;
-                    const TimelineClip* active = nullptr;
-                    for (const auto& c : spec.clips) {
-                        if (c.isAudio) continue;
-                        if (c.trackIndex != static_cast<int>(t)) continue;
-                        if (!c.isText && (c.missing || c.sourcePath.isEmpty())) continue;
-                        if (tMs >= c.startMs && tMs < c.startMs + c.durationMs) {
-                            active = &c;
-                            break;
-                        }
+                std::vector<const TimelineClip*> activeClips;
+                for (const auto& c : spec.clips) {
+                    if (c.isAudio || !c.layerVisible) continue;
+                    if (c.trackIndex >= 0 && c.trackIndex < static_cast<int>(trackCount) &&
+                        !spec.tracks[static_cast<size_t>(c.trackIndex)].visible) {
+                        continue;
                     }
-                    if (!active) continue;
-                    if (active->isText) {
-                        const auto it = spec.textImages.find(active->id);
-                        if (it != spec.textImages.end() && !it->second.isNull()) {
-                            layers.push_back(CompositeLayer{
-                                static_cast<int>(t),
-                                it->second,
-                                active->scale,
-                                active->offsetX,
-                                active->offsetY,
-                                active->opacity * computeFadeFactor(tMs - active->startMs, active->durationMs, active->fadeInMs, active->fadeOutMs)});
+                    if (tMs < c.startMs || tMs >= c.startMs + c.durationMs) continue;
+                    if (!c.isText && !c.isShape && (c.missing || c.sourcePath.isEmpty())) continue;
+                    activeClips.push_back(&c);
+                }
+                std::sort(activeClips.begin(), activeClips.end(), [](const TimelineClip* a, const TimelineClip* b) {
+                    if (a->layerOrder != b->layerOrder) return a->layerOrder < b->layerOrder;
+                    if (a->trackIndex != b->trackIndex) return a->trackIndex < b->trackIndex;
+                    return a->id < b->id;
+                });
+                for (const TimelineClip* active : activeClips) {
+                    const TimelineClip eval = evaluateClipAt(*active, tMs);
+                    const double opacity = eval.opacity * computeFadeFactor(
+                        tMs - active->startMs, active->durationMs, active->fadeInMs, active->fadeOutMs);
+                    if (active->isText || active->isShape) {
+                        CompositeLayer layer;
+                        layer.trackIndex = active->trackIndex;
+                        layer.scale = eval.scale;
+                        layer.scaleY = eval.scaleY;
+                        layer.offsetX = eval.offsetX;
+                        layer.offsetY = eval.offsetY;
+                        layer.opacity = opacity;
+                        layer.layerOrder = active->layerOrder;
+                        layer.rotationDeg = eval.rotationDeg;
+                        layer.pivotX = eval.pivotX;
+                        layer.pivotY = eval.pivotY;
+                        layer.flipH = eval.flipH;
+                        layer.flipV = eval.flipV;
+                        layer.blendMode = eval.blendMode;
+                        if (active->isShape && active->hasVectorStyleKeyframes()) {
+                            const auto rendered = cernia::media::renderVectorLayerTight(
+                                cernia::media::textSpecFromClip(eval, spec.sequenceWidth, spec.sequenceHeight));
+                            if (!rendered.image.isNull()) {
+                                layer.image = rendered.image;
+                                layer.useNativeSize = true;
+                                layer.centerShiftX = rendered.centerShiftX;
+                                layer.centerShiftY = rendered.centerShiftY;
+                                layers.push_back(std::move(layer));
+                            }
+                            continue;
+                        }
+                        if (active->isText && active->hasVectorStyleKeyframes()) {
+                            const auto framesIt = spec.animatedTextFrames.find(active->id);
+                            if (framesIt != spec.animatedTextFrames.end() &&
+                                fIdx >= 0 && static_cast<size_t>(fIdx) < framesIt->second.size()) {
+                                const auto& frameLayer = framesIt->second[static_cast<size_t>(fIdx)];
+                                if (!frameLayer.image.isNull()) {
+                                    layer.image = frameLayer.image;
+                                    layer.useNativeSize = true;
+                                    layer.centerShiftX = frameLayer.centerShiftX;
+                                    layer.centerShiftY = frameLayer.centerShiftY;
+                                    layers.push_back(std::move(layer));
+                                }
+                            }
+                            continue;
+                        }
+                        const auto vecIt = spec.vectorLayers.find(active->id);
+                        if (vecIt != spec.vectorLayers.end() && !vecIt->second.image.isNull()) {
+                            layer.image = vecIt->second.image;
+                            layer.useNativeSize = true;
+                            layer.centerShiftX = vecIt->second.centerShiftX;
+                            layer.centerShiftY = vecIt->second.centerShiftY;
+                            layers.push_back(std::move(layer));
+                            continue;
+                        }
+                        const auto textIt = spec.textImages.find(active->id);
+                        if (textIt != spec.textImages.end() && !textIt->second.isNull()) {
+                            layer.image = textIt->second;
+                            layers.push_back(std::move(layer));
                         }
                         continue;
                     }
                     const int64_t sourceMs = (tMs - active->startMs) + active->inMs;
-                    if (videoReaders[t].activeClipId() != active->id) {
-                        videoReaders[t].open(
-                            active->sourcePath.toUtf8().toStdString(), active->id, sourceMs);
+                    auto& reader = videoReaders[active->id];
+                    if (reader.activeClipId() != active->id) {
+                        reader.open(active->sourcePath.toUtf8().toStdString(), active->id, sourceMs);
                     }
                     QImage img;
-                    if (videoReaders[t].readFrameAt(sourceMs, img, frameStepMs) && !img.isNull()) {
-                        layers.push_back(CompositeLayer{
-                            static_cast<int>(t),
-                            img,
-                            active->scale,
-                            active->offsetX,
-                            active->offsetY,
-                            active->opacity * computeFadeFactor(tMs - active->startMs, active->durationMs, active->fadeInMs, active->fadeOutMs)});
+                    if (reader.readFrameAt(sourceMs, img, frameStepMs) && !img.isNull()) {
+                        CompositeLayer layer;
+                        layer.trackIndex = active->trackIndex;
+                        layer.image = std::move(img);
+                        layer.scale = eval.scale;
+                        layer.scaleY = eval.scaleY;
+                        layer.offsetX = eval.offsetX;
+                        layer.offsetY = eval.offsetY;
+                        layer.opacity = opacity;
+                        layer.layerOrder = active->layerOrder;
+                        layer.rotationDeg = eval.rotationDeg;
+                        layer.pivotX = eval.pivotX;
+                        layer.pivotY = eval.pivotY;
+                        layer.flipH = eval.flipH;
+                        layer.flipV = eval.flipV;
+                        layer.blendMode = eval.blendMode;
+                        layers.push_back(std::move(layer));
                     }
                 }
 
@@ -446,36 +507,37 @@ ExportResult runExportJob(
                     mixInterleaved.assign(
                         static_cast<size_t>(chunk) * SequentialAudioReader::kChannels, 0.0f);
 
-                    for (size_t t = 0; t < audioTrackCount; ++t) {
+                    for (const auto& c : spec.clips) {
+                        if (useSplitAudio ? !c.isAudio : c.isAudio) continue;
+                        if (c.layerMuted) continue;
+                        if (c.missing || c.sourcePath.isEmpty()) continue;
                         if (useSplitAudio) {
-                            if (t >= spec.audioTracks.size() || spec.audioTracks[t].muted) continue;
+                            if (c.trackIndex < 0 || c.trackIndex >= static_cast<int>(spec.audioTracks.size()) ||
+                                spec.audioTracks[static_cast<size_t>(c.trackIndex)].muted) {
+                                continue;
+                            }
                         } else {
-                            if (!spec.tracks[t].visible || spec.tracks[t].muted) continue;
-                        }
-                        const TimelineClip* active = nullptr;
-                        for (const auto& c : spec.clips) {
-                            if (useSplitAudio ? !c.isAudio : c.isAudio) continue;
-                            if (c.trackIndex != static_cast<int>(t)) continue;
-                            if (c.missing || c.sourcePath.isEmpty()) continue;
-                            if (audioMs >= c.startMs && audioMs < c.startMs + c.durationMs) {
-                                active = &c;
-                                break;
+                            if (c.trackIndex < 0 || c.trackIndex >= static_cast<int>(spec.tracks.size())) continue;
+                            if (!spec.tracks[static_cast<size_t>(c.trackIndex)].visible ||
+                                spec.tracks[static_cast<size_t>(c.trackIndex)].muted) {
+                                continue;
                             }
                         }
-                        if (!active) continue;
-                        const int64_t sourceMs = (audioMs - active->startMs) + active->inMs;
-                        if (audioReaders[t].activeClipId() != active->id) {
-                            audioReaders[t].open(
-                                active->sourcePath.toUtf8().toStdString(), active->id, sourceMs);
+                        if (audioMs < c.startMs || audioMs >= c.startMs + c.durationMs) continue;
+                        const int64_t sourceMs = (audioMs - c.startMs) + c.inMs;
+                        auto& reader = audioReaders[c.id];
+                        if (reader.activeClipId() != c.id) {
+                            reader.open(c.sourcePath.toUtf8().toStdString(), c.id, sourceMs);
                         }
-                        const size_t got = audioReaders[t].readInterleavedFrames(
+                        const size_t got = reader.readInterleavedFrames(
                             tmpBuf.data(), static_cast<size_t>(chunk));
                         if (got > 0) {
+                            const double volume = evaluateClipAt(c, audioMs).volume;
                             cernia::media::mixAndClampFloat(
                                 mixInterleaved.data(),
                                 tmpBuf.data(),
                                 got * SequentialAudioReader::kChannels,
-                                static_cast<float>(active->volume * computeFadeFactor(audioMs - active->startMs, active->durationMs, active->fadeInMs, active->fadeOutMs)));
+                                static_cast<float>(volume * computeFadeFactor(audioMs - c.startMs, c.durationMs, c.fadeInMs, c.fadeOutMs)));
                         }
                     }
 

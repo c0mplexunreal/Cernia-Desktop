@@ -1,14 +1,18 @@
 #pragma once
 
 #include "timeline/LiveTrackFlags.h"
+#include "timeline/KeyframeTrack.h"
 
 #include <QAbstractListModel>
 #include <QString>
+#include <QVariantList>
 #include <QVariantMap>
 
 #include <algorithm>
 #include <memory>
 #include <optional>
+#include <string>
+#include <unordered_map>
 #include <vector>
 
 struct TimelineClip {
@@ -42,7 +46,42 @@ struct TimelineClip {
     int outlineWidth = 4;
     QString bgColor = QStringLiteral("transparent");
     int textAlign = 1;
+    int layerOrder = 0;
+    bool layerVisible = true;
+    bool layerLocked = false;
+    bool layerMuted = false;
+    bool isShape = false;
+    QString shapeType = QStringLiteral("roundedRect");
+    double shapeWidth = 360.0;
+    double shapeHeight = 360.0;
+    double cornerRadius = 32.0;
+    double scaleY = 1.0;
+    bool scaleLinked = true;
+    double rotationDeg = 0.0;
+    double pivotX = 0.0;
+    double pivotY = 0.0;
+    bool flipH = false;
+    bool flipV = false;
+    bool fillEnabled = true;
+    bool strokeEnabled = true;
+    bool shadowEnabled = false;
+    QString shadowColor = QStringLiteral("#99000000");
+    int shadowBlur = 12;
+    double shadowOffsetX = 6.0;
+    double shadowOffsetY = 6.0;
+    QString blendMode = QStringLiteral("normal");
+    std::unordered_map<std::string, std::vector<cernia::timeline::Keyframe>> keyframes;
+
+    bool hasKeyframes() const { return !keyframes.empty(); }
+    bool hasVectorStyleKeyframes() const {
+        for (const auto& entry : keyframes) {
+            if (!entry.second.empty() && cernia::timeline::isVectorStyleKeyframeProp(entry.first)) return true;
+        }
+        return false;
+    }
 };
+
+TimelineClip evaluateClipAt(const TimelineClip& clip, qint64 timelineMs);
 
 struct TrackState {
     bool visible = true;
@@ -64,6 +103,15 @@ struct ActiveClipLookup {
     double volume = 1.0;
     bool missing = false;
     bool isText = false;
+    int layerOrder = 0;
+    bool isShape = false;
+    double scaleY = 1.0;
+    double rotationDeg = 0.0;
+    double pivotX = 0.0;
+    double pivotY = 0.0;
+    bool flipH = false;
+    bool flipV = false;
+    QString blendMode = QStringLiteral("normal");
 };
 
 struct PlaybackSegment {
@@ -137,6 +185,13 @@ public:
         FadeOutMsRole,
         IsTextRole,
         TextContentRole,
+        LayerOrderRole,
+        LayerVisibleRole,
+        LayerLockedRole,
+        LayerMutedRole,
+        IsShapeRole,
+        ShapeTypeRole,
+        KeyframeTimesRole,
     };
 
     explicit TimelineModel(QObject* parent = nullptr);
@@ -210,6 +265,55 @@ public:
         qint64 desiredStartMs,
         qint64 durationMs = 4000,
         double aspectRatio = 16.0 / 9.0);
+    Q_INVOKABLE int addShapeClipAt(
+        const QString& shapeType,
+        qint64 desiredStartMs,
+        qint64 durationMs = 4000,
+        double aspectRatio = 16.0 / 9.0);
+    Q_INVOKABLE bool moveLayerOrder(int clipId, int delta);
+    Q_INVOKABLE bool setLayerOrderTo(int clipId, int targetVisualIndex);
+    Q_INVOKABLE bool setLayerVisible(int clipId, bool visible);
+    Q_INVOKABLE bool setLayerLocked(int clipId, bool locked);
+    Q_INVOKABLE bool setLayerMuted(int clipId, bool muted);
+    Q_INVOKABLE bool moveLayerStart(int clipId, qint64 targetStartMs);
+    Q_INVOKABLE bool trimLayerLeft(int clipId, qint64 newStartMs, qint64 minClipMs = 40);
+    Q_INVOKABLE bool trimLayerRight(int clipId, qint64 newEndMs, qint64 minClipMs = 40);
+    Q_INVOKABLE bool updateLayerTransform(
+        int clipId,
+        double scaleX,
+        double scaleY,
+        bool scaleLinked,
+        double offsetX,
+        double offsetY,
+        double rotationDeg,
+        double pivotX,
+        double pivotY,
+        double opacity,
+        const QString& blendMode,
+        bool recordUndo = true);
+    Q_INVOKABLE bool updateLayerStyle(
+        int clipId,
+        bool fillEnabled,
+        const QString& fillColor,
+        bool strokeEnabled,
+        const QString& outlineColor,
+        int outlineWidth,
+        bool shadowEnabled,
+        const QString& shadowColor,
+        int shadowBlur,
+        double shadowOffsetX,
+        double shadowOffsetY,
+        bool recordUndo = true);
+    Q_INVOKABLE bool updateLayerShape(
+        int clipId,
+        const QString& shapeType,
+        double width,
+        double height,
+        double cornerRadius,
+        bool recordUndo = true);
+    Q_INVOKABLE bool flipLayer(int clipId, bool horizontal);
+    Q_INVOKABLE bool fillLayerToCanvas(int clipId, int seqWidth, int seqHeight, bool stretch = false);
+    QVariantList orderedLayerIds() const;
     Q_INVOKABLE bool unlinkClip(int clipId);
     Q_INVOKABLE int selectedLinkGroupId() const;
     Q_INVOKABLE bool moveClip(int clipId, int targetTrackIndex, qint64 targetStartMs);
@@ -244,6 +348,22 @@ public:
     Q_INVOKABLE int pasteClipAt(qint64 posMs);
     Q_INVOKABLE int duplicateSelectedClip();
     Q_INVOKABLE qint64 nextClipEdgeMs(qint64 fromMs, int direction) const;
+
+    Q_INVOKABLE bool toggleKeyframe(int clipId, const QString& propName, qint64 timelineMs);
+    Q_INVOKABLE bool hasKeyframeAt(int clipId, const QString& propName, qint64 timelineMs) const;
+    Q_INVOKABLE bool hasAnyKeyframe(int clipId, const QString& propName) const;
+    Q_INVOKABLE qint64 prevKeyframeMs(int clipId, const QString& propName, qint64 timelineMs) const;
+    Q_INVOKABLE qint64 nextKeyframeMs(int clipId, const QString& propName, qint64 timelineMs) const;
+    Q_INVOKABLE QVariantMap keyframeEasingAt(int clipId, const QString& propName, qint64 timelineMs) const;
+    Q_INVOKABLE bool setKeyframeEasing(
+        int clipId,
+        const QString& propName,
+        qint64 timelineMs,
+        double x1,
+        double y1,
+        double x2,
+        double y2);
+    Q_INVOKABLE bool moveKeyframeTime(int clipId, qint64 oldRelMs, qint64 newRelMs);
 
     Q_INVOKABLE void beginUndoGroup();
     Q_INVOKABLE void endUndoGroup();
@@ -322,6 +442,8 @@ private:
     int indexOfClip(int clipId) const;
     int partnerIndexOfClip(int clipId) const;
     void fillClipboardFromClip(int clipId);
+    int nextLayerOrder() const;
+    void normalizeLayerOrders();
 
     std::vector<TimelineClip> clips_;
     std::vector<TrackState> tracks_ = { TrackState{}, TrackState{} };

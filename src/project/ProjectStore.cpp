@@ -145,15 +145,60 @@ QJsonObject serializeDocument(const ProjectDocument& doc) {
             cObj.insert(QStringLiteral("fontFamily"), c.fontFamily);
             cObj.insert(QStringLiteral("fontSize"), c.fontSize);
             cObj.insert(QStringLiteral("fontBold"), c.fontBold);
-            cObj.insert(QStringLiteral("textColor"), c.textColor);
-            cObj.insert(QStringLiteral("outlineColor"), c.outlineColor);
-            cObj.insert(QStringLiteral("outlineWidth"), c.outlineWidth);
             cObj.insert(QStringLiteral("bgColor"), c.bgColor);
             cObj.insert(QStringLiteral("textAlign"), c.textAlign);
         }
+        if (c.isText || c.isShape) {
+            cObj.insert(QStringLiteral("textColor"), c.textColor);
+            cObj.insert(QStringLiteral("outlineColor"), c.outlineColor);
+            cObj.insert(QStringLiteral("outlineWidth"), c.outlineWidth);
+        }
+        cObj.insert(QStringLiteral("layerOrder"), c.layerOrder);
+        cObj.insert(QStringLiteral("layerVisible"), c.layerVisible);
+        cObj.insert(QStringLiteral("layerLocked"), c.layerLocked);
+        cObj.insert(QStringLiteral("layerMuted"), c.layerMuted);
+        cObj.insert(QStringLiteral("isShape"), c.isShape);
+        cObj.insert(QStringLiteral("shapeType"), c.shapeType);
+        cObj.insert(QStringLiteral("shapeWidth"), c.shapeWidth);
+        cObj.insert(QStringLiteral("shapeHeight"), c.shapeHeight);
+        cObj.insert(QStringLiteral("cornerRadius"), c.cornerRadius);
+        cObj.insert(QStringLiteral("scaleY"), c.scaleY);
+        cObj.insert(QStringLiteral("scaleLinked"), c.scaleLinked);
+        cObj.insert(QStringLiteral("rotationDeg"), c.rotationDeg);
+        cObj.insert(QStringLiteral("pivotX"), c.pivotX);
+        cObj.insert(QStringLiteral("pivotY"), c.pivotY);
+        cObj.insert(QStringLiteral("flipH"), c.flipH);
+        cObj.insert(QStringLiteral("flipV"), c.flipV);
+        cObj.insert(QStringLiteral("fillEnabled"), c.fillEnabled);
+        cObj.insert(QStringLiteral("strokeEnabled"), c.strokeEnabled);
+        cObj.insert(QStringLiteral("shadowEnabled"), c.shadowEnabled);
+        cObj.insert(QStringLiteral("shadowColor"), c.shadowColor);
+        cObj.insert(QStringLiteral("shadowBlur"), c.shadowBlur);
+        cObj.insert(QStringLiteral("shadowOffsetX"), c.shadowOffsetX);
+        cObj.insert(QStringLiteral("shadowOffsetY"), c.shadowOffsetY);
+        cObj.insert(QStringLiteral("blendMode"), c.blendMode);
         cObj.insert(QStringLiteral("linkGroupId"), c.linkGroupId);
         cObj.insert(QStringLiteral("fadeInMs"), static_cast<double>(c.fadeInMs));
         cObj.insert(QStringLiteral("fadeOutMs"), static_cast<double>(c.fadeOutMs));
+        if (!c.keyframes.empty()) {
+            QJsonObject keyframesObj;
+            for (const auto& entry : c.keyframes) {
+                QJsonArray trackArr;
+                for (const auto& kf : entry.second) {
+                    QJsonObject kfObj;
+                    kfObj.insert(QStringLiteral("t"), kf.timeMs);
+                    kfObj.insert(QStringLiteral("v"), kf.value);
+                    kfObj.insert(QStringLiteral("c"), kf.colorValue);
+                    kfObj.insert(QStringLiteral("x1"), kf.easeX1);
+                    kfObj.insert(QStringLiteral("y1"), kf.easeY1);
+                    kfObj.insert(QStringLiteral("x2"), kf.easeX2);
+                    kfObj.insert(QStringLiteral("y2"), kf.easeY2);
+                    trackArr.append(kfObj);
+                }
+                keyframesObj.insert(QString::fromStdString(entry.first), trackArr);
+            }
+            cObj.insert(QStringLiteral("keyframes"), keyframesObj);
+        }
         clipsArr.append(cObj);
     }
 
@@ -264,6 +309,7 @@ bool deserializeDocument(const QByteArray& bytes, const QString& projectDir, Pro
     int maxClipId = 0;
     const QJsonArray clipsArr = tl.value(QStringLiteral("clips")).toArray();
     doc.clips.reserve(static_cast<size_t>(clipsArr.size()));
+    bool anyHadLayerOrder = false;
     for (const QJsonValue& val : clipsArr) {
         if (!val.isObject()) continue;
         const QJsonObject cObj = val.toObject();
@@ -294,16 +340,73 @@ bool deserializeDocument(const QByteArray& bytes, const QString& projectDir, Pro
         c.volume = std::clamp(cObj.value(QStringLiteral("volume")).toDouble(1.0), 0.0, 2.0);
         c.fadeInMs = std::clamp<qint64>(static_cast<qint64>(cObj.value(QStringLiteral("fadeInMs")).toDouble(0.0)), 0, c.durationMs);
         c.fadeOutMs = std::clamp<qint64>(static_cast<qint64>(cObj.value(QStringLiteral("fadeOutMs")).toDouble(0.0)), 0, c.durationMs);
+        if (cObj.contains(QStringLiteral("layerOrder"))) anyHadLayerOrder = true;
+        c.layerOrder = cObj.value(QStringLiteral("layerOrder")).toInt(0);
+        c.layerVisible = cObj.value(QStringLiteral("layerVisible")).toBool(true);
+        c.layerLocked = cObj.value(QStringLiteral("layerLocked")).toBool(false);
+        c.layerMuted = cObj.value(QStringLiteral("layerMuted")).toBool(false);
+        c.isShape = cObj.value(QStringLiteral("isShape")).toBool(false);
+        c.shapeType = cObj.value(QStringLiteral("shapeType")).toString(QStringLiteral("roundedRect"));
+        c.shapeWidth = std::clamp(cObj.value(QStringLiteral("shapeWidth")).toDouble(360.0), 16.0, 4096.0);
+        c.shapeHeight = std::clamp(cObj.value(QStringLiteral("shapeHeight")).toDouble(360.0), 16.0, 4096.0);
+        c.cornerRadius = std::clamp(cObj.value(QStringLiteral("cornerRadius")).toDouble(32.0), 0.0, std::min(c.shapeWidth, c.shapeHeight) * 0.5);
+        c.scaleY = cObj.contains(QStringLiteral("scaleY"))
+            ? std::clamp(cObj.value(QStringLiteral("scaleY")).toDouble(c.scale), 0.05, 8.0)
+            : c.scale;
+        c.scaleLinked = cObj.value(QStringLiteral("scaleLinked")).toBool(true);
+        c.rotationDeg = std::clamp(cObj.value(QStringLiteral("rotationDeg")).toDouble(0.0), -3600.0, 3600.0);
+        c.pivotX = std::clamp(cObj.value(QStringLiteral("pivotX")).toDouble(0.0), -4096.0, 4096.0);
+        c.pivotY = std::clamp(cObj.value(QStringLiteral("pivotY")).toDouble(0.0), -4096.0, 4096.0);
+        c.flipH = cObj.value(QStringLiteral("flipH")).toBool(false);
+        c.flipV = cObj.value(QStringLiteral("flipV")).toBool(false);
+        c.fillEnabled = cObj.value(QStringLiteral("fillEnabled")).toBool(true);
+        c.strokeEnabled = cObj.value(QStringLiteral("strokeEnabled")).toBool(c.outlineWidth > 0);
+        c.shadowEnabled = cObj.value(QStringLiteral("shadowEnabled")).toBool(false);
+        c.shadowColor = cObj.value(QStringLiteral("shadowColor")).toString(QStringLiteral("#99000000"));
+        c.shadowBlur = std::clamp(cObj.value(QStringLiteral("shadowBlur")).toInt(12), 0, 32);
+        c.shadowOffsetX = std::clamp(cObj.value(QStringLiteral("shadowOffsetX")).toDouble(6.0), -4096.0, 4096.0);
+        c.shadowOffsetY = std::clamp(cObj.value(QStringLiteral("shadowOffsetY")).toDouble(6.0), -4096.0, 4096.0);
+        c.blendMode = cObj.value(QStringLiteral("blendMode")).toString(QStringLiteral("normal"));
         if (c.isText) {
             c.textContent = cObj.value(QStringLiteral("textContent")).toString(QStringLiteral("Title"));
             c.fontFamily = cObj.value(QStringLiteral("fontFamily")).toString(QStringLiteral("Segoe UI"));
             c.fontSize = std::clamp(cObj.value(QStringLiteral("fontSize")).toInt(64), 16, 240);
             c.fontBold = cObj.value(QStringLiteral("fontBold")).toBool(true);
-            c.textColor = cObj.value(QStringLiteral("textColor")).toString(QStringLiteral("#ffffff"));
-            c.outlineColor = cObj.value(QStringLiteral("outlineColor")).toString(QStringLiteral("#000000"));
-            c.outlineWidth = std::clamp(cObj.value(QStringLiteral("outlineWidth")).toInt(4), 0, 16);
             c.bgColor = cObj.value(QStringLiteral("bgColor")).toString(QStringLiteral("transparent"));
             c.textAlign = std::clamp(cObj.value(QStringLiteral("textAlign")).toInt(1), 0, 2);
+        }
+        if (c.isText || c.isShape) {
+            c.textColor = cObj.value(QStringLiteral("textColor")).toString(
+                c.isText ? QStringLiteral("#ffffff") : QStringLiteral("#e4e4e7"));
+            c.outlineColor = cObj.value(QStringLiteral("outlineColor")).toString(QStringLiteral("#000000"));
+            c.outlineWidth = std::clamp(cObj.value(QStringLiteral("outlineWidth")).toInt(4), 0, 16);
+        }
+        const QJsonObject keyframesObj = cObj.value(QStringLiteral("keyframes")).toObject();
+        for (auto it = keyframesObj.begin(); it != keyframesObj.end(); ++it) {
+            std::vector<cernia::timeline::Keyframe> track;
+            const QJsonArray trackArr = it.value().toArray();
+            track.reserve(static_cast<size_t>(trackArr.size()));
+            for (const QJsonValue& kfVal : trackArr) {
+                const QJsonObject kfObj = kfVal.toObject();
+                cernia::timeline::Keyframe kf;
+                kf.timeMs = static_cast<qint64>(kfObj.value(QStringLiteral("t")).toDouble(0.0));
+                kf.value = kfObj.value(QStringLiteral("v")).toDouble(0.0);
+                kf.colorValue = kfObj.value(QStringLiteral("c")).toString();
+                kf.easeX1 = kfObj.value(QStringLiteral("x1")).toDouble(0.0);
+                kf.easeY1 = kfObj.value(QStringLiteral("y1")).toDouble(0.0);
+                kf.easeX2 = kfObj.value(QStringLiteral("x2")).toDouble(1.0);
+                kf.easeY2 = kfObj.value(QStringLiteral("y2")).toDouble(1.0);
+                track.push_back(std::move(kf));
+            }
+            std::sort(track.begin(), track.end(), [](const auto& a, const auto& b) {
+                return a.timeMs < b.timeMs;
+            });
+            if (!track.empty()) c.keyframes[it.key().toStdString()] = std::move(track);
+        }
+        if (c.isText) {
+            c.missing = false;
+            doc.clips.push_back(std::move(c));
+        } else if (c.isShape) {
             c.missing = false;
             doc.clips.push_back(std::move(c));
         } else {
@@ -311,6 +414,23 @@ bool deserializeDocument(const QByteArray& bytes, const QString& projectDir, Pro
             if (!c.sourcePath.isEmpty()) {
                 doc.clips.push_back(std::move(c));
             }
+        }
+    }
+
+    if (!anyHadLayerOrder && doc.clips.size() > 1) {
+        std::vector<int> order(doc.clips.size());
+        for (size_t i = 0; i < order.size(); ++i) order[i] = static_cast<int>(i);
+        std::sort(order.begin(), order.end(), [&doc](int a, int b) {
+            const TimelineClip& ca = doc.clips[static_cast<size_t>(a)];
+            const TimelineClip& cb = doc.clips[static_cast<size_t>(b)];
+            const int ka = ca.isAudio ? 0 : 1;
+            const int kb = cb.isAudio ? 0 : 1;
+            if (ka != kb) return ka < kb;
+            if (ca.trackIndex != cb.trackIndex) return ca.trackIndex < cb.trackIndex;
+            return ca.id < cb.id;
+        });
+        for (size_t i = 0; i < order.size(); ++i) {
+            doc.clips[static_cast<size_t>(order[i])].layerOrder = static_cast<int>(i);
         }
     }
 
@@ -888,7 +1008,7 @@ bool ProjectStore::exportProjectPackage(
         m.sourcePath = mapAndCopy(m.sourcePath);
     }
     for (auto& c : doc.clips) {
-        if (c.isText || c.sourcePath.isEmpty()) continue;
+        if (c.isText || c.isShape || c.sourcePath.isEmpty()) continue;
         c.sourcePath = mapAndCopy(c.sourcePath);
     }
 
