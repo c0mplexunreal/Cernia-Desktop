@@ -180,6 +180,19 @@ QJsonObject serializeDocument(const ProjectDocument& doc) {
         cObj.insert(QStringLiteral("linkGroupId"), c.linkGroupId);
         cObj.insert(QStringLiteral("fadeInMs"), static_cast<double>(c.fadeInMs));
         cObj.insert(QStringLiteral("fadeOutMs"), static_cast<double>(c.fadeOutMs));
+        if (!c.effects.empty()) {
+            QJsonArray effectsArr;
+            for (const auto& effect : c.effects) {
+                QJsonObject effectObj;
+                effectObj.insert(QStringLiteral("id"), effect.id);
+                effectObj.insert(QStringLiteral("type"), effect.type);
+                effectObj.insert(QStringLiteral("enabled"), effect.enabled);
+                effectObj.insert(QStringLiteral("p1"), effect.param1);
+                effectObj.insert(QStringLiteral("p2"), effect.param2);
+                effectsArr.append(effectObj);
+            }
+            cObj.insert(QStringLiteral("effects"), effectsArr);
+        }
         if (!c.keyframes.empty()) {
             QJsonObject keyframesObj;
             for (const auto& entry : c.keyframes) {
@@ -381,6 +394,25 @@ bool deserializeDocument(const QByteArray& bytes, const QString& projectDir, Pro
             c.outlineColor = cObj.value(QStringLiteral("outlineColor")).toString(QStringLiteral("#000000"));
             c.outlineWidth = std::clamp(cObj.value(QStringLiteral("outlineWidth")).toInt(4), 0, 16);
         }
+        const QJsonArray effectsArr = cObj.value(QStringLiteral("effects")).toArray();
+        int maxEffectId = 0;
+        for (const QJsonValue& effectVal : effectsArr) {
+            const QJsonObject effectObj = effectVal.toObject();
+            const int effectId = effectObj.value(QStringLiteral("id")).toInt(0);
+            const QString effectType = effectObj.value(QStringLiteral("type")).toString();
+            if (effectId <= 0 || effectType.isEmpty()) continue;
+            cernia::media::LayerEffect effect = cernia::media::makeDefaultLayerEffect(effectId, effectType);
+            effect.enabled = effectObj.value(QStringLiteral("enabled")).toBool(true);
+            if (effectObj.contains(QStringLiteral("p1"))) {
+                effect.param1 = effectObj.value(QStringLiteral("p1")).toDouble(effect.param1);
+            }
+            if (effectObj.contains(QStringLiteral("p2"))) {
+                effect.param2 = effectObj.value(QStringLiteral("p2")).toDouble(effect.param2);
+            }
+            c.effects.push_back(effect);
+            maxEffectId = std::max(maxEffectId, effectId);
+        }
+        c.nextEffectId = maxEffectId + 1;
         const QJsonObject keyframesObj = cObj.value(QStringLiteral("keyframes")).toObject();
         for (auto it = keyframesObj.begin(); it != keyframesObj.end(); ++it) {
             std::vector<cernia::timeline::Keyframe> track;

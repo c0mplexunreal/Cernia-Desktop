@@ -2301,17 +2301,12 @@ ApplicationWindow {
                                             defaultValue: 1.0
                                             onEditStarted: appController.timelineModel.beginUndoGroup()
                                             onEditFinished: appController.timelineModel.endUndoGroup()
-                                            onValueEdited: (v, commit) => appController.setSelectedLayerTransform(
+                                            onValueEdited: (v, commit) => appController.setSelectedClipTransform(
                                                 appController.selectedClipScale,
-                                                appController.selectedClipScaleY,
-                                                appController.selectedClipScaleLinked,
                                                 appController.selectedClipOffsetX,
                                                 appController.selectedClipOffsetY,
-                                                appController.selectedClipRotationDeg,
-                                                appController.selectedClipPivotX,
-                                                appController.selectedClipPivotY,
                                                 appController.selectedClipOpacity,
-                                                appController.selectedClipBlendMode,
+                                                v,
                                                 commit)
                                         }
 
@@ -2341,9 +2336,358 @@ ApplicationWindow {
                                 }
 
                                 ColumnLayout {
+                                    id: effectsTabColumn
                                     visible: window.leftTabIndex === 6 && appController.timelineModel.selectedClipId >= 0
                                     Layout.fillWidth: true
                                     spacing: Theme.spaceSm
+
+                                    function effectTitle(type) {
+                                        if (type === "gaussian_blur") return "Gaussian Blur"
+                                        if (type === "brightness_contrast") return "Brightness / Contrast"
+                                        if (type === "hue_saturation") return "Hue / Saturation"
+                                        if (type === "vignette") return "Vignette"
+                                        if (type === "tiles") return "Tiles / Mirror"
+                                        return type
+                                    }
+
+                                    ColumnLayout {
+                                        visible: !appController.selectedClipIsAudio
+                                        Layout.fillWidth: true
+                                        spacing: Theme.spaceSm
+
+                                        RowLayout {
+                                            Layout.fillWidth: true
+                                            spacing: 6
+
+                                            Text {
+                                                Layout.fillWidth: true
+                                                text: "EFFECTS STACK"
+                                                font.family: Theme.fontSans
+                                                font.pixelSize: Theme.fontSizeXs
+                                                font.weight: Font.DemiBold
+                                                font.letterSpacing: 0.6
+                                                color: Theme.accentText
+                                            }
+
+                                            AppButton {
+                                                id: addEffectBtn
+                                                implicitHeight: 28
+                                                iconSource: "qrc:/qt/qml/Cernia/resources/icons/ic_plus.svg"
+                                                iconSize: 13
+                                                text: "Add Effect"
+                                                variant: "primary"
+                                                onClicked: addEffectMenu.popup(addEffectBtn, 0, addEffectBtn.height + 2)
+                                            }
+                                        }
+
+                                        Menu {
+                                            id: addEffectMenu
+                                            padding: 4
+                                            background: Rectangle {
+                                                implicitWidth: 196
+                                                color: Theme.bgPopover
+                                                radius: Theme.radiusSm
+                                                border.width: 1
+                                                border.color: Theme.borderStrong
+                                            }
+                                            delegate: MenuItem {
+                                                id: addEffectMenuItem
+                                                implicitHeight: 28
+                                                font.family: Theme.fontSans
+                                                font.pixelSize: Theme.fontSizeXs
+                                                contentItem: Text {
+                                                    text: addEffectMenuItem.text
+                                                    font: addEffectMenuItem.font
+                                                    color: addEffectMenuItem.highlighted ? Theme.textPrimary : Theme.textSecondary
+                                                    verticalAlignment: Text.AlignVCenter
+                                                    elide: Text.ElideRight
+                                                }
+                                                background: Rectangle {
+                                                    radius: Theme.radiusXs
+                                                    color: addEffectMenuItem.highlighted ? Theme.bgSurfaceHover : "transparent"
+                                                }
+                                            }
+                                            MenuItem {
+                                                text: "Gaussian Blur"
+                                                onTriggered: appController.addSelectedLayerEffect("gaussian_blur")
+                                            }
+                                            MenuItem {
+                                                text: "Brightness / Contrast"
+                                                onTriggered: appController.addSelectedLayerEffect("brightness_contrast")
+                                            }
+                                            MenuItem {
+                                                text: "Hue / Saturation"
+                                                onTriggered: appController.addSelectedLayerEffect("hue_saturation")
+                                            }
+                                            MenuItem {
+                                                text: "Vignette"
+                                                onTriggered: appController.addSelectedLayerEffect("vignette")
+                                            }
+                                            MenuItem {
+                                                text: "Tiles / Mirror"
+                                                onTriggered: appController.addSelectedLayerEffect("tiles")
+                                            }
+                                        }
+
+                                        Text {
+                                            visible: appController.selectedClipEffects.length === 0
+                                            Layout.fillWidth: true
+                                            text: "No effects added. Click Add Effect above."
+                                            font.family: Theme.fontSans
+                                            font.pixelSize: Theme.fontSizeXs
+                                            color: Theme.textMuted
+                                            wrapMode: Text.WordWrap
+                                        }
+
+                                        Repeater {
+                                            model: appController.selectedClipEffects.length
+                                            delegate: Rectangle {
+                                                required property int index
+                                                readonly property var fxItem: index < appController.selectedClipEffects.length
+                                                    ? appController.selectedClipEffects[index]
+                                                    : ({ id: -1, type: "", enabled: false, param1: 0, param2: 0, p1Key: "", p2Key: "" })
+                                                Layout.fillWidth: true
+                                                implicitHeight: fxCardCol.implicitHeight + 16
+                                                radius: Theme.radiusSm
+                                                color: Theme.bgRecessed
+                                                border.width: 1
+                                                border.color: fxItem.enabled ? Theme.borderStrong : Theme.borderSubtle
+
+                                                ColumnLayout {
+                                                    id: fxCardCol
+                                                    anchors.fill: parent
+                                                    anchors.margins: 8
+                                                    spacing: Theme.spaceSm
+
+                                                    RowLayout {
+                                                        Layout.fillWidth: true
+                                                        spacing: 4
+
+                                                        AppButton {
+                                                            implicitWidth: 26
+                                                            implicitHeight: 26
+                                                            iconSource: fxItem.enabled
+                                                                ? "qrc:/qt/qml/Cernia/resources/icons/ic_eye.svg"
+                                                                : "qrc:/qt/qml/Cernia/resources/icons/ic_eye_off.svg"
+                                                            iconSize: 14
+                                                            variant: "ghost"
+                                                            activeTone: fxItem.enabled ? "" : "warn"
+                                                            tooltipText: "Toggle Effect"
+                                                            onClicked: appController.setSelectedLayerEffectEnabled(fxItem.id, !fxItem.enabled)
+                                                        }
+
+                                                        Text {
+                                                            Layout.fillWidth: true
+                                                            text: effectsTabColumn.effectTitle(fxItem.type)
+                                                            elide: Text.ElideRight
+                                                            font.family: Theme.fontSans
+                                                            font.pixelSize: Theme.fontSizeSm
+                                                            font.weight: Font.DemiBold
+                                                            color: fxItem.enabled ? Theme.textPrimary : Theme.textDisabled
+                                                        }
+
+                                                        AppButton {
+                                                            implicitWidth: 24
+                                                            implicitHeight: 24
+                                                            text: "^"
+                                                            variant: "ghost"
+                                                            enabled: index > 0
+                                                            tooltipText: "Move Up"
+                                                            onClicked: appController.moveSelectedLayerEffectOrder(fxItem.id, -1)
+                                                        }
+
+                                                        AppButton {
+                                                            implicitWidth: 24
+                                                            implicitHeight: 24
+                                                            text: "v"
+                                                            variant: "ghost"
+                                                            enabled: index + 1 < appController.selectedClipEffects.length
+                                                            tooltipText: "Move Down"
+                                                            onClicked: appController.moveSelectedLayerEffectOrder(fxItem.id, 1)
+                                                        }
+
+                                                        AppButton {
+                                                            implicitWidth: 26
+                                                            implicitHeight: 26
+                                                            iconSource: "qrc:/qt/qml/Cernia/resources/icons/ic_trash.svg"
+                                                            iconSize: 13
+                                                            variant: "ghost"
+                                                            activeTone: "danger"
+                                                            tooltipText: "Delete Effect"
+                                                            onClicked: appController.removeSelectedLayerEffect(fxItem.id)
+                                                        }
+                                                    }
+
+                                                    AppSlider {
+                                                        visible: fxItem.type === "gaussian_blur"
+                                                        Layout.fillWidth: true
+                                                        enabled: fxItem.enabled
+                                                        label: "Blur"
+                                                        from: 0.0
+                                                        to: 40.0
+                                                        suffix: "px"
+                                                        value: fxItem.param1
+                                                        defaultValue: 8.0
+                                                        keyframeProp: fxItem.p1Key
+                                                        onEditStarted: appController.timelineModel.beginUndoGroup()
+                                                        onEditFinished: appController.timelineModel.endUndoGroup()
+                                                        onValueEdited: (v, commit) => appController.setSelectedLayerEffectParams(
+                                                            fxItem.id, v, fxItem.param2, commit)
+                                                    }
+
+                                                    AppSlider {
+                                                        visible: fxItem.type === "brightness_contrast"
+                                                        Layout.fillWidth: true
+                                                        enabled: fxItem.enabled
+                                                        label: "Bright"
+                                                        from: -1.0
+                                                        to: 1.0
+                                                        displayMultiplier: 100.0
+                                                        centeredZero: true
+                                                        suffix: "%"
+                                                        value: fxItem.param1
+                                                        defaultValue: 0.0
+                                                        keyframeProp: fxItem.p1Key
+                                                        onEditStarted: appController.timelineModel.beginUndoGroup()
+                                                        onEditFinished: appController.timelineModel.endUndoGroup()
+                                                        onValueEdited: (v, commit) => appController.setSelectedLayerEffectParams(
+                                                            fxItem.id, v, fxItem.param2, commit)
+                                                    }
+
+                                                    AppSlider {
+                                                        visible: fxItem.type === "brightness_contrast"
+                                                        Layout.fillWidth: true
+                                                        enabled: fxItem.enabled
+                                                        label: "Contrast"
+                                                        from: -1.0
+                                                        to: 1.0
+                                                        displayMultiplier: 100.0
+                                                        centeredZero: true
+                                                        suffix: "%"
+                                                        value: fxItem.param2
+                                                        defaultValue: 0.0
+                                                        keyframeProp: fxItem.p2Key
+                                                        onEditStarted: appController.timelineModel.beginUndoGroup()
+                                                        onEditFinished: appController.timelineModel.endUndoGroup()
+                                                        onValueEdited: (v, commit) => appController.setSelectedLayerEffectParams(
+                                                            fxItem.id, fxItem.param1, v, commit)
+                                                    }
+
+                                                    AppSlider {
+                                                        visible: fxItem.type === "hue_saturation"
+                                                        Layout.fillWidth: true
+                                                        enabled: fxItem.enabled
+                                                        label: "Hue"
+                                                        from: -180.0
+                                                        to: 180.0
+                                                        centeredZero: true
+                                                        suffix: "\u00B0"
+                                                        value: fxItem.param1
+                                                        defaultValue: 0.0
+                                                        keyframeProp: fxItem.p1Key
+                                                        onEditStarted: appController.timelineModel.beginUndoGroup()
+                                                        onEditFinished: appController.timelineModel.endUndoGroup()
+                                                        onValueEdited: (v, commit) => appController.setSelectedLayerEffectParams(
+                                                            fxItem.id, v, fxItem.param2, commit)
+                                                    }
+
+                                                    AppSlider {
+                                                        visible: fxItem.type === "hue_saturation"
+                                                        Layout.fillWidth: true
+                                                        enabled: fxItem.enabled
+                                                        label: "Saturate"
+                                                        from: -1.0
+                                                        to: 1.0
+                                                        displayMultiplier: 100.0
+                                                        centeredZero: true
+                                                        suffix: "%"
+                                                        value: fxItem.param2
+                                                        defaultValue: 0.0
+                                                        keyframeProp: fxItem.p2Key
+                                                        onEditStarted: appController.timelineModel.beginUndoGroup()
+                                                        onEditFinished: appController.timelineModel.endUndoGroup()
+                                                        onValueEdited: (v, commit) => appController.setSelectedLayerEffectParams(
+                                                            fxItem.id, fxItem.param1, v, commit)
+                                                    }
+
+                                                    AppSlider {
+                                                        visible: fxItem.type === "vignette"
+                                                        Layout.fillWidth: true
+                                                        enabled: fxItem.enabled
+                                                        label: "Size"
+                                                        from: 0.1
+                                                        to: 1.0
+                                                        displayMultiplier: 100.0
+                                                        suffix: "%"
+                                                        value: fxItem.param1
+                                                        defaultValue: 0.65
+                                                        keyframeProp: fxItem.p1Key
+                                                        onEditStarted: appController.timelineModel.beginUndoGroup()
+                                                        onEditFinished: appController.timelineModel.endUndoGroup()
+                                                        onValueEdited: (v, commit) => appController.setSelectedLayerEffectParams(
+                                                            fxItem.id, v, fxItem.param2, commit)
+                                                    }
+
+                                                    AppSlider {
+                                                        visible: fxItem.type === "vignette"
+                                                        Layout.fillWidth: true
+                                                        enabled: fxItem.enabled
+                                                        label: "Strength"
+                                                        from: 0.0
+                                                        to: 1.0
+                                                        displayMultiplier: 100.0
+                                                        suffix: "%"
+                                                        value: fxItem.param2
+                                                        defaultValue: 0.5
+                                                        keyframeProp: fxItem.p2Key
+                                                        onEditStarted: appController.timelineModel.beginUndoGroup()
+                                                        onEditFinished: appController.timelineModel.endUndoGroup()
+                                                        onValueEdited: (v, commit) => appController.setSelectedLayerEffectParams(
+                                                            fxItem.id, fxItem.param1, v, commit)
+                                                    }
+
+                                                    AppSlider {
+                                                        visible: fxItem.type === "tiles"
+                                                        Layout.fillWidth: true
+                                                        enabled: fxItem.enabled
+                                                        label: "Crop"
+                                                        from: 1.0
+                                                        to: 4.0
+                                                        decimals: 2
+                                                        suffix: "x"
+                                                        value: fxItem.param1
+                                                        defaultValue: 1.5
+                                                        keyframeProp: fxItem.p1Key
+                                                        onEditStarted: appController.timelineModel.beginUndoGroup()
+                                                        onEditFinished: appController.timelineModel.endUndoGroup()
+                                                        onValueEdited: (v, commit) => appController.setSelectedLayerEffectParams(
+                                                            fxItem.id, v, fxItem.param2, commit)
+                                                    }
+
+                                                    AppButton {
+                                                        visible: fxItem.type === "tiles"
+                                                        Layout.fillWidth: true
+                                                        implicitHeight: 28
+                                                        enabled: fxItem.enabled
+                                                        text: "Mirror: " + (fxItem.param2 >= 0.5 ? "ON" : "OFF")
+                                                        variant: "secondary"
+                                                        activeTone: fxItem.param2 >= 0.5 ? "accent" : ""
+                                                        onClicked: appController.setSelectedLayerEffectParams(
+                                                            fxItem.id,
+                                                            fxItem.param1,
+                                                            fxItem.param2 >= 0.5 ? 0.0 : 1.0,
+                                                            true)
+                                                    }
+                                                }
+                                            }
+                                        }
+
+                                        Rectangle {
+                                            Layout.fillWidth: true
+                                            Layout.preferredHeight: 1
+                                            color: Theme.borderSubtle
+                                        }
+                                    }
 
                                     RowLayout {
                                         Layout.fillWidth: true

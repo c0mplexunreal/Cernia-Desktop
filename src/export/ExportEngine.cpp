@@ -3,6 +3,7 @@
 #include "export/ExportCompositor.h"
 #include "export/ExportMediaIO.h"
 #include "media/AudioMixerEngine.h"
+#include "media/LayerEffectProcessor.h"
 #include "media/TextRenderer.h"
 
 #include <QDir>
@@ -389,6 +390,11 @@ ExportResult runExportJob(
                 });
                 for (const TimelineClip* active : activeClips) {
                     const TimelineClip eval = evaluateClipAt(*active, tMs);
+                    const auto applyEffects = [&eval](QImage& image) {
+                        if (eval.hasActiveEffects()) {
+                            image = cernia::media::applyLayerEffects(image, eval.effects, false);
+                        }
+                    };
                     const double opacity = eval.opacity * computeFadeFactor(
                         tMs - active->startMs, active->durationMs, active->fadeInMs, active->fadeOutMs);
                     if (active->isText || active->isShape) {
@@ -411,6 +417,7 @@ ExportResult runExportJob(
                                 cernia::media::textSpecFromClip(eval, spec.sequenceWidth, spec.sequenceHeight));
                             if (!rendered.image.isNull()) {
                                 layer.image = rendered.image;
+                                applyEffects(layer.image);
                                 layer.useNativeSize = true;
                                 layer.centerShiftX = rendered.centerShiftX;
                                 layer.centerShiftY = rendered.centerShiftY;
@@ -425,6 +432,7 @@ ExportResult runExportJob(
                                 const auto& frameLayer = framesIt->second[static_cast<size_t>(fIdx)];
                                 if (!frameLayer.image.isNull()) {
                                     layer.image = frameLayer.image;
+                                    applyEffects(layer.image);
                                     layer.useNativeSize = true;
                                     layer.centerShiftX = frameLayer.centerShiftX;
                                     layer.centerShiftY = frameLayer.centerShiftY;
@@ -436,6 +444,7 @@ ExportResult runExportJob(
                         const auto vecIt = spec.vectorLayers.find(active->id);
                         if (vecIt != spec.vectorLayers.end() && !vecIt->second.image.isNull()) {
                             layer.image = vecIt->second.image;
+                            applyEffects(layer.image);
                             layer.useNativeSize = true;
                             layer.centerShiftX = vecIt->second.centerShiftX;
                             layer.centerShiftY = vecIt->second.centerShiftY;
@@ -445,6 +454,7 @@ ExportResult runExportJob(
                         const auto textIt = spec.textImages.find(active->id);
                         if (textIt != spec.textImages.end() && !textIt->second.isNull()) {
                             layer.image = textIt->second;
+                            applyEffects(layer.image);
                             layers.push_back(std::move(layer));
                         }
                         continue;
@@ -471,6 +481,7 @@ ExportResult runExportJob(
                         layer.flipH = eval.flipH;
                         layer.flipV = eval.flipV;
                         layer.blendMode = eval.blendMode;
+                        applyEffects(layer.image);
                         layers.push_back(std::move(layer));
                     }
                 }

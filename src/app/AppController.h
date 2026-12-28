@@ -1,9 +1,11 @@
 #pragma once
 
 #include "audio/WasapiAudioOutput.h"
+#include "export/ExportCompositor.h"
 #include "media/AudioMixerEngine.h"
 #include "media/FilmstripWorker.h"
 #include "media/FrameDecoder.h"
+#include "media/LayerEffectProcessor.h"
 #include "media/ThumbnailWorker.h"
 #include "media/TextRenderer.h"
 #include "media/WaveformWorker.h"
@@ -155,6 +157,7 @@ class AppController final : public QObject {
     Q_PROPERTY(double selectedClipShadowOffsetX READ selectedClipShadowOffsetX NOTIFY selectedClipInfoChanged)
     Q_PROPERTY(double selectedClipShadowOffsetY READ selectedClipShadowOffsetY NOTIFY selectedClipInfoChanged)
     Q_PROPERTY(QString selectedClipBlendMode READ selectedClipBlendMode NOTIFY selectedClipInfoChanged)
+    Q_PROPERTY(QVariantList selectedClipEffects READ selectedClipEffects NOTIFY selectedClipInfoChanged)
     Q_PROPERTY(bool selectedClipLayerVisible READ selectedClipLayerVisible NOTIFY selectedClipInfoChanged)
     Q_PROPERTY(bool selectedClipLayerLocked READ selectedClipLayerLocked NOTIFY selectedClipInfoChanged)
     Q_PROPERTY(bool selectedClipLayerMuted READ selectedClipLayerMuted NOTIFY selectedClipInfoChanged)
@@ -280,6 +283,7 @@ public:
     double selectedClipShadowOffsetX() const;
     double selectedClipShadowOffsetY() const;
     QString selectedClipBlendMode() const;
+    QVariantList selectedClipEffects() const;
     bool selectedClipLayerVisible() const;
     bool selectedClipLayerLocked() const;
     bool selectedClipLayerMuted() const;
@@ -383,6 +387,11 @@ public:
     Q_INVOKABLE bool setSelectedLayerShape(const QString& shapeType, double width, double height, double cornerRadius, bool recordUndo = true);
     Q_INVOKABLE bool flipLayer(int clipId, bool horizontal);
     Q_INVOKABLE bool fillLayerToCanvas(int clipId, bool stretch = false);
+    Q_INVOKABLE void addSelectedLayerEffect(const QString& type);
+    Q_INVOKABLE bool removeSelectedLayerEffect(int effectId);
+    Q_INVOKABLE bool setSelectedLayerEffectEnabled(int effectId, bool enabled);
+    Q_INVOKABLE bool moveSelectedLayerEffectOrder(int effectId, int delta);
+    Q_INVOKABLE bool setSelectedLayerEffectParams(int effectId, double param1, double param2, bool recordUndo = true);
     Q_INVOKABLE bool crossDissolveSelectedWithPrevious(qint64 overlapMs = 500);
     Q_INVOKABLE bool toggleSelectedKeyframe(const QString& propName);
     Q_INVOKABLE bool selectedHasKeyframeAt(const QString& propName) const;
@@ -458,6 +467,12 @@ private:
         double centerShiftY = 0.0;
         double logicalW = 0.0;
         double logicalH = 0.0;
+    };
+    struct CachedEffectFrame {
+        uint64_t srcFrameId = 0;
+        std::vector<cernia::media::LayerEffect> effects;
+        QImage image;
+        uint64_t outFrameId = 0;
     };
 
     cernia::media::FrameDecoder& ensureClipDecoder(int key);
@@ -544,6 +559,11 @@ private:
     std::unordered_map<int, uint64_t> activePlaybackGens_;
     std::unordered_map<int, CachedTrackFrame> cachedClipFrames_;
     std::unordered_map<int, CachedTextFrame> cachedTextFrames_;
+    std::unordered_map<int, CachedEffectFrame> cachedEffectFrames_;
+    std::unique_ptr<cernia::exporter::ExportCompositor> previewBlendCompositor_;
+    int previewBlendSeqWidth_ = 0;
+    int previewBlendSeqHeight_ = 0;
+    QString previewBlendBackground_;
     std::vector<int> lastProgramClipIds_;
     QTimer vectorRefreshTimer_;
     bool throttleVectorRefresh_ = false;

@@ -174,6 +174,18 @@ TimelineClip evaluateClipAt(const TimelineClip& clip, qint64 timelineMs) {
     eval.textColor = col("textColor", clip.textColor);
     eval.outlineColor = col("outlineColor", clip.outlineColor);
     eval.shadowColor = col("shadowColor", clip.shadowColor);
+    for (auto& effect : eval.effects) {
+        const std::string p1Key = "fx:" + std::to_string(effect.id) + ":p1";
+        const std::string p2Key = "fx:" + std::to_string(effect.id) + ":p2";
+        const auto p1 = clip.keyframes.find(p1Key);
+        if (p1 != clip.keyframes.end()) {
+            effect.param1 = cernia::timeline::evaluateNumericTrack(p1->second, relMs, effect.param1);
+        }
+        const auto p2 = clip.keyframes.find(p2Key);
+        if (p2 != clip.keyframes.end()) {
+            effect.param2 = cernia::timeline::evaluateNumericTrack(p2->second, relMs, effect.param2);
+        }
+    }
     return eval;
 }
 
@@ -1745,6 +1757,132 @@ bool TimelineModel::flipLayer(int clipId, bool horizontal) {
     return true;
 }
 
+int TimelineModel::addLayerEffect(int clipId, const QString& type) {
+    const int row = indexOfClip(clipId);
+    if (row < 0) return 0;
+    const QString effectType = type.trimmed();
+    if (effectType.isEmpty()) return 0;
+    TimelineClip& c = clips_[static_cast<size_t>(row)];
+    pushUndoSnapshot(captureSnapshot());
+    const int effectId = c.nextEffectId++;
+    c.effects.push_back(cernia::media::makeDefaultLayerEffect(effectId, effectType));
+    emit dataChanged(index(row), index(row), {KeyframeTimesRole});
+    emit clipVisualPropsChanged();
+    return effectId;
+}
+
+bool TimelineModel::removeLayerEffect(int clipId, int effectId) {
+    const int row = indexOfClip(clipId);
+    if (row < 0) return false;
+    TimelineClip& c = clips_[static_cast<size_t>(row)];
+    const auto it = std::find_if(c.effects.begin(), c.effects.end(), [effectId](const auto& effect) {
+        return effect.id == effectId;
+    });
+    if (it == c.effects.end()) return false;
+    pushUndoSnapshot(captureSnapshot());
+    c.effects.erase(it);
+    c.keyframes.erase("fx:" + std::to_string(effectId) + ":p1");
+    c.keyframes.erase("fx:" + std::to_string(effectId) + ":p2");
+    emit dataChanged(index(row), index(row), {KeyframeTimesRole});
+    emit clipVisualPropsChanged();
+    return true;
+}
+
+bool TimelineModel::setLayerEffectEnabled(int clipId, int effectId, bool enabled) {
+    const int row = indexOfClip(clipId);
+    if (row < 0) return false;
+    TimelineClip& c = clips_[static_cast<size_t>(row)];
+    const auto it = std::find_if(c.effects.begin(), c.effects.end(), [effectId](const auto& effect) {
+        return effect.id == effectId;
+    });
+    if (it == c.effects.end()) return false;
+    if (it->enabled == enabled) return true;
+    pushUndoSnapshot(captureSnapshot());
+    it->enabled = enabled;
+    emit dataChanged(index(row), index(row), {KeyframeTimesRole});
+    emit clipVisualPropsChanged();
+    return true;
+}
+
+bool TimelineModel::moveLayerEffectOrder(int clipId, int effectId, int delta) {
+    const int row = indexOfClip(clipId);
+    if (row < 0 || delta == 0) return false;
+    TimelineClip& c = clips_[static_cast<size_t>(row)];
+    const auto it = std::find_if(c.effects.begin(), c.effects.end(), [effectId](const auto& effect) {
+        return effect.id == effectId;
+    });
+    if (it == c.effects.end()) return false;
+    const int from = static_cast<int>(it - c.effects.begin());
+    const int to = from + delta;
+    if (to < 0 || to >= static_cast<int>(c.effects.size())) return false;
+    pushUndoSnapshot(captureSnapshot());
+    if (to > from) {
+        std::rotate(c.effects.begin() + from, c.effects.begin() + from + 1, c.effects.begin() + to + 1);
+    } else {
+        std::rotate(c.effects.begin() + to, c.effects.begin() + from, c.effects.begin() + from + 1);
+    }
+    emit dataChanged(index(row), index(row), {KeyframeTimesRole});
+    emit clipVisualPropsChanged();
+    return true;
+}
+
+bool TimelineModel::updateLayerEffectParams(
+    int clipId,
+    int effectId,
+    double param1,
+    double param2,
+    bool recordUndo) {
+    const int row = indexOfClip(clipId);
+    if (row < 0) return false;
+    TimelineClip& c = clips_[static_cast<size_t>(row)];
+    const auto it = std::find_if(c.effects.begin(), c.effects.end(), [effectId](const auto& effect) {
+        return effect.id == effectId;
+    });
+    if (it == c.effects.end()) return false;
+
+    const auto safe = [](double value, double low, double high, double fallback) {
+        return std::isfinite(value) ? std::clamp(value, low, high) : fallback;
+    };
+    const double current1 = it->param1;
+    const double current2 = it->param2;
+    double next1 = current1;
+    double next2 = current2;
+    if (it->type == QStringLiteral("gaussian_blur")) {
+        next1 = safe(param1, 0.0, 40.0, current1);
+        next2 = safe(param2, 0.0, 1.0, current2);
+    } else if (it->type == QStringLiteral("brightness_contrast")) {
+        next1 = safe(param1, -1.0, 1.0, current1);
+        next2 = safe(param2, -1.0, 1.0, current2);
+    } else if (it->type == QStringLiteral("hue_saturation")) {
+        next1 = safe(param1, -180.0, 180.0, current1);
+        next2 = safe(param2, -1.0, 1.0, current2);
+    } else if (it->type == QStringLiteral("vignette")) {
+        next1 = safe(param1, 0.1, 1.0, current1);
+        next2 = safe(param2, 0.0, 1.0, current2);
+    } else if (it->type == QStringLiteral("tiles")) {
+        next1 = safe(param1, 1.0, 4.0, current1);
+        next2 = safe(param2, 0.0, 1.0, current2);
+    } else {
+        next1 = safe(param1, -1.0e6, 1.0e6, current1);
+        next2 = safe(param2, -1.0e6, 1.0e6, current2);
+    }
+    if (std::abs(next1 - current1) < 1e-9 && std::abs(next2 - current2) < 1e-9) return false;
+
+    if (recordUndo || inUndoGroup_) pushUndoSnapshot(captureSnapshot());
+    it->param1 = next1;
+    it->param2 = next2;
+    const qint64 relMs = std::clamp<qint64>(positionMs_ - c.startMs, 0, c.durationMs);
+    const std::string p1Key = "fx:" + std::to_string(effectId) + ":p1";
+    const std::string p2Key = "fx:" + std::to_string(effectId) + ":p2";
+    const auto p1 = c.keyframes.find(p1Key);
+    if (p1 != c.keyframes.end()) cernia::timeline::upsertKeyframe(p1->second, relMs, next1, {});
+    const auto p2 = c.keyframes.find(p2Key);
+    if (p2 != c.keyframes.end()) cernia::timeline::upsertKeyframe(p2->second, relMs, next2, {});
+    emit dataChanged(index(row), index(row), {KeyframeTimesRole});
+    emit clipVisualPropsChanged();
+    return true;
+}
+
 bool TimelineModel::fillLayerToCanvas(int clipId, int seqWidth, int seqHeight, bool stretch) {
     const int row = indexOfClip(clipId);
     if (row < 0 || seqWidth <= 0 || seqHeight <= 0) return false;
@@ -2056,7 +2194,27 @@ bool TimelineModel::toggleKeyframe(int clipId, const QString& propName, qint64 t
     }
     const TimelineClip eval = evaluateClipAt(c, timelineMs);
     QString color;
-    const double value = keyframePropValue(eval, key, &color);
+    double value = 0.0;
+    bool effectParam = false;
+    if (propName.startsWith(QStringLiteral("fx:"))) {
+        const int separator = propName.indexOf(QLatin1Char(':'), 3);
+        if (separator > 3) {
+            bool ok = false;
+            const int effectId = propName.mid(3, separator - 3).toInt(&ok);
+            const QString param = propName.mid(separator + 1);
+            const bool isP1 = param == QStringLiteral("p1");
+            const bool isP2 = param == QStringLiteral("p2");
+            if (ok && effectId > 0 && (isP1 || isP2)) {
+                for (const auto& effect : eval.effects) {
+                    if (effect.id != effectId) continue;
+                    value = isP1 ? effect.param1 : effect.param2;
+                    effectParam = true;
+                    break;
+                }
+            }
+        }
+    }
+    if (!effectParam) value = keyframePropValue(eval, key, &color);
     pushUndoSnapshot(captureSnapshot());
     cernia::timeline::upsertKeyframe(c.keyframes[key], relMs, value, color);
     emit dataChanged(index(row), index(row), {KeyframeTimesRole});

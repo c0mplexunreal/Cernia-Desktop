@@ -35,6 +35,8 @@ add_library(cernia_core STATIC
     src/media/WaveformWorker.cpp
     src/media/TextRenderer.h
     src/media/TextRenderer.cpp
+    src/media/LayerEffectProcessor.h
+    src/media/LayerEffectProcessor.cpp
     src/project/ProjectStore.h
     src/project/ProjectStore.cpp
     src/timeline/LiveTrackFlags.h

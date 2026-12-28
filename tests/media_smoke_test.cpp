@@ -5,6 +5,7 @@
 #include "media/EncoderDetector.h"
 #include "media/FilmstripWorker.h"
 #include "media/FrameDecoder.h"
+#include "media/LayerEffectProcessor.h"
 #include "media/MediaProbe.h"
 #include "media/ThumbnailWorker.h"
 #include "media/TextRenderer.h"
@@ -1453,6 +1454,207 @@ void testPhase10BKeyframesAndLayout() {
     std::cout << "Phase 10B-1 OK | bezier=yes | autokf=yes | kf_split=yes | kf_persist=yes | kf_export=yes\n";
 }
 
+void testPhase10CEffectsAndBlend() {
+    QImage source(128, 128, QImage::Format_RGBA8888);
+    for (int y = 0; y < source.height(); ++y) {
+        uchar* pixels = source.scanLine(y);
+        for (int x = 0; x < source.width(); ++x) {
+            const uchar value = x < 64 ? 0 : 255;
+            uchar r = value;
+            uchar g = value;
+            uchar b = value;
+            if (x == 127) { r = 255; g = 0; b = 0; }
+            else if (x == 126) { r = 0; g = 255; b = 0; }
+            else if (x == 125) { r = 0; g = 0; b = 255; }
+            else if (x == 124) { r = 255; g = 255; b = 0; }
+            uchar* pixel = pixels + x * 4;
+            pixel[0] = r;
+            pixel[1] = g;
+            pixel[2] = b;
+            pixel[3] = 255;
+        }
+    }
+
+    const auto pixelAt = [](const QImage& image, int x, int y, int channel) {
+        return image.constScanLine(y)[x * 4 + channel];
+    };
+    const auto luminanceAt = [&pixelAt](const QImage& image, int x, int y) {
+        return 0.2126 * pixelAt(image, x, y, 0) +
+               0.7152 * pixelAt(image, x, y, 1) +
+               0.0722 * pixelAt(image, x, y, 2);
+    };
+    const auto averageLuminance = [&](const QImage& image) {
+        double sum = 0.0;
+        for (int y = 0; y < image.height(); ++y) {
+            for (int x = 0; x < image.width(); ++x) sum += luminanceAt(image, x, y);
+        }
+        return sum / (image.width() * image.height());
+    };
+
+    cernia::media::LayerEffect blur = cernia::media::makeDefaultLayerEffect(1, QStringLiteral("gaussian_blur"));
+    blur.param1 = 8.0;
+    const QImage blurred = cernia::media::applyLayerEffects(source, { blur });
+    assert(!blurred.isNull() && blurred.size() == source.size());
+    bool intermediate = false;
+    for (int x = 56; x <= 72; ++x) {
+        const int value = pixelAt(blurred, x, 20, 0);
+        if (value > 16 && value < 239) intermediate = true;
+    }
+    assert(intermediate);
+
+    cernia::media::LayerEffect brightness =
+        cernia::media::makeDefaultLayerEffect(2, QStringLiteral("brightness_contrast"));
+    brightness.param1 = 0.4;
+    const QImage brighter = cernia::media::applyLayerEffects(source, { brightness });
+    assert(averageLuminance(brighter) > averageLuminance(source) + 20.0);
+
+    cernia::media::LayerEffect hue =
+        cernia::media::makeDefaultLayerEffect(3, QStringLiteral("hue_saturation"));
+    hue.param1 = 120.0;
+    const QImage shifted = cernia::media::applyLayerEffects(source, { hue });
+    assert(pixelAt(shifted, 127, 20, 1) > pixelAt(shifted, 127, 20, 0) + 100);
+    assert(pixelAt(shifted, 127, 20, 1) > pixelAt(shifted, 127, 20, 2) + 100);
+
+    cernia::media::LayerEffect vignette =
+        cernia::media::makeDefaultLayerEffect(4, QStringLiteral("vignette"));
+    vignette.param1 = 0.4;
+    vignette.param2 = 0.9;
+    const QImage vignetted = cernia::media::applyLayerEffects(source, { vignette });
+    assert(luminanceAt(vignetted, 126, 2) < luminanceAt(vignetted, 64, 64));
+
+    cernia::media::LayerEffect tiles =
+        cernia::media::makeDefaultLayerEffect(5, QStringLiteral("tiles"));
+    tiles.param1 = 2.0;
+    tiles.param2 = 1.0;
+    const QImage tiled = cernia::media::applyLayerEffects(source, { tiles });
+    assert(!tiled.isNull() && tiled.size() == source.size());
+    assert(pixelAt(tiled, 95, 63, 0) == 255 && pixelAt(tiled, 95, 63, 1) == 0);
+    assert(pixelAt(tiled, 96, 63, 0) == 0 && pixelAt(tiled, 96, 63, 1) == 255);
+
+    TimelineModel model;
+    const int clipId = model.addShapeClipAt(QStringLiteral("roundedRect"), 0, 4000, 16.0 / 9.0);
+    assert(clipId > 0);
+    const int blurId = model.addLayerEffect(clipId, QStringLiteral("gaussian_blur"));
+    const int brightnessId = model.addLayerEffect(clipId, QStringLiteral("brightness_contrast"));
+    assert(blurId > 0 && brightnessId > 0);
+    assert(model.moveLayerEffectOrder(clipId, blurId, 1));
+    const auto* ordered = model.clipById(clipId);
+    assert(ordered && ordered->effects.size() == 2);
+    assert(ordered->effects[0].id == brightnessId && ordered->effects[1].id == blurId);
+
+    const QString blurParam = QStringLiteral("fx:%1:p1").arg(blurId);
+    assert(model.toggleKeyframe(clipId, blurParam, 0));
+    model.setPositionMs(1000);
+    assert(model.updateLayerEffectParams(clipId, blurId, 16.0, 0.0, true));
+    const auto* keyed = model.clipById(clipId);
+    assert(keyed && keyed->keyframes.at(blurParam.toStdString()).size() == 2);
+    const TimelineClip midClip = evaluateClipAt(*keyed, 500);
+    double midParam = 0.0;
+    for (const auto& effect : midClip.effects) {
+        if (effect.id == blurId) midParam = effect.param1;
+    }
+    assert(std::abs(midParam - 12.0) < 1e-6);
+
+    assert(model.removeLayerEffect(clipId, blurId));
+    const auto* removed = model.clipById(clipId);
+    assert(removed && removed->effects.size() == 1);
+    assert(removed->keyframes.find(blurParam.toStdString()) == removed->keyframes.end());
+    assert(removed->keyframes.find("fx:" + std::to_string(blurId) + ":p2") == removed->keyframes.end());
+    assert(model.undo());
+    const auto* restored = model.clipById(clipId);
+    assert(restored && restored->effects.size() == 2);
+    const auto restoredTrack = restored->keyframes.find(blurParam.toStdString());
+    assert(restoredTrack != restored->keyframes.end() && restoredTrack->second.size() == 2);
+    assert(std::abs(restoredTrack->second[0].value - 8.0) < 1e-6);
+    assert(std::abs(restoredTrack->second[1].value - 16.0) < 1e-6);
+
+    const QString tempRoot = QDir::tempPath() + QStringLiteral("/cernia_phase10c_") +
+                             QUuid::createUuid().toString(QUuid::Id128).left(8);
+    cernia::project::ProjectStore store(tempRoot, tempRoot + QStringLiteral("/recent_projects.json"));
+    cernia::project::ProjectDocument doc;
+    QString projPath;
+    QString err;
+    assert(store.createProject(QStringLiteral("Phase 10C"), 1920, 1080, 30.0, doc, projPath, err));
+    doc.clips.clear();
+    const TimelineClip savedClip = *model.clipById(clipId);
+    doc.clips.push_back(savedClip);
+    assert(cernia::project::saveProjectDocument(doc, projPath, err));
+    cernia::project::ProjectDocument loaded;
+    assert(cernia::project::loadProjectDocument(projPath, loaded, err));
+    assert(loaded.clips.size() == 1);
+    const TimelineClip& loadedClip = loaded.clips.front();
+    assert(loadedClip.effects == savedClip.effects);
+    assert(loadedClip.nextEffectId == savedClip.nextEffectId);
+    assert(loadedClip.keyframes.size() == savedClip.keyframes.size());
+    const auto loadedTrack = loadedClip.keyframes.find(blurParam.toStdString());
+    assert(loadedTrack != loadedClip.keyframes.end() && loadedTrack->second.size() == 2);
+    assert(std::abs(loadedTrack->second[0].value - 8.0) < 1e-6);
+    assert(std::abs(loadedTrack->second[1].value - 16.0) < 1e-6);
+
+    const QString exportDir = QDir::tempPath() + QStringLiteral("/cernia_phase10c_export_") +
+                              QUuid::createUuid().toString(QUuid::Id128).left(8);
+    assert(QDir().mkpath(exportDir));
+    cernia::exporter::ExportJobSpec spec;
+    spec.width = 320;
+    spec.height = 180;
+    spec.sequenceWidth = 640;
+    spec.sequenceHeight = 360;
+    spec.fps = 30.0;
+    spec.tracks = { TrackState{true, false} };
+    spec.totalDurationMs = 500;
+    spec.outputPath = exportDir + QStringLiteral("/phase10c.mp4");
+    spec.preferNvenc = false;
+
+    const auto makeShape = [](int id, int layerOrder, const QString& color) {
+        TimelineClip clip;
+        clip.id = id;
+        clip.trackIndex = 0;
+        clip.isShape = true;
+        clip.shapeType = QStringLiteral("roundedRect");
+        clip.startMs = 0;
+        clip.inMs = 0;
+        clip.outMs = 500;
+        clip.durationMs = 500;
+        clip.sourceDurationMs = 500;
+        clip.layerOrder = layerOrder;
+        clip.shapeWidth = 360.0;
+        clip.shapeHeight = 240.0;
+        clip.cornerRadius = 0.0;
+        clip.textColor = color;
+        clip.strokeEnabled = false;
+        clip.outlineWidth = 0;
+        return clip;
+    };
+    TimelineClip bottom = makeShape(1, 0, QStringLiteral("#ffffff"));
+    TimelineClip top = makeShape(2, 1, QStringLiteral("#ff4040"));
+    top.blendMode = QStringLiteral("multiply");
+    top.effects = {
+        cernia::media::makeDefaultLayerEffect(1, QStringLiteral("gaussian_blur")),
+        cernia::media::makeDefaultLayerEffect(2, QStringLiteral("tiles"))
+    };
+    top.effects[0].param1 = 4.0;
+    top.effects[1].param1 = 2.0;
+    spec.clips = { bottom, top };
+    for (const auto& clip : spec.clips) {
+        const auto rendered = cernia::media::renderVectorLayerTight(
+            cernia::media::textSpecFromClip(clip, spec.sequenceWidth, spec.sequenceHeight));
+        assert(!rendered.image.isNull());
+        spec.vectorLayers[clip.id] = cernia::exporter::PreRenderedVectorLayer{
+            rendered.image, rendered.centerShiftX, rendered.centerShiftY };
+    }
+
+    cernia::exporter::ExportProgress progress;
+    const std::atomic<bool> cancel{ false };
+    const cernia::exporter::ExportResult res = cernia::exporter::runExportJob(spec, progress, cancel);
+    assert(res.ok && res.framesWritten > 0);
+    const cernia::media::MediaInfo info = cernia::media::probeMediaFile(spec.outputPath.toUtf8().toStdString());
+    assert(info.valid && info.hasVideo && info.durationSec > 0.0);
+    QDir(exportDir).removeRecursively();
+    QDir(tempRoot).removeRecursively();
+
+    std::cout << "Phase 10C-1 OK | effects_math=yes | fx_keyframes=yes | fx_persist=yes | blend_export=yes\n";
+}
+
 }
 
 int main(int argc, char* argv[]) {
@@ -1477,6 +1679,7 @@ int main(int argc, char* argv[]) {
     testPhase9BTextOverlay();
     testPhase10AEngine();
     testPhase10BKeyframesAndLayout();
+    testPhase10CEffectsAndBlend();
 
     const auto enc = cernia::media::detectVideoEncoder();
     assert(enc.activeBackend == "NVENC" || enc.activeBackend == "CPU");

@@ -350,6 +350,7 @@ void AppController::teardownEditorSession() {
     waveformWorker_.clearPending();
     waveformPeaks_.clear();
     cachedTextFrames_.clear();
+    cachedEffectFrames_.clear();
     waveformRevision_ += 1;
     emit waveformRevisionChanged();
     selectedBinIndex_ = -1;
@@ -1252,6 +1253,26 @@ QString AppController::selectedClipBlendMode() const {
     return clip ? clip->blendMode : QStringLiteral("normal");
 }
 
+QVariantList AppController::selectedClipEffects() const {
+    const auto* clip = timelineModel_.clipById(timelineModel_.selectedClipId());
+    if (!clip) return {};
+    const TimelineClip eval = evaluateClipAt(*clip, timelineModel_.positionMs());
+    QVariantList out;
+    out.reserve(static_cast<qsizetype>(eval.effects.size()));
+    for (const auto& effect : eval.effects) {
+        QVariantMap item;
+        item.insert(QStringLiteral("id"), effect.id);
+        item.insert(QStringLiteral("type"), effect.type);
+        item.insert(QStringLiteral("enabled"), effect.enabled);
+        item.insert(QStringLiteral("param1"), effect.param1);
+        item.insert(QStringLiteral("param2"), effect.param2);
+        item.insert(QStringLiteral("p1Key"), QStringLiteral("fx:%1:p1").arg(effect.id));
+        item.insert(QStringLiteral("p2Key"), QStringLiteral("fx:%1:p2").arg(effect.id));
+        out.push_back(item);
+    }
+    return out;
+}
+
 bool AppController::selectedClipLayerVisible() const {
     const auto* clip = timelineModel_.clipById(timelineModel_.selectedClipId());
     return clip ? clip->layerVisible : true;
@@ -1934,6 +1955,36 @@ bool AppController::setSelectedLayerShape(
     return changed;
 }
 
+void AppController::addSelectedLayerEffect(const QString& type) {
+    const int id = timelineModel_.selectedClipId();
+    if (id < 0) return;
+    timelineModel_.addLayerEffect(id, type);
+}
+
+bool AppController::removeSelectedLayerEffect(int effectId) {
+    const int id = timelineModel_.selectedClipId();
+    return id >= 0 && timelineModel_.removeLayerEffect(id, effectId);
+}
+
+bool AppController::setSelectedLayerEffectEnabled(int effectId, bool enabled) {
+    const int id = timelineModel_.selectedClipId();
+    return id >= 0 && timelineModel_.setLayerEffectEnabled(id, effectId, enabled);
+}
+
+bool AppController::moveSelectedLayerEffectOrder(int effectId, int delta) {
+    const int id = timelineModel_.selectedClipId();
+    return id >= 0 && timelineModel_.moveLayerEffectOrder(id, effectId, delta);
+}
+
+bool AppController::setSelectedLayerEffectParams(int effectId, double param1, double param2, bool recordUndo) {
+    const int id = timelineModel_.selectedClipId();
+    if (id < 0) return false;
+    throttleVectorRefresh_ = !recordUndo;
+    const bool changed = timelineModel_.updateLayerEffectParams(id, effectId, param1, param2, recordUndo);
+    throttleVectorRefresh_ = false;
+    return changed;
+}
+
 bool AppController::toggleSelectedKeyframe(const QString& propName) {
     const int id = timelineModel_.selectedClipId();
     if (id < 0) return false;
@@ -2163,6 +2214,7 @@ void AppController::clearTimeline() {
     pauseInternal(false);
     timelineModel_.clear();
     cachedTextFrames_.clear();
+    cachedEffectFrames_.clear();
     sequenceFpsAutoSet_ = false;
     clearPreview();
 }
@@ -2523,8 +2575,19 @@ void AppController::pushProgramLayersToPreview() {
         return;
     }
 
+    bool needsCpuBlend = false;
+    for (const auto& entry : stack) {
+        if (entry.blendMode != QStringLiteral("normal")) {
+            needsCpuBlend = true;
+            break;
+        }
+    }
+
     std::vector<PreviewLayer> layers;
     layers.reserve(stack.size());
+    std::vector<cernia::exporter::CompositeLayer> blendLayers;
+    if (needsCpuBlend) blendLayers.reserve(stack.size());
+
     for (const auto& entry : stack) {
         PreviewLayer layer;
         layer.trackIndex = entry.trackIndex;
@@ -2539,10 +2602,10 @@ void AppController::pushProgramLayersToPreview() {
         layer.pivotY = entry.pivotY;
         layer.flipH = entry.flipH;
         layer.flipV = entry.flipV;
+        const auto* clip = timelineModel_.clipById(entry.clipId);
+        if (!clip) continue;
+        const TimelineClip eval = evaluateClipAt(*clip, timelineModel_.positionMs());
         if (entry.isText || entry.isShape) {
-            const auto* clip = timelineModel_.clipById(entry.clipId);
-            if (!clip) continue;
-            const TimelineClip eval = evaluateClipAt(*clip, timelineModel_.positionMs());
             const auto& cached = ensureVectorFrame(eval);
             if (cached.image.isNull() || cached.frameId == 0) continue;
             layer.image = cached.image;
@@ -2550,16 +2613,79 @@ void AppController::pushProgramLayersToPreview() {
             layer.useNativeSize = true;
             layer.centerShiftX = cached.centerShiftX;
             layer.centerShiftY = cached.centerShiftY;
-            layers.push_back(std::move(layer));
-            continue;
+        } else {
+            const auto it = cachedClipFrames_.find(entry.clipId);
+            if (it == cachedClipFrames_.end()) continue;
+            const CachedTrackFrame& cached = it->second;
+            if (cached.image.isNull() || cached.frameId == 0) continue;
+            layer.image = cached.image;
+            layer.frameId = cached.frameId;
         }
-        const auto it = cachedClipFrames_.find(entry.clipId);
-        if (it == cachedClipFrames_.end()) continue;
-        const CachedTrackFrame& cached = it->second;
-        if (cached.image.isNull() || cached.frameId == 0) continue;
-        layer.image = cached.image;
-        layer.frameId = cached.frameId;
+
+        if (eval.hasActiveEffects()) {
+            CachedEffectFrame& cached = cachedEffectFrames_[entry.clipId];
+            if (cached.srcFrameId != layer.frameId || cached.effects != eval.effects) {
+                cached.srcFrameId = layer.frameId;
+                cached.effects = eval.effects;
+                cached.image = cernia::media::applyLayerEffects(layer.image, eval.effects, !layer.useNativeSize);
+                cached.outFrameId = sharedFrameId_->fetch_add(1);
+            }
+            layer.image = cached.image;
+            layer.frameId = cached.outFrameId;
+        }
+
+        if (needsCpuBlend) {
+            cernia::exporter::CompositeLayer composite;
+            composite.trackIndex = layer.trackIndex;
+            composite.image = layer.image;
+            composite.scale = layer.scale;
+            composite.offsetX = layer.offsetX;
+            composite.offsetY = layer.offsetY;
+            composite.opacity = layer.opacity;
+            composite.layerOrder = entry.layerOrder;
+            composite.scaleY = layer.scaleY;
+            composite.rotationDeg = layer.rotationDeg;
+            composite.pivotX = layer.pivotX;
+            composite.pivotY = layer.pivotY;
+            composite.flipH = layer.flipH;
+            composite.flipV = layer.flipV;
+            composite.useNativeSize = layer.useNativeSize;
+            composite.centerShiftX = layer.centerShiftX;
+            composite.centerShiftY = layer.centerShiftY;
+            composite.blendMode = entry.blendMode;
+            blendLayers.push_back(std::move(composite));
+        }
         layers.push_back(std::move(layer));
+    }
+
+    if (needsCpuBlend) {
+        const int seqWidth = std::max(1, sequenceWidth_);
+        const int seqHeight = std::max(1, sequenceHeight_);
+        const double fit = std::min({ 1.0, 1280.0 / seqWidth, 720.0 / seqHeight });
+        int previewW = std::max(16, static_cast<int>(std::lround(seqWidth * fit)));
+        int previewH = std::max(16, static_cast<int>(std::lround(seqHeight * fit)));
+        previewW -= previewW % 2;
+        previewH -= previewH % 2;
+        if (!previewBlendCompositor_ ||
+            previewBlendSeqWidth_ != seqWidth ||
+            previewBlendSeqHeight_ != seqHeight ||
+            previewBlendBackground_ != sequenceBackground_ ||
+            previewBlendCompositor_->width() != previewW ||
+            previewBlendCompositor_->height() != previewH) {
+            previewBlendCompositor_ = std::make_unique<cernia::exporter::ExportCompositor>(
+                previewW, previewH, seqWidth, seqHeight, sequenceBackground_);
+            previewBlendSeqWidth_ = seqWidth;
+            previewBlendSeqHeight_ = seqHeight;
+            previewBlendBackground_ = sequenceBackground_;
+        }
+        const QImage& blended = previewBlendCompositor_->composeFrame(blendLayers);
+        PreviewLayer compositePreview;
+        compositePreview.layerId = -999;
+        compositePreview.frameId = sharedFrameId_->fetch_add(1);
+        compositePreview.image = blended.copy();
+        compositePreview.useNativeSize = false;
+        previewItem_->setLayers({ std::move(compositePreview) });
+        return;
     }
 
     if (!layers.empty()) {

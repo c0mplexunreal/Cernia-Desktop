@@ -2,6 +2,7 @@
 
 #include "timeline/LiveTrackFlags.h"
 #include "timeline/KeyframeTrack.h"
+#include "media/LayerEffectProcessor.h"
 
 #include <QAbstractListModel>
 #include <QString>
@@ -70,9 +71,12 @@ struct TimelineClip {
     double shadowOffsetX = 6.0;
     double shadowOffsetY = 6.0;
     QString blendMode = QStringLiteral("normal");
+    std::vector<cernia::media::LayerEffect> effects;
+    int nextEffectId = 1;
     std::unordered_map<std::string, std::vector<cernia::timeline::Keyframe>> keyframes;
 
     bool hasKeyframes() const { return !keyframes.empty(); }
+    bool hasActiveEffects() const { return cernia::media::hasEnabledEffects(effects); }
     bool hasVectorStyleKeyframes() const {
         for (const auto& entry : keyframes) {
             if (!entry.second.empty() && cernia::timeline::isVectorStyleKeyframeProp(entry.first)) return true;
@@ -313,6 +317,16 @@ public:
         bool recordUndo = true);
     Q_INVOKABLE bool flipLayer(int clipId, bool horizontal);
     Q_INVOKABLE bool fillLayerToCanvas(int clipId, int seqWidth, int seqHeight, bool stretch = false);
+    Q_INVOKABLE int addLayerEffect(int clipId, const QString& type);
+    Q_INVOKABLE bool removeLayerEffect(int clipId, int effectId);
+    Q_INVOKABLE bool setLayerEffectEnabled(int clipId, int effectId, bool enabled);
+    Q_INVOKABLE bool moveLayerEffectOrder(int clipId, int effectId, int delta);
+    Q_INVOKABLE bool updateLayerEffectParams(
+        int clipId,
+        int effectId,
+        double param1,
+        double param2,
+        bool recordUndo = true);
     QVariantList orderedLayerIds() const;
     Q_INVOKABLE bool unlinkClip(int clipId);
     Q_INVOKABLE int selectedLinkGroupId() const;
