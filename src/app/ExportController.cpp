@@ -113,6 +113,7 @@ bool ExportController::startExportFromEditor(
     cernia::exporter::computeFpsRational(spec.fps, spec.fpsNum, spec.fpsDen);
     spec.background = appController_->sequenceBackground();
     spec.tracks = timeline->trackStates();
+    spec.audioTracks = timeline->audioTrackStates();
     spec.clips = timeline->allClips();
     spec.totalDurationMs = timeline->totalDurationMs();
     spec.outputPath = outputPath;
@@ -159,6 +160,7 @@ bool ExportController::startExportFromProject(
     cernia::exporter::computeFpsRational(spec.fps, spec.fpsNum, spec.fpsDen);
     spec.background = doc.sequenceBackground;
     spec.tracks = doc.tracks;
+    spec.audioTracks = doc.audioTracks;
     spec.clips = doc.clips;
     spec.totalDurationMs = clipsDurationMs(doc.clips);
     spec.outputPath = outputPath;

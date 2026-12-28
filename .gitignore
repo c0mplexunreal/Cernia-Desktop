@@ -35,5 +35,5 @@ CTestTestfile.cmake
 *.flv
 *.mp3
 *.wav
-
-
+PLAN.md
+/docs

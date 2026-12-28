@@ -50,7 +50,8 @@ int64_t framePtsMs(const AVFrame* frame, const AVStream* stream) {
     int64_t pts = frame->best_effort_timestamp;
     if (pts == AV_NOPTS_VALUE) pts = frame->pts;
     if (pts == AV_NOPTS_VALUE) return 0;
-    return static_cast<int64_t>(std::llround(static_cast<double>(pts) * av_q2d(stream->time_base) * 1000.0));
+    if (stream->start_time != AV_NOPTS_VALUE) pts -= stream->start_time;
+    return av_rescale_q(pts, stream->time_base, AVRational{1, 1000});
 }
 
 class TrackAudioStream {
@@ -66,6 +67,8 @@ public:
         codec_.reset();
         fmt_.reset();
         audioStreamIdx_ = -1;
+        openPath_.clear();
+        fadeInRemaining_ = 0;
         activeClipId = -1;
         hasAudio = false;
         eofReached = false;
@@ -73,9 +76,27 @@ public:
     }
 
     bool openFor(const MixerAudioClip& clip, int64_t seekMs) {
-        close();
+        const bool reuse = hasAudio && fmt_ && codec_ && swr_ && audioStreamIdx_ >= 0 && openPath_ == clip.utf8Path;
+        if (!reuse) {
+            close();
+        }
         activeClipId = clip.clipId;
         if (clip.utf8Path.empty()) return false;
+
+        if (reuse) {
+            eofReached = false;
+            residual_.clear();
+            fadeInRemaining_ = 240;
+            AVStream* stream = fmt_->streams[audioStreamIdx_];
+            int64_t seekTs = av_rescale_q(std::max<int64_t>(0, seekMs), AVRational{1, 1000}, stream->time_base);
+            if (stream->start_time != AV_NOPTS_VALUE) seekTs += stream->start_time;
+            if (av_seek_frame(fmt_.get(), audioStreamIdx_, seekTs, AVSEEK_FLAG_BACKWARD) < 0) {
+                av_seek_frame(fmt_.get(), audioStreamIdx_, 0, AVSEEK_FLAG_BACKWARD);
+            }
+            avcodec_flush_buffers(codec_.get());
+            skipUntilMs_ = std::max<int64_t>(0, seekMs);
+            return true;
+        }
 
         AVFormatContext* rawFmt = nullptr;
         if (avformat_open_input(&rawFmt, clip.utf8Path.c_str(), nullptr, nullptr) < 0) return false;
@@ -127,11 +148,13 @@ public:
         }
 
         audioStreamIdx_ = aIdx;
+        openPath_ = clip.utf8Path;
+        fadeInRemaining_ = 240;
         hasAudio = true;
         eofReached = false;
 
-        const int64_t seekTs = static_cast<int64_t>(
-            (static_cast<double>(std::max<int64_t>(0, seekMs)) / 1000.0) / av_q2d(stream->time_base));
+        int64_t seekTs = av_rescale_q(std::max<int64_t>(0, seekMs), AVRational{1, 1000}, stream->time_base);
+        if (stream->start_time != AV_NOPTS_VALUE) seekTs += stream->start_time;
         if (av_seek_frame(fmt_.get(), aIdx, seekTs, AVSEEK_FLAG_BACKWARD) < 0) {
             av_seek_frame(fmt_.get(), aIdx, 0, AVSEEK_FLAG_BACKWARD);
         }
@@ -205,7 +228,17 @@ public:
             av_packet_unref(pkt_.get());
         }
 
-        return written / kOutChannels;
+        const size_t gotFrames = written / kOutChannels;
+        if (fadeInRemaining_ > 0 && gotFrames > 0) {
+            const size_t rampFrames = std::min(gotFrames, static_cast<size_t>(fadeInRemaining_));
+            for (size_t i = 0; i < rampFrames; ++i) {
+                const float gain = static_cast<float>(240 - fadeInRemaining_ + 1) / 240.0f;
+                dst[i * kOutChannels] *= gain;
+                dst[i * kOutChannels + 1] *= gain;
+                --fadeInRemaining_;
+            }
+        }
+        return gotFrames;
     }
 
 private:
@@ -217,6 +250,8 @@ private:
     int audioStreamIdx_ = -1;
     int64_t skipUntilMs_ = 0;
     std::deque<float> residual_;
+    std::string openPath_;
+    int fadeInRemaining_ = 0;
 };
 
 float softClipSample(float x) {
@@ -312,6 +347,21 @@ void AudioMixerEngine::runJob(const MixerJob& job, const std::atomic<bool>& canc
     std::vector<float> mixBuf(static_cast<size_t>(kBlockFrames) * kOutChannels, 0.0f);
     std::vector<float> trackBuf(static_cast<size_t>(kBlockFrames) * kOutChannels, 0.0f);
 
+    for (size_t t = 0; t < trackCount; ++t) {
+        const MixerAudioClip* firstClip = nullptr;
+        for (const auto& c : job.clipsByTrack[t]) {
+            if (c.timelineEndMs > job.startMs) {
+                firstClip = &c;
+                break;
+            }
+        }
+        if (firstClip) {
+            const int64_t initSourceMs =
+                firstClip->sourceInMs + std::max<int64_t>(0, job.startMs - firstClip->timelineStartMs);
+            streams[t].openFor(*firstClip, initSourceMs);
+        }
+    }
+
     int64_t cursorMs = job.startMs;
     while (cursorMs < job.endMs && !cancelFlag.load(std::memory_order_acquire) && !stopping_) {
         const int64_t blockMs = std::min<int64_t>(20, job.endMs - cursorMs);
@@ -320,7 +370,11 @@ void AudioMixerEngine::runJob(const MixerJob& job, const std::atomic<bool>& canc
         std::fill_n(mixBuf.data(), blockSamples, 0.0f);
 
         for (size_t t = 0; t < trackCount; ++t) {
-            const bool audible = !trackFlags_ || trackFlags_->isTrackAudible(static_cast<int>(t));
+            const bool audible = !trackFlags_
+                ? true
+                : (job.useAudioTracks
+                    ? trackFlags_->isAudioTrackAudible(static_cast<int>(t))
+                    : trackFlags_->isTrackAudible(static_cast<int>(t)));
             const MixerAudioClip* activeClip = nullptr;
             for (const auto& c : job.clipsByTrack[t]) {
                 if (cursorMs >= c.timelineStartMs && cursorMs < c.timelineEndMs) {
@@ -331,7 +385,16 @@ void AudioMixerEngine::runJob(const MixerJob& job, const std::atomic<bool>& canc
 
             if (!activeClip || !audible) {
                 if (!activeClip && streams[t].activeClipId >= 0) {
-                    streams[t].close();
+                    bool awaitingStart = false;
+                    for (const auto& c : job.clipsByTrack[t]) {
+                        if (c.clipId == streams[t].activeClipId && c.timelineStartMs > cursorMs) {
+                            awaitingStart = true;
+                            break;
+                        }
+                    }
+                    if (!awaitingStart) {
+                        streams[t].close();
+                    }
                 }
                 wasAudible[t] = audible;
                 continue;
@@ -364,4 +427,3 @@ void AudioMixerEngine::runJob(const MixerJob& job, const std::atomic<bool>& canc
 }
 
 }
-

@@ -17,7 +17,7 @@ namespace cernia::media {
 namespace {
 
 constexpr int kMaxPreviewEdge = 1920;
-constexpr size_t kMaxPlaybackQueue = 8;
+constexpr size_t kMaxPlaybackQueue = 24;
 
 struct AvFormatDeleter {
     void operator()(AVFormatContext* ctx) const noexcept {
@@ -70,7 +70,10 @@ int64_t framePtsMs(const AVFrame* frame, const AVStream* stream) {
     if (pts == AV_NOPTS_VALUE) {
         return 0;
     }
-    return static_cast<int64_t>(std::llround(static_cast<double>(pts) * av_q2d(stream->time_base) * 1000.0));
+    if (stream->start_time != AV_NOPTS_VALUE) {
+        pts -= stream->start_time;
+    }
+    return av_rescale_q(pts, stream->time_base, AVRational{1, 1000});
 }
 
 void computeScaledSize(int srcW, int srcH, int maxEdge, int& dstW, int& dstH) {
@@ -95,6 +98,8 @@ public:
     bool isOpenFor(const std::string& path) const {
         return fmt_ && codec_ && videoStreamIdx_ >= 0 && openPath_ == path;
     }
+
+    int64_t lastDecodedPtsMs() const { return lastDecodedPtsMs_; }
 
     void close() {
         sws_.reset();
@@ -195,8 +200,10 @@ public:
         }
         AVStream* stream = fmt_->streams[videoStreamIdx_];
         const int64_t safeTargetMs = std::max<int64_t>(0, targetMs);
-        const int64_t seekTs = static_cast<int64_t>(
-            (static_cast<double>(safeTargetMs) / 1000.0) / av_q2d(stream->time_base));
+        int64_t seekTs = av_rescale_q(safeTargetMs, AVRational{1, 1000}, stream->time_base);
+        if (stream->start_time != AV_NOPTS_VALUE) {
+            seekTs += stream->start_time;
+        }
         if (av_seek_frame(fmt_.get(), videoStreamIdx_, seekTs, AVSEEK_FLAG_BACKWARD) < 0) {
             av_seek_frame(fmt_.get(), videoStreamIdx_, 0, AVSEEK_FLAG_BACKWARD);
         }
@@ -341,6 +348,7 @@ public:
     int decodeSequentialNext(
         DecodedFrame& outFrame,
         int maxEdge,
+        int64_t minPtsMs,
         bool& eofFlushed,
         std::string& errorOut) {
         if (!fmt_ || !codec_ || videoStreamIdx_ < 0) {
@@ -354,6 +362,10 @@ public:
             if (recv == 0) {
                 const int64_t ptsMs = framePtsMs(frame_.get(), stream);
                 lastDecodedPtsMs_ = ptsMs;
+                if (ptsMs < minPtsMs) {
+                    av_frame_unref(frame_.get());
+                    continue;
+                }
                 const bool ok = scaleFrame(frame_.get(), ptsMs, maxEdge, outFrame, errorOut);
                 av_frame_unref(frame_.get());
                 return ok ? 1 : -1;
@@ -544,84 +556,93 @@ void FrameDecoder::stop() {
     }
 }
 
-void FrameDecoder::runPlaybackJob(const PlaybackJob& job) {
-    DecoderSession session;
-    auto isCancelled = [this, gen = job.generation]() {
-        return stopping_ || gen != activePlaybackGen_.load(std::memory_order_relaxed);
-    };
+void FrameDecoder::workerLoop() {
+    DecoderSession scrubSession;
+    auto runPlaybackJob = [this](DecoderSession& session, const PlaybackJob& job) {
+        auto isCancelled = [this, gen = job.generation]() {
+            return stopping_ || gen != activePlaybackGen_.load(std::memory_order_relaxed);
+        };
 
-    for (const auto& seg : job.segments) {
-        if (isCancelled()) {
-            return;
-        }
-        if (seg.utf8Path.empty()) {
-            // Gap segment emits a sentinel frame (frameId == 0) so Preview clears cleanly.
-            std::unique_lock<std::mutex> qlock(queueMutex_);
-            queueNotFullCv_.wait(qlock, [&]() {
-                return isCancelled() || playbackQueue_.size() < kMaxPlaybackQueue;
-            });
-            if (isCancelled()) return;
-            DecodedFrame gap;
-            gap.timelinePtsMs = seg.timelineStartMs;
-            gap.generation = job.generation;
-            gap.frameId = 0;
-            playbackQueue_.push_back(std::move(gap));
-            continue;
-        }
-
-        std::string err;
-        if (!session.isOpenFor(seg.utf8Path)) {
-            if (!session.open(seg.utf8Path, err)) {
-                if (!isCancelled() && onError_) {
-                    onError_(err, job.generation);
-                }
-                continue;
-            }
-        }
-
-        session.seekTo(seg.sourceInMs);
-        bool eofFlushed = false;
-        const int64_t segLenMs = seg.timelineEndMs - seg.timelineStartMs;
-
-        while (!isCancelled()) {
-            DecodedFrame frame;
-            const int status = session.decodeSequentialNext(frame, kMaxPreviewEdge, eofFlushed, err);
-            if (status <= 0) {
-                break;
-            }
-            if (frame.ptsMs < seg.sourceInMs) {
-                continue;
-            }
-            const int64_t relMs = frame.ptsMs - seg.sourceInMs;
-            if (relMs >= segLenMs) {
-                break;
-            }
-
-            frame.timelinePtsMs = seg.timelineStartMs + relMs;
-            frame.generation = job.generation;
-            frame.frameId = nextFrameId();
-
-            std::unique_lock<std::mutex> qlock(queueMutex_);
-            queueNotFullCv_.wait(qlock, [&]() {
-                return isCancelled() || playbackQueue_.size() < kMaxPlaybackQueue;
-            });
+        for (const auto& seg : job.segments) {
             if (isCancelled()) {
                 return;
             }
-            playbackQueue_.push_back(std::move(frame));
-        }
-    }
+            if (seg.utf8Path.empty()) {
+                // Gap segment emits a sentinel frame (frameId == 0) so Preview clears cleanly.
+                std::unique_lock<std::mutex> qlock(queueMutex_);
+                queueNotFullCv_.wait(qlock, [&]() {
+                    return isCancelled() || playbackQueue_.size() < kMaxPlaybackQueue;
+                });
+                if (isCancelled()) return;
+                DecodedFrame gap;
+                gap.timelinePtsMs = seg.timelineStartMs;
+                gap.generation = job.generation;
+                gap.frameId = 0;
+                playbackQueue_.push_back(std::move(gap));
+                continue;
+            }
 
-    if (!isCancelled()) {
-        std::lock_guard<std::mutex> qlock(queueMutex_);
-        if (queuePlaybackGen_ == job.generation) {
-            playbackEof_ = true;
-        }
-    }
-}
+            std::string err;
+            if (!session.isOpenFor(seg.utf8Path)) {
+                if (!session.open(seg.utf8Path, err)) {
+                    if (!isCancelled() && onError_) {
+                        onError_(err, job.generation);
+                    }
+                    continue;
+                }
+            }
 
-void FrameDecoder::workerLoop() {
-    DecoderSession scrubSession;
+            const int64_t curPts = session.lastDecodedPtsMs();
+            const bool alreadyNearStart =
+                curPts >= 0 && curPts >= seg.sourceInMs - 100 && curPts <= seg.sourceInMs + 60;
+            if (!alreadyNearStart) {
+                session.seekTo(seg.sourceInMs);
+            }
+            bool eofFlushed = false;
+            const int64_t segLenMs = seg.timelineEndMs - seg.timelineStartMs;
+            bool firstFrameInSeg = true;
+
+            while (!isCancelled()) {
+                DecodedFrame frame;
+                const int64_t minPtsMs = firstFrameInSeg
+                    ? (alreadyNearStart ? std::max<int64_t>(0, seg.sourceInMs - 60) : seg.sourceInMs)
+                    : 0;
+                const int status = session.decodeSequentialNext(
+                    frame, kMaxPreviewEdge, minPtsMs, eofFlushed, err);
+                if (status <= 0) {
+                    break;
+                }
+                if (frame.ptsMs < seg.sourceInMs) {
+                    continue;
+                }
+                const int64_t relMs = frame.ptsMs - seg.sourceInMs;
+                if (relMs >= segLenMs) {
+                    break;
+                }
+
+                frame.timelinePtsMs = firstFrameInSeg ? seg.timelineStartMs : (seg.timelineStartMs + relMs);
+                firstFrameInSeg = false;
+                frame.generation = job.generation;
+                frame.frameId = nextFrameId();
+
+                std::unique_lock<std::mutex> qlock(queueMutex_);
+                queueNotFullCv_.wait(qlock, [&]() {
+                    return isCancelled() || playbackQueue_.size() < kMaxPlaybackQueue;
+                });
+                if (isCancelled()) {
+                    return;
+                }
+                playbackQueue_.push_back(std::move(frame));
+            }
+        }
+
+        if (!isCancelled()) {
+            std::lock_guard<std::mutex> qlock(queueMutex_);
+            if (queuePlaybackGen_ == job.generation) {
+                playbackEof_ = true;
+            }
+        }
+    };
 
     while (true) {
         std::optional<ScrubRequest> scrubReq;
@@ -645,8 +666,7 @@ void FrameDecoder::workerLoop() {
         }
 
         if (playJob.has_value()) {
-            scrubSession.close();
-            runPlaybackJob(*playJob);
+            runPlaybackJob(scrubSession, *playJob);
             continue;
         }
 

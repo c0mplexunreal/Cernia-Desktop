@@ -3,6 +3,7 @@
 #include "render/FilmstripImageProvider.h"
 #include "render/ThumbnailImageProvider.h"
 #include "render/VideoPreviewItem.h"
+#include "render/WaveformItem.h"
 
 #include <QFileInfo>
 #include <QGuiApplication>
@@ -52,6 +53,7 @@ int main(int argc, char* argv[]) {
     app.setWindowIcon(QIcon(QStringLiteral(":/qt/qml/Cernia/resources/icons/cernia.ico")));
 
     qmlRegisterType<VideoPreviewItem>("Cernia", 1, 0, "VideoPreviewItem");
+    qmlRegisterType<WaveformItem>("Cernia", 1, 0, "WaveformItem");
 
     AppController controller;
     ExportController exportController(&controller);

@@ -15,7 +15,7 @@
 namespace cernia::audio {
 namespace {
 
-constexpr size_t kMinLookaheadFrames = (WasapiAudioOutput::kSampleRate * 60) / 1000;
+constexpr size_t kMinLookaheadFrames = (WasapiAudioOutput::kSampleRate * 150) / 1000;
 
 std::string wideToUtf8(const wchar_t* wstr) {
     if (!wstr || !wstr[0]) return {};
@@ -388,4 +388,3 @@ void WasapiAudioOutput::renderLoop() {
 }
 
 }
-

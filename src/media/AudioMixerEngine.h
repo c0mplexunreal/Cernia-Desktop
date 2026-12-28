@@ -32,6 +32,7 @@ struct MixerAudioClip {
 struct MixerJob {
     int64_t startMs = 0;
     int64_t endMs = 0;
+    bool useAudioTracks = false;
     std::vector<std::vector<MixerAudioClip>> clipsByTrack;
 };
 
@@ -72,4 +73,3 @@ private:
 };
 
 }
-

@@ -136,6 +136,15 @@ QtObject {
     readonly property int timelineRulerHeight: 28
     readonly property int trackGutterWidth: 122
     readonly property int trackRowHeight: 64
+    readonly property int videoRowHeight: 58
+    readonly property int audioRowHeight: 48
+    readonly property int trackDividerHeight: 4
+    readonly property color audioClipBg: "#1e1e22"
+    readonly property color audioClipBgHover: "#29292f"
+    readonly property color audioClipBorder: "#33ffffff"
+    readonly property color audioWaveColor: "#d4d4d8"
+    readonly property color audioWaveMuted: "#52525b"
+    readonly property color audioWaveCenterLine: "#24ffffff"
     readonly property int splitHandleHitSize: 9
     readonly property int splitTimelineHandleHitSize: 12
     readonly property int zoomBarHeight: 16

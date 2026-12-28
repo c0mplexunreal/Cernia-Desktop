@@ -27,6 +27,8 @@ struct TimelineClip {
     double opacity = 1.0;
     double volume = 1.0;
     bool missing = false;
+    bool isAudio = false;
+    int linkGroupId = 0;
 };
 
 struct TrackState {
@@ -70,7 +72,9 @@ qint64 snapMsToFrameGrid(qint64 ms, double fps);
 class TimelineModel final : public QAbstractListModel {
     Q_OBJECT
     Q_PROPERTY(int count READ count NOTIFY countChanged)
+    Q_PROPERTY(int logicalClipCount READ logicalClipCount NOTIFY countChanged)
     Q_PROPERTY(int trackCount READ trackCount NOTIFY trackCountChanged)
+    Q_PROPERTY(int audioTrackCount READ audioTrackCount NOTIFY trackCountChanged)
     Q_PROPERTY(qint64 totalDurationMs READ totalDurationMs NOTIFY totalDurationChanged)
     Q_PROPERTY(int selectedClipId READ selectedClipId WRITE setSelectedClipId NOTIFY selectedClipIdChanged)
     Q_PROPERTY(qint64 positionMs READ positionMs WRITE setPositionMs NOTIFY positionMsChanged)
@@ -98,6 +102,8 @@ public:
         OpacityRole,
         VolumeRole,
         MissingRole,
+        IsAudioRole,
+        LinkGroupIdRole,
     };
 
     explicit TimelineModel(QObject* parent = nullptr);
@@ -107,7 +113,9 @@ public:
     QHash<int, QByteArray> roleNames() const override;
 
     int count() const { return static_cast<int>(clips_.size()); }
+    int logicalClipCount() const;
     int trackCount() const { return static_cast<int>(tracks_.size()); }
+    int audioTrackCount() const { return static_cast<int>(audioTracks_.size()); }
     qint64 totalDurationMs() const { return totalDurationMs_; }
     int selectedClipId() const { return selectedClipId_; }
     qint64 positionMs() const { return positionMs_; }
@@ -115,19 +123,27 @@ public:
     int trackStateVersion() const { return trackStateVersion_; }
     bool canUndo() const { return !undoStack_.empty(); }
     bool canRedo() const { return !redoStack_.empty(); }
-    bool hasClipboard() const { return clipboard_.has_value(); }
+    bool hasClipboard() const { return !clipboard_.empty(); }
 
     std::shared_ptr<cernia::timeline::LiveTrackFlags> liveTrackFlags() const { return liveFlags_; }
 
     Q_INVOKABLE int addTrack();
     Q_INVOKABLE bool removeTrack(int trackIndex);
     Q_INVOKABLE bool isTrackEmpty(int trackIndex) const;
+    Q_INVOKABLE bool hasClipsOnTrack(int trackIndex) const;
     Q_INVOKABLE bool isTrackVisible(int trackIndex) const;
     Q_INVOKABLE void setTrackVisible(int trackIndex, bool visible);
     Q_INVOKABLE void toggleTrackVisible(int trackIndex);
     Q_INVOKABLE bool isTrackMuted(int trackIndex) const;
     Q_INVOKABLE void setTrackMuted(int trackIndex, bool muted);
     Q_INVOKABLE void toggleTrackMuted(int trackIndex);
+    Q_INVOKABLE int addAudioTrack();
+    Q_INVOKABLE bool removeAudioTrack(int trackIndex);
+    Q_INVOKABLE bool isAudioTrackEmpty(int trackIndex) const;
+    Q_INVOKABLE bool hasClipsOnAudioTrack(int trackIndex) const;
+    Q_INVOKABLE bool isAudioTrackMuted(int trackIndex) const;
+    Q_INVOKABLE void setAudioTrackMuted(int trackIndex, bool muted);
+    Q_INVOKABLE void toggleAudioTrackMuted(int trackIndex);
 
     Q_INVOKABLE int appendClip(
         const QString& sourcePath,
@@ -141,6 +157,22 @@ public:
         int trackIndex,
         qint64 desiredStartMs,
         double aspectRatio = 16.0 / 9.0);
+    Q_INVOKABLE int addLinkedVideoAudioClip(
+        const QString& sourcePath,
+        const QString& fileName,
+        qint64 durationMs,
+        int videoTrackIndex,
+        int audioTrackIndex,
+        qint64 desiredStartMs,
+        double aspectRatio = 16.0 / 9.0);
+    Q_INVOKABLE int addAudioClipAt(
+        const QString& sourcePath,
+        const QString& fileName,
+        qint64 durationMs,
+        int audioTrackIndex,
+        qint64 desiredStartMs);
+    Q_INVOKABLE bool unlinkClip(int clipId);
+    Q_INVOKABLE int selectedLinkGroupId() const;
     Q_INVOKABLE bool moveClip(int clipId, int targetTrackIndex, qint64 targetStartMs);
     Q_INVOKABLE bool trimClipLeft(int clipId, qint64 newStartMs, qint64 minClipMs = 40);
     Q_INVOKABLE bool trimClipRight(int clipId, qint64 newEndMs, qint64 minClipMs = 40);
@@ -181,7 +213,8 @@ public:
         const std::vector<TrackState>& tracks,
         const std::vector<TimelineClip>& clips,
         qint64 positionMs,
-        int nextClipId);
+        int nextClipId,
+        const std::vector<TrackState>& audioTracks = {});
     int relinkSourcePath(
         const QString& oldPath,
         const QString& newPath,
@@ -190,14 +223,17 @@ public:
         double newAspectRatio = -1.0);
     void setClipMissingBySourcePath(const QString& sourcePath, bool missing);
     const std::vector<TrackState>& trackStates() const { return tracks_; }
+    const std::vector<TrackState>& audioTrackStates() const { return audioTracks_; }
     const std::vector<TimelineClip>& allClips() const { return clips_; }
     int nextClipId() const { return nextClipId_; }
+    bool hasAudioClips() const;
 
     ActiveClipLookup clipAtPosition(qint64 posMs) const;
     std::vector<ActiveClipLookup> clipStackAtPosition(qint64 posMs) const;
     const TimelineClip* clipById(int clipId) const;
     std::vector<PlaybackSegment> buildPlaybackSegments(qint64 fromMs) const;
     std::vector<PlaybackSegment> buildTrackVideoSegments(int trackIndex, qint64 fromMs) const;
+    std::vector<PlaybackSegment> buildTrackAudioSegments(int audioTrackIndex, qint64 fromMs) const;
 
 signals:
     void countChanged();
@@ -216,25 +252,31 @@ private:
     struct Snapshot {
         std::vector<TimelineClip> clips;
         std::vector<TrackState> tracks;
+        std::vector<TrackState> audioTracks;
         int selectedClipId = -1;
         int nextClipId = 1;
+        int nextLinkGroupId = 1;
     };
 
     Snapshot captureSnapshot() const;
     void pushUndoSnapshot(const Snapshot& snap);
     void applySnapshot(const Snapshot& snap);
     void syncLiveFlags();
-    qint64 trackEndMs(int trackIndex) const;
-    bool hasOverlap(int trackIndex, qint64 startMs, qint64 durationMs, int ignoreClipId) const;
-    qint64 resolveNonOverlappingStart(int trackIndex, qint64 desiredStartMs, qint64 durationMs, int ignoreClipId) const;
+    qint64 trackEndMs(bool isAudio, int trackIndex) const;
+    bool hasOverlap(bool isAudio, int trackIndex, qint64 startMs, qint64 durationMs, int ignoreClipId) const;
+    qint64 resolveNonOverlappingStart(bool isAudio, int trackIndex, qint64 desiredStartMs, qint64 durationMs, int ignoreClipId) const;
     void recomputeTotalDuration();
     int indexOfClip(int clipId) const;
+    int partnerIndexOfClip(int clipId) const;
+    void fillClipboardFromClip(int clipId);
 
     std::vector<TimelineClip> clips_;
     std::vector<TrackState> tracks_ = { TrackState{}, TrackState{} };
+    std::vector<TrackState> audioTracks_ = { TrackState{}, TrackState{} };
     std::shared_ptr<cernia::timeline::LiveTrackFlags> liveFlags_ = std::make_shared<cernia::timeline::LiveTrackFlags>();
     int trackStateVersion_ = 0;
     int nextClipId_ = 1;
+    int nextLinkGroupId_ = 1;
     qint64 totalDurationMs_ = 0;
     int selectedClipId_ = -1;
     qint64 positionMs_ = 0;
@@ -244,5 +286,5 @@ private:
     std::vector<Snapshot> redoStack_;
     bool inUndoGroup_ = false;
     std::optional<Snapshot> pendingGroupSnapshot_;
-    std::optional<TimelineClip> clipboard_;
+    std::vector<TimelineClip> clipboard_;
 };

@@ -7,6 +7,7 @@
 #include "media/FrameDecoder.h"
 #include "media/MediaProbe.h"
 #include "media/ThumbnailWorker.h"
+#include "media/WaveformWorker.h"
 #include "project/ProjectStore.h"
 #include "render/D3DRenderStub.h"
 #include "render/FilmstripImageProvider.h"
@@ -19,6 +20,7 @@
 #include <QSize>
 #include <QUuid>
 
+#include <algorithm>
 #include <atomic>
 #include <cassert>
 #include <chrono>
@@ -561,6 +563,194 @@ void testPhase7Export() {
               << " | vi_mp4=yes | cancel_cleanup=yes\n";
 }
 
+void testPhase8AWaveformAndTrackHelpers() {
+    TimelineModel model;
+    assert(!model.hasClipsOnTrack(0));
+    const int clipId = model.addClipAt("C:/phase8a.mp4", "phase8a.mp4", 1000, 0, 0, 16.0 / 9.0);
+    assert(clipId > 0);
+    assert(model.hasClipsOnTrack(0));
+    assert(!model.hasClipsOnTrack(1));
+
+    size_t peakCount = 0;
+    float maxPeak = 0.0f;
+    const std::filesystem::path ffmpegExe = findFfmpegExe();
+    if (!ffmpegExe.empty()) {
+        const std::filesystem::path tempDir = std::filesystem::temp_directory_path();
+        const std::filesystem::path sinePath = tempDir / L"waveform_sine_test.mp4";
+        const std::filesystem::path noAudioPath = tempDir / L"waveform_no_audio_test.mp4";
+
+        const std::wstring sineCmd = L"\"\"" + ffmpegExe.wstring() +
+                                     L"\" -y -f lavfi -i sine=frequency=440:sample_rate=48000:duration=1.0 -af volume=4.0 -c:a aac \"" +
+                                     sinePath.wstring() + L"\" >nul 2>&1\"";
+        assert(_wsystem(sineCmd.c_str()) == 0 && std::filesystem::exists(sinePath));
+
+        const auto sineU8 = sinePath.u8string();
+        const std::string sineUtf8(reinterpret_cast<const char*>(sineU8.data()), sineU8.size());
+        std::vector<float> peaks;
+        std::string err;
+        assert(cernia::media::extractWaveformPeaksSync(sineUtf8, peaks, err, 20));
+        assert(peaks.size() >= 40 && peaks.size() <= 60);
+        for (float peak : peaks) maxPeak = std::max(maxPeak, peak);
+        assert(maxPeak > 0.25f && maxPeak <= 1.0f);
+        peakCount = peaks.size();
+
+        const std::wstring noAudioCmd = L"\"\"" + ffmpegExe.wstring() +
+            L"\" -y -f lavfi -i color=c=black:s=64x64:d=0.5 -an -c:v libx264 -pix_fmt yuv420p \"" +
+            noAudioPath.wstring() + L"\" >nul 2>&1\"";
+        assert(_wsystem(noAudioCmd.c_str()) == 0 && std::filesystem::exists(noAudioPath));
+
+        const auto noAudioU8 = noAudioPath.u8string();
+        const std::string noAudioUtf8(reinterpret_cast<const char*>(noAudioU8.data()), noAudioU8.size());
+        std::vector<float> noAudioPeaks;
+        err.clear();
+        assert(cernia::media::extractWaveformPeaksSync(noAudioUtf8, noAudioPeaks, err, 20));
+        assert(noAudioPeaks.empty());
+
+        std::error_code ec;
+        std::filesystem::remove(sinePath, ec);
+        std::filesystem::remove(noAudioPath, ec);
+    }
+
+    std::cout << "Phase 8A OK | has_clips_track=yes | waveform_peaks=" << peakCount
+              << " | max_peak=" << maxPeak << '\n';
+}
+
+void testPhase8BSplitAudioAndUnlink() {
+    TimelineModel model;
+    const int vId = model.addLinkedVideoAudioClip(
+        "C:/a.mp4", "a.mp4", 2000, 0, 0, 0, 16.0 / 9.0);
+    assert(vId > 0);
+    assert(model.count() == 2);
+    assert(model.logicalClipCount() == 1);
+    const TimelineClip* vClip = model.clipById(vId);
+    assert(vClip && !vClip->isAudio && vClip->trackIndex == 0 && vClip->linkGroupId > 0);
+    const int leftGroupId = vClip->linkGroupId;
+
+    int aId = -1;
+    for (const auto& c : model.allClips()) {
+        if (!c.isAudio) continue;
+        assert(c.trackIndex == 0 && c.linkGroupId == leftGroupId);
+        aId = c.id;
+    }
+    assert(aId > 0);
+
+    assert(model.moveClip(vId, 1, 500));
+    assert(model.clipById(vId)->trackIndex == 1 && model.clipById(vId)->startMs == 500);
+    assert(model.clipById(aId)->trackIndex == 0 && model.clipById(aId)->startMs == 500);
+
+    assert(model.splitClipAt(1500));
+    assert(model.count() == 4);
+    assert(model.logicalClipCount() == 2);
+    assert(model.clipById(vId)->linkGroupId == leftGroupId);
+    assert(model.clipById(aId)->linkGroupId == leftGroupId);
+
+    int rightVideoId = -1;
+    int rightAudioId = -1;
+    for (const auto& c : model.allClips()) {
+        if (c.id == vId || c.id == aId) continue;
+        if (c.isAudio) rightAudioId = c.id;
+        else rightVideoId = c.id;
+    }
+    assert(rightVideoId > 0 && rightAudioId > 0);
+    const int rightGroupId = model.clipById(rightVideoId)->linkGroupId;
+    assert(rightGroupId > 0 && rightGroupId != leftGroupId);
+    assert(model.clipById(rightAudioId)->linkGroupId == rightGroupId);
+
+    assert(model.unlinkClip(vId));
+    assert(model.logicalClipCount() == 3);
+    assert(model.clipById(vId)->linkGroupId == 0);
+    assert(model.clipById(aId)->linkGroupId == 0);
+    assert(model.clipById(rightVideoId)->linkGroupId == rightGroupId);
+
+    assert(model.removeClipById(aId));
+    assert(model.count() == 3);
+    assert(model.clipById(vId) != nullptr);
+    assert(model.undo());
+    assert(model.count() == 4);
+    assert(model.clipById(aId) != nullptr);
+
+    const int logicalBeforeBgm = model.logicalClipCount();
+    const int bgmId = model.addAudioClipAt("C:/bgm.wav", "bgm.wav", 3000, 1, 0);
+    assert(bgmId > 0);
+    assert(model.logicalClipCount() == logicalBeforeBgm + 1);
+    const TimelineClip* bgm = model.clipById(bgmId);
+    assert(bgm && bgm->isAudio && bgm->trackIndex == 1 && bgm->linkGroupId == 0);
+
+    const QString tag = QUuid::createUuid().toString(QUuid::Id128).left(8);
+    const QString tempFile = QDir::tempPath() + QStringLiteral("/cernia_phase8b_") + tag + QStringLiteral(".cernia");
+    cernia::project::ProjectDocument doc;
+    doc.tracks = { TrackState{true, false} };
+    doc.audioTracks = { TrackState{true, true}, TrackState{true, false} };
+    doc.clips = model.allClips();
+    cernia::project::ProjectMediaItem mediaItem;
+    mediaItem.sourcePath = QStringLiteral("C:/bgm.wav");
+    mediaItem.fileName = QStringLiteral("bgm.wav");
+    mediaItem.hasAudio = true;
+    doc.mediaBin.push_back(mediaItem);
+    QString err;
+    assert(cernia::project::saveProjectDocument(doc, tempFile, err));
+
+    cernia::project::ProjectDocument loaded;
+    assert(cernia::project::loadProjectDocument(tempFile, loaded, err));
+    assert(loaded.audioTracks.size() == 2);
+    assert(loaded.audioTracks[0].muted && !loaded.audioTracks[1].muted);
+    assert(loaded.mediaBin.size() == 1 && loaded.mediaBin[0].hasAudio);
+    bool sawBgm = false;
+    bool sawLinkedAudio = false;
+    bool sawLinkedVideo = false;
+    for (const auto& c : loaded.clips) {
+        if (c.isAudio && c.trackIndex == 1 && c.linkGroupId == 0) sawBgm = true;
+        if (c.isAudio && c.linkGroupId == rightGroupId) sawLinkedAudio = true;
+        if (!c.isAudio && c.linkGroupId == rightGroupId) sawLinkedVideo = true;
+    }
+    assert(sawBgm && sawLinkedAudio && sawLinkedVideo);
+    QFile::remove(tempFile);
+
+    const std::filesystem::path ffmpegExe = findFfmpegExe();
+    const QString exportDir = QDir::tempPath() + QStringLiteral("/cernia_phase8b_export_") + tag;
+    assert(QDir().mkpath(exportDir));
+    const QString srcPath = exportDir + QStringLiteral("/src.mp4");
+    assert(makeSourceVideo(srcPath, 320, 180, QStringLiteral("#2266cc"), L"0x2266cc", 440, ffmpegExe));
+
+    cernia::exporter::ExportJobSpec spec;
+    spec.width = 320;
+    spec.height = 180;
+    spec.sequenceWidth = 1920;
+    spec.sequenceHeight = 1080;
+    spec.fps = 30.0;
+    spec.tracks = { TrackState{true, false} };
+    spec.audioTracks = { TrackState{true, true}, TrackState{true, false} };
+    spec.totalDurationMs = 1000;
+    spec.outputPath = exportDir + QStringLiteral("/phase8b_split_export.mp4");
+    spec.preferNvenc = false;
+
+    TimelineClip videoClip;
+    videoClip.id = 1;
+    videoClip.trackIndex = 0;
+    videoClip.sourcePath = srcPath;
+    videoClip.fileName = QStringLiteral("src.mp4");
+    videoClip.startMs = 0;
+    videoClip.outMs = 1000;
+    videoClip.durationMs = 1000;
+    videoClip.sourceDurationMs = 1200;
+    TimelineClip audioClip = videoClip;
+    audioClip.id = 2;
+    audioClip.trackIndex = 1;
+    audioClip.isAudio = true;
+    spec.clips = { videoClip, audioClip };
+
+    cernia::exporter::ExportProgress progress;
+    std::atomic<bool> cancel{false};
+    const cernia::exporter::ExportResult res = cernia::exporter::runExportJob(spec, progress, cancel);
+    assert(res.ok);
+    const cernia::media::MediaInfo info =
+        cernia::media::probeMediaFile(spec.outputPath.toUtf8().toStdString());
+    assert(info.valid && info.hasVideo && info.hasAudio);
+    QDir(exportDir).removeRecursively();
+
+    std::cout << "Phase 8B OK | linked_va=yes | unlink=yes | project_roundtrip=yes | split_export=yes\n";
+}
+
 }
 
 int main() {
@@ -570,6 +760,8 @@ int main() {
     testPhase6ProjectStore();
     testPhase6Delta();
     testPhase7Export();
+    testPhase8AWaveformAndTrackHelpers();
+    testPhase8BSplitAudioAndUnlink();
 
     const auto enc = cernia::media::detectVideoEncoder();
     assert(enc.activeBackend == "NVENC" || enc.activeBackend == "CPU");

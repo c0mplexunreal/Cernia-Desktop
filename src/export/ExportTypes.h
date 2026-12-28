@@ -24,6 +24,7 @@ struct ExportJobSpec {
     QString background = QStringLiteral("#000000");
 
     std::vector<TrackState> tracks;
+    std::vector<TrackState> audioTracks;
     std::vector<TimelineClip> clips;
     qint64 totalDurationMs = 0;
 

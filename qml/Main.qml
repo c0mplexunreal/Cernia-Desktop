@@ -109,6 +109,7 @@ ApplicationWindow {
     Shortcut { sequence: "Down"; context: Qt.ApplicationShortcut; enabled: window.editorActive && appController.timelineModel.count > 0 && !window.exportDialogOpen; onActivated: appController.jumpToNextClipEdge() }
     Shortcut { sequence: "S"; context: Qt.ApplicationShortcut; enabled: window.editorActive && appController.timelineModel.count > 0 && !window.exportDialogOpen; onActivated: appController.splitAtPlayhead() }
     Shortcut { sequence: "Ctrl+K"; context: Qt.ApplicationShortcut; enabled: window.editorActive && appController.timelineModel.count > 0 && !window.exportDialogOpen; onActivated: appController.splitAtPlayhead() }
+    Shortcut { sequence: "Ctrl+L"; context: Qt.ApplicationShortcut; enabled: window.editorActive && appController.selectedClipLinked && !window.exportDialogOpen; onActivated: appController.unlinkSelectedClip() }
     Shortcut { sequence: "Ctrl+Z"; context: Qt.ApplicationShortcut; enabled: window.editorActive && appController.timelineModel.canUndo && !window.exportDialogOpen; onActivated: appController.undo() }
     Shortcut { sequence: "Ctrl+Shift+Z"; context: Qt.ApplicationShortcut; enabled: window.editorActive && appController.timelineModel.canRedo && !window.exportDialogOpen; onActivated: appController.redo() }
     Shortcut { sequence: "Ctrl+Y"; context: Qt.ApplicationShortcut; enabled: window.editorActive && appController.timelineModel.canRedo && !window.exportDialogOpen; onActivated: appController.redo() }
@@ -175,6 +176,7 @@ ApplicationWindow {
             InfoRow { label: "Up / Down"; value: "Previous / Next clip edge"; monospace: false; labelWidth: 118 }
             InfoRow { label: "V / C"; value: "Select / Razor tool"; monospace: false; labelWidth: 118 }
             InfoRow { label: "S / Ctrl+K"; value: "Split clip at playhead"; monospace: false; labelWidth: 118 }
+            InfoRow { label: "Ctrl+L"; value: "Unlink Audio & Video"; monospace: false; labelWidth: 118 }
             InfoRow { label: "Del / Shift+Del"; value: "Delete / Ripple Delete"; monospace: false; labelWidth: 118 }
             InfoRow { label: "Ctrl+Z / Shift+Z"; value: "Undo / Redo (Ctrl+Y)"; monospace: false; labelWidth: 118 }
             InfoRow { label: "Ctrl+C / V / D"; value: "Copy / Paste / Duplicate"; monospace: false; labelWidth: 118 }
@@ -187,7 +189,7 @@ ApplicationWindow {
     FileDialog {
         id: fileDialog
         title: "Import Video"
-        nameFilters: ["Media files (*.mp4 *.mkv *.mov *.avi *.webm *.m4v *.ts *.flv *.mp3 *.wav)", "All files (*)"]
+        nameFilters: ["Media files (*.mp4 *.mkv *.mov *.avi *.webm *.m4v *.ts *.flv *.mp3 *.wav *.aac *.flac *.ogg)", "All files (*)"]
         onAccepted: appController.openFileUrl(selectedFile)
     }
 
@@ -210,7 +212,7 @@ ApplicationWindow {
     FileDialog {
         id: relinkDialog
         title: "Relink Missing Media"
-        nameFilters: ["Media files (*.mp4 *.mkv *.mov *.avi *.webm *.m4v *.ts *.flv *.mp3 *.wav)", "All files (*)"]
+        nameFilters: ["Media files (*.mp4 *.mkv *.mov *.avi *.webm *.m4v *.ts *.flv *.mp3 *.wav *.aac *.flac *.ogg)", "All files (*)"]
         onAccepted: {
             if (window.relinkTargetIndex >= 0) {
                 appController.relinkMediaItem(window.relinkTargetIndex, selectedFile)
@@ -241,6 +243,7 @@ ApplicationWindow {
         id: dragProxy
         property string mediaPath: ""
         property string mediaName: ""
+        property bool mediaIsAudioOnly: false
 
         parent: window.contentItem
         z: 200
@@ -441,6 +444,9 @@ ApplicationWindow {
             handle: Item {
                 implicitHeight: Theme.splitTimelineHandleHitSize
                 HoverHandler { id: vHandleHover; cursorShape: Qt.SplitVCursor }
+                SplitHandle.onPressedChanged: {
+                    if (SplitHandle.pressed) window.timelineMaximized = false
+                }
 
                 Rectangle {
                     anchors.left: parent.left
@@ -788,7 +794,7 @@ ApplicationWindow {
                                             }
 
                                             onPositionChanged: (mouse) => {
-                                                if (!pressed || !binCard.modelData.hasVideo) return
+                                                if (!pressed || (!binCard.modelData.hasVideo && !binCard.modelData.hasAudio)) return
                                                 const dx = Math.abs(mouse.x - pressPos.x)
                                                 const dy = Math.abs(mouse.y - pressPos.y)
                                                 if (!dragging && (dx > 6 || dy > 6)) {
@@ -796,6 +802,7 @@ ApplicationWindow {
                                                     const pt = cardDragArea.mapToItem(window.contentItem, mouse.x, mouse.y)
                                                     dragProxy.mediaPath = binCard.modelData.filePath
                                                     dragProxy.mediaName = binCard.modelData.fileName
+                                                    dragProxy.mediaIsAudioOnly = !binCard.modelData.hasVideo && binCard.modelData.hasAudio
                                                     dragProxy.x = pt.x - dragProxy.width * 0.5
                                                     dragProxy.y = pt.y - dragProxy.height * 0.5
                                                     dragProxy.Drag.active = true
@@ -1011,7 +1018,7 @@ ApplicationWindow {
                                 }
 
                                 AppSlider {
-                                    visible: appController.timelineModel.selectedClipId >= 0
+                                    visible: appController.timelineModel.selectedClipId >= 0 && !appController.selectedClipIsAudio
                                     Layout.fillWidth: true
                                     label: "Scale"
                                     from: 0.1
@@ -1032,7 +1039,7 @@ ApplicationWindow {
                                 }
 
                                 AppSlider {
-                                    visible: appController.timelineModel.selectedClipId >= 0
+                                    visible: appController.timelineModel.selectedClipId >= 0 && !appController.selectedClipIsAudio
                                     Layout.fillWidth: true
                                     label: "Pos X"
                                     from: -appController.sequenceWidth
@@ -1052,7 +1059,7 @@ ApplicationWindow {
                                 }
 
                                 AppSlider {
-                                    visible: appController.timelineModel.selectedClipId >= 0
+                                    visible: appController.timelineModel.selectedClipId >= 0 && !appController.selectedClipIsAudio
                                     Layout.fillWidth: true
                                     label: "Pos Y"
                                     from: -appController.sequenceHeight
@@ -1072,7 +1079,7 @@ ApplicationWindow {
                                 }
 
                                 AppSlider {
-                                    visible: appController.timelineModel.selectedClipId >= 0
+                                    visible: appController.timelineModel.selectedClipId >= 0 && !appController.selectedClipIsAudio
                                     Layout.fillWidth: true
                                     label: "Opacity"
                                     from: 0.0
@@ -1179,7 +1186,7 @@ ApplicationWindow {
                                     visible: appController.timelineModel.selectedClipId >= 0
                                     Layout.fillWidth: true
                                     label: "Track"
-                                    value: appController.selectedClipTrack > 0 ? ("V" + appController.selectedClipTrack) : "-"
+                                    value: appController.selectedClipTrack > 0 ? ((appController.selectedClipIsAudio ? "A" : "V") + appController.selectedClipTrack) : "-"
                                     labelWidth: 56
                                 }
                             }
@@ -1343,6 +1350,11 @@ ApplicationWindow {
                                     Component.onCompleted: appController.attachPreviewItem(videoPreview)
                                 }
 
+                                PreviewTransformOverlay {
+                                    anchors.fill: parent
+                                    z: 10
+                                }
+
                                 Column {
                                     visible: previewStage.showEmptyLogo
                                     anchors.centerIn: parent
@@ -1457,7 +1469,7 @@ ApplicationWindow {
                                 }
 
                                 InfoRow { label: "Clip"; value: appController.selectedClipName; monospace: false; singleLineElideMiddle: true }
-                                InfoRow { label: "Track"; value: appController.selectedClipTrack > 0 ? ("V" + appController.selectedClipTrack) : "-" }
+                                InfoRow { label: "Track"; value: appController.selectedClipTrack > 0 ? ((appController.selectedClipIsAudio ? "A" : "V") + appController.selectedClipTrack) : "-" }
                                 InfoRow { label: "Start"; value: appController.selectedClipStartText }
                                 InfoRow { label: "Duration"; value: appController.selectedClipDurationText }
                             }
@@ -1474,6 +1486,11 @@ ApplicationWindow {
                 SplitView.maximumHeight: Math.max(Theme.transportBarHeight + Theme.timelineCollapsedHeight, Math.round(mainVSplit.height * 0.75))
                 spacing: 0
                 clip: true
+                onHeightChanged: {
+                    if (!window.timelineExpanded && height > Theme.transportBarHeight + Theme.timelineCollapsedHeight + 16) {
+                        window.timelineExpanded = true
+                    }
+                }
 
                 Rectangle {
                     id: transportBar

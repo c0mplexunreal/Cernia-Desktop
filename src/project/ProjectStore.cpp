@@ -99,6 +99,7 @@ QJsonObject serializeDocument(const ProjectDocument& doc) {
         obj.insert(QStringLiteral("bitrateText"), m.bitrateText);
         obj.insert(QStringLiteral("fileSizeText"), m.fileSizeText);
         obj.insert(QStringLiteral("hasVideo"), m.hasVideo);
+        obj.insert(QStringLiteral("hasAudio"), m.hasAudio);
         mediaArr.append(obj);
     }
     root.insert(QStringLiteral("mediaBin"), mediaArr);
@@ -109,6 +110,14 @@ QJsonObject serializeDocument(const ProjectDocument& doc) {
         tObj.insert(QStringLiteral("visible"), t.visible);
         tObj.insert(QStringLiteral("muted"), t.muted);
         tracksArr.append(tObj);
+    }
+
+    QJsonArray audioTracksArr;
+    for (const auto& t : doc.audioTracks) {
+        QJsonObject tObj;
+        tObj.insert(QStringLiteral("visible"), t.visible);
+        tObj.insert(QStringLiteral("muted"), t.muted);
+        audioTracksArr.append(tObj);
     }
 
     QJsonArray clipsArr;
@@ -129,12 +138,15 @@ QJsonObject serializeDocument(const ProjectDocument& doc) {
         cObj.insert(QStringLiteral("offsetY"), c.offsetY);
         cObj.insert(QStringLiteral("opacity"), c.opacity);
         cObj.insert(QStringLiteral("volume"), c.volume);
+        cObj.insert(QStringLiteral("isAudio"), c.isAudio);
+        cObj.insert(QStringLiteral("linkGroupId"), c.linkGroupId);
         clipsArr.append(cObj);
     }
 
     QJsonObject tl;
     tl.insert(QStringLiteral("trackCount"), static_cast<int>(doc.tracks.size()));
     tl.insert(QStringLiteral("tracks"), tracksArr);
+    tl.insert(QStringLiteral("audioTracks"), audioTracksArr);
     tl.insert(QStringLiteral("positionMs"), doc.positionMs);
     tl.insert(QStringLiteral("nextClipId"), doc.nextClipId);
     tl.insert(QStringLiteral("clips"), clipsArr);
@@ -197,6 +209,7 @@ bool deserializeDocument(const QByteArray& bytes, const QString& projectDir, Pro
         item.bitrateText = obj.value(QStringLiteral("bitrateText")).toString(QStringLiteral("-"));
         item.fileSizeText = obj.value(QStringLiteral("fileSizeText")).toString(QStringLiteral("-"));
         item.hasVideo = obj.value(QStringLiteral("hasVideo")).toBool(false);
+        item.hasAudio = obj.value(QStringLiteral("hasAudio")).toBool(false);
         item.missing = !QFileInfo::exists(item.sourcePath);
         if (!item.sourcePath.isEmpty()) {
             doc.mediaBin.push_back(std::move(item));
@@ -221,6 +234,19 @@ bool deserializeDocument(const QByteArray& bytes, const QString& projectDir, Pro
         doc.tracks = { TrackState{}, TrackState{} };
     }
 
+    const QJsonArray audioTracksArr = tl.value(QStringLiteral("audioTracks")).toArray();
+    doc.audioTracks.clear();
+    for (int i = 0; i < audioTracksArr.size() && i < kMaxTracks; ++i) {
+        const QJsonObject tObj = audioTracksArr[i].toObject();
+        doc.audioTracks.push_back(TrackState{
+            tObj.value(QStringLiteral("visible")).toBool(true),
+            tObj.value(QStringLiteral("muted")).toBool(false)
+        });
+    }
+    if (doc.audioTracks.empty()) {
+        doc.audioTracks = { TrackState{}, TrackState{} };
+    }
+
     int maxClipId = 0;
     const QJsonArray clipsArr = tl.value(QStringLiteral("clips")).toArray();
     doc.clips.reserve(static_cast<size_t>(clipsArr.size()));
@@ -231,7 +257,12 @@ bool deserializeDocument(const QByteArray& bytes, const QString& projectDir, Pro
         c.id = cObj.value(QStringLiteral("id")).toInt(0);
         if (c.id <= 0) c.id = maxClipId + 1;
         maxClipId = std::max(maxClipId, c.id);
-        c.trackIndex = std::clamp(cObj.value(QStringLiteral("trackIndex")).toInt(0), 0, static_cast<int>(doc.tracks.size()) - 1);
+        c.isAudio = cObj.value(QStringLiteral("isAudio")).toBool(false);
+        c.linkGroupId = std::max(0, cObj.value(QStringLiteral("linkGroupId")).toInt(0));
+        c.trackIndex = std::clamp(
+            cObj.value(QStringLiteral("trackIndex")).toInt(0),
+            0,
+            static_cast<int>(c.isAudio ? doc.audioTracks.size() : doc.tracks.size()) - 1);
         c.sourcePath = resolveMaybeRelativePath(projectDir, cObj.value(QStringLiteral("sourcePath")).toString());
         c.fileName = cObj.value(QStringLiteral("fileName")).toString();
         c.startMs = std::max<qint64>(0, static_cast<qint64>(cObj.value(QStringLiteral("startMs")).toDouble(0.0)));

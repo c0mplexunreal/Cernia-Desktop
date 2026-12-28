@@ -27,6 +27,7 @@ struct ProjectMediaItem {
     QString bitrateText;
     QString fileSizeText;
     bool hasVideo = false;
+    bool hasAudio = false;
     bool missing = false;
 };
 
@@ -44,6 +45,7 @@ struct ProjectDocument {
     qint64 positionMs = 0;
     int nextClipId = 1;
     std::vector<TrackState> tracks = { TrackState{}, TrackState{} };
+    std::vector<TrackState> audioTracks = { TrackState{}, TrackState{} };
     std::vector<TimelineClip> clips;
     std::vector<ProjectMediaItem> mediaBin;
 };

@@ -75,7 +75,6 @@ private:
     };
 
     void workerLoop();
-    void runPlaybackJob(const PlaybackJob& job);
     uint64_t nextFrameId();
 
     FrameCallback onScrubFrame_;

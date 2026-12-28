@@ -61,10 +61,9 @@ private:
     std::atomic<int64_t> submittedFrames_{0};
     std::atomic<int64_t> paddingFrames_{0};
 
-    std::atomic<size_t> maxBufferedFrames_{kSampleRate * 60 / 1000};
+    std::atomic<size_t> maxBufferedFrames_{kSampleRate * 150 / 1000};
     void* stopEvent_ = nullptr;
     std::thread renderThread_;
 };
 
 }
-

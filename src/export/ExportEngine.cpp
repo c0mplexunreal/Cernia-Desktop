@@ -331,9 +331,18 @@ ExportResult runExportJob(
                 return fail("avformat_write_header failed: " + ffErrorString(headerRet));
             }
 
+            bool hasAudioClip = false;
+            for (const auto& c : spec.clips) {
+                if (c.isAudio) {
+                    hasAudioClip = true;
+                    break;
+                }
+            }
+            const bool useSplitAudio = hasAudioClip || !spec.audioTracks.empty();
             const size_t trackCount = spec.tracks.size();
+            const size_t audioTrackCount = useSplitAudio ? spec.audioTracks.size() : spec.tracks.size();
             std::vector<SequentialVideoReader> videoReaders(trackCount);
-            std::vector<SequentialAudioReader> audioReaders(trackCount);
+            std::vector<SequentialAudioReader> audioReaders(audioTrackCount);
             ExportCompositor compositor(
                 outW, outH, spec.sequenceWidth, spec.sequenceHeight, spec.background);
 
@@ -366,6 +375,7 @@ ExportResult runExportJob(
                     if (!spec.tracks[t].visible) continue;
                     const TimelineClip* active = nullptr;
                     for (const auto& c : spec.clips) {
+                        if (c.isAudio) continue;
                         if (c.trackIndex != static_cast<int>(t)) continue;
                         if (c.missing || c.sourcePath.isEmpty()) continue;
                         if (tMs >= c.startMs && tMs < c.startMs + c.durationMs) {
@@ -423,10 +433,15 @@ ExportResult runExportJob(
                     mixInterleaved.assign(
                         static_cast<size_t>(chunk) * SequentialAudioReader::kChannels, 0.0f);
 
-                    for (size_t t = 0; t < trackCount; ++t) {
-                        if (!spec.tracks[t].visible || spec.tracks[t].muted) continue;
+                    for (size_t t = 0; t < audioTrackCount; ++t) {
+                        if (useSplitAudio) {
+                            if (t >= spec.audioTracks.size() || spec.audioTracks[t].muted) continue;
+                        } else {
+                            if (!spec.tracks[t].visible || spec.tracks[t].muted) continue;
+                        }
                         const TimelineClip* active = nullptr;
                         for (const auto& c : spec.clips) {
+                            if (useSplitAudio ? !c.isAudio : c.isAudio) continue;
                             if (c.trackIndex != static_cast<int>(t)) continue;
                             if (c.missing || c.sourcePath.isEmpty()) continue;
                             if (audioMs >= c.startMs && audioMs < c.startMs + c.durationMs) {

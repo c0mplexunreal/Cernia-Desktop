@@ -5,6 +5,7 @@
 #include "media/FilmstripWorker.h"
 #include "media/FrameDecoder.h"
 #include "media/ThumbnailWorker.h"
+#include "media/WaveformWorker.h"
 #include "project/ProjectStore.h"
 #include "render/D3DRenderStub.h"
 #include "timeline/TimelineModel.h"
@@ -24,6 +25,7 @@
 #include <cstdint>
 #include <memory>
 #include <thread>
+#include <unordered_map>
 #include <vector>
 
 class FilmstripImageProvider;
@@ -51,6 +53,7 @@ struct MediaBinEntry {
     QString thumbnailUrl;
     int thumbnailRev = 0;
     bool hasVideo = false;
+    bool hasAudio = false;
     bool missing = false;
 };
 
@@ -104,6 +107,8 @@ class AppController final : public QObject {
     Q_PROPERTY(TimelineModel* timelineModel READ timelineModel CONSTANT)
 
     Q_PROPERTY(int selectedClipTrack READ selectedClipTrack NOTIFY selectedClipInfoChanged)
+    Q_PROPERTY(bool selectedClipIsAudio READ selectedClipIsAudio NOTIFY selectedClipInfoChanged)
+    Q_PROPERTY(bool selectedClipLinked READ selectedClipLinked NOTIFY selectedClipInfoChanged)
     Q_PROPERTY(QString selectedClipStartText READ selectedClipStartText NOTIFY selectedClipInfoChanged)
     Q_PROPERTY(QString selectedClipDurationText READ selectedClipDurationText NOTIFY selectedClipInfoChanged)
     Q_PROPERTY(QString selectedClipName READ selectedClipName NOTIFY selectedClipInfoChanged)
@@ -112,6 +117,9 @@ class AppController final : public QObject {
     Q_PROPERTY(double selectedClipOffsetY READ selectedClipOffsetY NOTIFY selectedClipInfoChanged)
     Q_PROPERTY(double selectedClipOpacity READ selectedClipOpacity NOTIFY selectedClipInfoChanged)
     Q_PROPERTY(double selectedClipVolume READ selectedClipVolume NOTIFY selectedClipInfoChanged)
+    Q_PROPERTY(double selectedClipAspectRatio READ selectedClipAspectRatio NOTIFY selectedClipInfoChanged)
+    Q_PROPERTY(bool selectedClipVisibleAtPlayhead READ selectedClipVisibleAtPlayhead NOTIFY selectedClipOverlayChanged)
+    Q_PROPERTY(int waveformRevision READ waveformRevision NOTIFY waveformRevisionChanged)
 
     Q_PROPERTY(qint64 positionMs READ positionMs NOTIFY playbackChanged)
     Q_PROPERTY(QString positionText READ positionText NOTIFY playbackChanged)
@@ -185,6 +193,8 @@ public:
     TimelineModel* timelineModel() { return &timelineModel_; }
 
     int selectedClipTrack() const;
+    bool selectedClipIsAudio() const;
+    bool selectedClipLinked() const;
     QString selectedClipStartText() const;
     QString selectedClipDurationText() const;
     QString selectedClipName() const;
@@ -193,6 +203,9 @@ public:
     double selectedClipOffsetY() const;
     double selectedClipOpacity() const;
     double selectedClipVolume() const;
+    double selectedClipAspectRatio() const;
+    bool selectedClipVisibleAtPlayhead() const;
+    int waveformRevision() const { return waveformRevision_; }
 
     qint64 positionMs() const;
     QString positionText() const;
@@ -238,6 +251,7 @@ public:
     Q_INVOKABLE int sourceIdForPath(const QString& localPath) const;
     Q_INVOKABLE QString filmstripUrlForKey(const QString& key) const;
     Q_INVOKABLE void requestFilmstripTiles(const QVariantList& requests);
+    Q_INVOKABLE QVariantList waveformBars(int sourceId, qint64 inMs, qint64 durationMs, int barCount) const;
 
     Q_INVOKABLE void setActivePane(const QString& pane);
     Q_INVOKABLE void setPreviewMode(const QString& mode);
@@ -259,6 +273,12 @@ public:
     Q_INVOKABLE void addBinItemToTimeline(int index);
     Q_INVOKABLE void addPathToTimelineAt(const QString& localPath, int trackIndex, qint64 startMs);
     Q_INVOKABLE void dropExternalUrlsToTimelineAt(const QList<QUrl>& urls, int trackIndex, qint64 startMs);
+    Q_INVOKABLE void addAudioPathToTimelineAt(const QString& localPath, int audioTrackIndex, qint64 startMs);
+    Q_INVOKABLE void dropExternalUrlsToAudioTrackAt(const QList<QUrl>& urls, int audioTrackIndex, qint64 startMs);
+    Q_INVOKABLE void unlinkSelectedClip();
+    Q_INVOKABLE void addAudioTrack();
+    Q_INVOKABLE void removeAudioTrack(int trackIndex);
+    Q_INVOKABLE void toggleAudioTrackMuted(int trackIndex);
     Q_INVOKABLE void moveTimelineClip(int clipId, int targetTrackIndex, qint64 targetStartMs);
     Q_INVOKABLE void trimTimelineClipLeft(int clipId, qint64 newStartMs);
     Q_INVOKABLE void trimTimelineClipRight(int clipId, qint64 newEndMs);
@@ -305,6 +325,8 @@ signals:
     void mediaBinChanged();
     void selectedClipInfoChanged();
     void playbackChanged();
+    void waveformRevisionChanged();
+    void selectedClipOverlayChanged();
     void hardwareChanged();
 
 private:
@@ -396,6 +418,7 @@ private:
     std::array<uint64_t, kMaxTracks> activeScrubGens_{};
     std::array<uint64_t, kMaxTracks> activePlaybackGens_{};
     std::array<CachedTrackFrame, kMaxTracks> cachedTrackFrames_{};
+    std::vector<int> lastProgramClipIds_;
 
     bool isPlaying_ = false;
     double playbackRate_ = 0.0;
@@ -406,6 +429,9 @@ private:
     cernia::media::AudioMixerEngine audioMixer_;
     cernia::media::ThumbnailWorker thumbnailWorker_;
     cernia::media::FilmstripWorker filmstripWorker_;
+    cernia::media::WaveformWorker waveformWorker_;
+    std::unordered_map<int, std::vector<float>> waveformPeaks_;
+    int waveformRevision_ = 0;
 
     QTimer playbackTimer_;
     std::chrono::steady_clock::time_point playStartClock_{};

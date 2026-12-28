@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(CerniaWindows VERSION 0.7.0 LANGUAGES CXX)
+project(CerniaWindows VERSION 0.8.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -31,6 +31,8 @@ add_library(cernia_core STATIC
     src/media/AudioMixerEngine.cpp
     src/media/ThumbnailWorker.h
     src/media/ThumbnailWorker.cpp
+    src/media/WaveformWorker.h
+    src/media/WaveformWorker.cpp
     src/project/ProjectStore.h
     src/project/ProjectStore.cpp
     src/timeline/LiveTrackFlags.h
@@ -78,6 +80,8 @@ qt_add_executable(cernia WIN32
     src/app/ExportController.cpp
     src/render/VideoPreviewItem.h
     src/render/VideoPreviewItem.cpp
+    src/render/WaveformItem.h
+    src/render/WaveformItem.cpp
     src/render/ThumbnailImageProvider.h
     src/render/ThumbnailImageProvider.cpp
     src/render/FilmstripImageProvider.h
@@ -103,6 +107,7 @@ qt_add_qml_module(cernia
         qml/components/ScrubBar.qml
         qml/components/ZoomScrollBar.qml
         qml/components/TimelineView.qml
+        qml/components/PreviewTransformOverlay.qml
     RESOURCES
         qml/theme/qmldir
         resources/icons/cernia_logo.svg
