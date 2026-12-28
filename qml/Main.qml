@@ -139,6 +139,18 @@ ApplicationWindow {
         width: 380
         padding: Theme.spaceMd
         closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+        enter: Transition {
+            ParallelAnimation {
+                NumberAnimation { property: "opacity"; from: 0.0; to: 1.0; duration: Theme.animPopup; easing.type: Theme.animEase }
+                NumberAnimation { property: "scale"; from: 0.96; to: 1.0; duration: Theme.animPopup; easing.type: Theme.animEase }
+            }
+        }
+        exit: Transition {
+            ParallelAnimation {
+                NumberAnimation { property: "opacity"; from: 1.0; to: 0.0; duration: Theme.animNormal; easing.type: Theme.animEaseIn }
+                NumberAnimation { property: "scale"; from: 1.0; to: 0.97; duration: Theme.animNormal; easing.type: Theme.animEaseIn }
+            }
+        }
 
         background: Rectangle {
             color: Theme.bgPopover
@@ -210,7 +222,10 @@ ApplicationWindow {
     ProjectHubView {
         id: projectHubView
         anchors.fill: parent
-        visible: appController.appMode === "hub"
+        opacity: appController.appMode === "hub" ? 1.0 : 0.0
+        visible: opacity > 0.01
+        enabled: appController.appMode === "hub"
+        Behavior on opacity { NumberAnimation { duration: Theme.animPopup; easing.type: Theme.animEase } }
         onNewProjectRequested: sequenceSettingsDialog.openForCreate(
             "Untitled Project",
             appController.sequenceWidth,
@@ -258,7 +273,10 @@ ApplicationWindow {
 
     ColumnLayout {
         anchors.fill: parent
-        visible: appController.appMode === "editor"
+        opacity: appController.appMode === "editor" ? 1.0 : 0.0
+        visible: opacity > 0.01
+        enabled: appController.appMode === "editor"
+        Behavior on opacity { NumberAnimation { duration: Theme.animPopup; easing.type: Theme.animEase } }
         spacing: 0
 
         Rectangle {
@@ -484,12 +502,13 @@ ApplicationWindow {
                         color: Theme.timelineRulerBg
 
                         Rectangle {
-                            visible: leftPanel.isActivePane
+                            opacity: leftPanel.isActivePane ? 1.0 : 0.0
                             anchors.left: parent.left
                             anchors.right: parent.right
                             anchors.top: parent.top
                             height: 1
                             color: Theme.accent
+                            Behavior on opacity { NumberAnimation { duration: Theme.animNormal; easing.type: Theme.animEase } }
                         }
 
                         RowLayout {
@@ -518,6 +537,7 @@ ApplicationWindow {
                                         color: tabBtn.selected
                                             ? Theme.bgSurface
                                             : (tabMouse.containsMouse ? Theme.bgSurfaceHover : "transparent")
+                                        Behavior on color { ColorAnimation { duration: Theme.animFast; easing.type: Theme.animEase } }
                                     }
 
                                     Row {
@@ -541,11 +561,12 @@ ApplicationWindow {
                                             font.pixelSize: Theme.fontSizeXs
                                             font.weight: tabBtn.selected ? Font.DemiBold : Font.Medium
                                             color: tabBtn.selected ? Theme.textPrimary : Theme.textMuted
+                                            Behavior on color { ColorAnimation { duration: Theme.animFast; easing.type: Theme.animEase } }
                                         }
                                     }
 
                                     Rectangle {
-                                        visible: tabBtn.selected
+                                        opacity: tabBtn.selected ? 1.0 : 0.0
                                         anchors.left: parent.left
                                         anchors.right: parent.right
                                         anchors.bottom: parent.bottom
@@ -553,6 +574,7 @@ ApplicationWindow {
                                         anchors.rightMargin: 6
                                         height: 2
                                         color: Theme.accent
+                                        Behavior on opacity { NumberAnimation { duration: Theme.animNormal; easing.type: Theme.animEase } }
                                     }
 
                                     MouseArea {
@@ -1194,14 +1216,16 @@ ApplicationWindow {
                                     font.pixelSize: Theme.fontSizeSm
                                     font.weight: Font.Medium
                                     color: appController.previewMode === "source" ? Theme.textPrimary : Theme.textMuted
+                                    Behavior on color { ColorAnimation { duration: Theme.animFast; easing.type: Theme.animEase } }
                                 }
                                 Rectangle {
-                                    visible: appController.previewMode === "source"
+                                    opacity: appController.previewMode === "source" ? 1.0 : 0.0
                                     anchors.left: parent.left
                                     anchors.right: parent.right
                                     anchors.bottom: parent.bottom
                                     height: 2
                                     color: Theme.accent
+                                    Behavior on opacity { NumberAnimation { duration: Theme.animNormal; easing.type: Theme.animEase } }
                                 }
                                 MouseArea {
                                     anchors.fill: parent
@@ -1221,14 +1245,16 @@ ApplicationWindow {
                                     font.pixelSize: Theme.fontSizeSm
                                     font.weight: Font.Medium
                                     color: appController.previewMode === "program" ? Theme.textPrimary : Theme.textMuted
+                                    Behavior on color { ColorAnimation { duration: Theme.animFast; easing.type: Theme.animEase } }
                                 }
                                 Rectangle {
-                                    visible: appController.previewMode === "program"
+                                    opacity: appController.previewMode === "program" ? 1.0 : 0.0
                                     anchors.left: parent.left
                                     anchors.right: parent.right
                                     anchors.bottom: parent.bottom
                                     height: 2
                                     color: Theme.accent
+                                    Behavior on opacity { NumberAnimation { duration: Theme.animNormal; easing.type: Theme.animEase } }
                                 }
                                 MouseArea {
                                     anchors.fill: parent
@@ -1286,8 +1312,8 @@ ApplicationWindow {
 
                             Rectangle {
                                 anchors.centerIn: parent
-                                width: stageBounds.fitWidth
-                                height: stageBounds.fitHeight
+                                width: Math.round(stageBounds.fitWidth)
+                                height: Math.round(stageBounds.fitHeight)
                                 color: appController.sequenceBackground === "transparent"
                                     ? Theme.bgStageBlack
                                     : appController.sequenceBackground
@@ -1295,23 +1321,20 @@ ApplicationWindow {
                                 border.color: Theme.borderStrong
                                 clip: true
 
-                                Canvas {
+                                Image {
                                     visible: appController.previewMode === "program" &&
                                              appController.timelineModel.count > 0 &&
                                              appController.sequenceBackground === "transparent"
                                     anchors.fill: parent
-                                    onWidthChanged: requestPaint()
-                                    onHeightChanged: requestPaint()
-                                    onPaint: {
-                                        const ctx = getContext("2d")
-                                        const s = 12
-                                        for (let y = 0; y < height; y += s) {
-                                            for (let x = 0; x < width; x += s) {
-                                                ctx.fillStyle = ((Math.floor(x / s) + Math.floor(y / s)) % 2 === 0) ? "#273244" : "#1a2230"
-                                                ctx.fillRect(x, y, s, s)
-                                            }
-                                        }
-                                    }
+                                    fillMode: Image.Tile
+                                    smooth: false
+                                    sourceSize: Qt.size(24, 24)
+                                    source: "data:image/svg+xml;utf8," + encodeURIComponent(
+                                        "<svg xmlns='http://www.w3.org/2000/svg' width='24' height='24'>" +
+                                        "<rect width='24' height='24' fill='" + Theme.checkerDark + "'/>" +
+                                        "<rect width='12' height='12' fill='" + Theme.checkerLight + "'/>" +
+                                        "<rect x='12' y='12' width='12' height='12' fill='" + Theme.checkerLight + "'/>" +
+                                        "</svg>")
                                 }
 
                                 VideoPreviewItem {

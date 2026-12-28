@@ -51,6 +51,7 @@ Button {
     background: Rectangle {
         radius: Theme.radiusSm
         border.width: 1
+        scale: control.enabled && control.down ? 0.97 : 1.0
         border.color: {
             if (!control.enabled)
                 return control.variant === "ghost" ? "transparent" : Theme.borderSubtle
@@ -82,7 +83,8 @@ Button {
             return control.down ? Theme.bgSurfacePressed : (control.hovered ? Theme.bgSurfaceHover : Theme.bgRecessed)
         }
 
-        Behavior on color { ColorAnimation { duration: Theme.animFast } }
-        Behavior on border.color { ColorAnimation { duration: Theme.animFast } }
+        Behavior on scale { NumberAnimation { duration: Theme.animFast; easing.type: Theme.animEase } }
+        Behavior on color { ColorAnimation { duration: Theme.animFast; easing.type: Theme.animEase } }
+        Behavior on border.color { ColorAnimation { duration: Theme.animFast; easing.type: Theme.animEase } }
     }
 }

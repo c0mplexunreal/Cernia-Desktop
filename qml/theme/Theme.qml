@@ -2,86 +2,95 @@ pragma Singleton
 import QtQuick
 
 QtObject {
-    readonly property color bgCanvas: "#070d17"
-    readonly property color bgTopBar: "#070d17"
-    readonly property color bgSurface: "#0c1524"
-    readonly property color bgRecessed: "#111e33"
-    readonly property color bgPopover: "#09101d"
-    readonly property color bgStageFrame: "#050a14"
+    readonly property color bgCanvas: "#09090b"
+    readonly property color bgTopBar: "#09090b"
+    readonly property color bgSurface: "#121215"
+    readonly property color bgRecessed: "#1a1a1e"
+    readonly property color bgPopover: "#111113"
+    readonly property color bgStageFrame: "#050506"
     readonly property color bgStageBlack: "#000000"
-    readonly property color bgSurfaceHover: "#162742"
-    readonly property color bgSurfacePressed: "#1c3152"
-    readonly property color bgDisabled: "#0e192b"
-    readonly property color timelineRulerBg: "#0a1220"
-    readonly property color trackLaneAlt: "#0a1322"
+    readonly property color bgSurfaceHover: "#242429"
+    readonly property color bgSurfacePressed: "#2e2e34"
+    readonly property color bgDisabled: "#141417"
+    readonly property color timelineRulerBg: "#0d0d0f"
+    readonly property color trackLaneAlt: "#0f0f12"
 
-    readonly property color borderSubtle: "#2494c5ff"
-    readonly property color borderStrong: "#577dd3fc"
+    readonly property color borderSubtle: "#1affffff"
+    readonly property color borderStrong: "#33ffffff"
 
-    readonly property color textPrimary: "#f1f5f9"
-    readonly property color textSecondary: "#cbd5e1"
-    readonly property color textMuted: "#7f97b5"
-    readonly property color textDisabled: "#526580"
+    readonly property color textPrimary: "#f4f4f5"
+    readonly property color textSecondary: "#c8c8ce"
+    readonly property color textMuted: "#8a8a94"
+    readonly property color textDisabled: "#55555e"
 
-    readonly property color accent: "#38bdf8"
-    readonly property color accentSoft: "#2138bdf8"
-    readonly property color accentBorder: "#6b38bdf8"
-    readonly property color accentText: "#7dd3fc"
+    readonly property color accent: "#e4e4e7"
+    readonly property color accentSoft: "#22ffffff"
+    readonly property color accentBorder: "#66ffffff"
+    readonly property color accentText: "#ffffff"
 
-    readonly property color primary: "#2563eb"
-    readonly property color primaryHover: "#1d4ed8"
-    readonly property color primaryPressed: "#1e40af"
-    readonly property color primaryText: "#ffffff"
+    readonly property color primary: "#f4f4f5"
+    readonly property color primaryHover: "#ffffff"
+    readonly property color primaryPressed: "#d4d4d8"
+    readonly property color primaryText: "#09090b"
 
-    readonly property color ok: "#10b981"
-    readonly property color okSoft: "#1f10b981"
-    readonly property color okBorder: "#5c10b981"
-    readonly property color okText: "#6ee7b7"
+    readonly property color ok: "#22c55e"
+    readonly property color okSoft: "#1f22c55e"
+    readonly property color okBorder: "#5c22c55e"
+    readonly property color okText: "#86efac"
 
     readonly property color warn: "#f59e0b"
     readonly property color warnSoft: "#1ff59e0b"
     readonly property color warnBorder: "#5cf59e0b"
     readonly property color warnText: "#fcd34d"
 
-    readonly property color danger: "#f43f5e"
-    readonly property color dangerSoft: "#1ff43f5e"
-    readonly property color dangerBorder: "#61f43f5e"
-    readonly property color dangerText: "#fda4af"
+    readonly property color danger: "#ef4444"
+    readonly property color dangerSoft: "#1fef4444"
+    readonly property color dangerBorder: "#61ef4444"
+    readonly property color dangerText: "#fca5a5"
 
-    readonly property color scrollThumb: "#4794c5ff"
-    readonly property color scrollThumbHover: "#8c38bdf8"
-    readonly property color playheadColor: "#38bdf8"
-    readonly property color playheadBandColor: "#2438bdf8"
-    readonly property color clipBg: "#13233c"
-    readonly property color clipBgHover: "#1a3052"
-    readonly property color clipBorderSelected: "#38bdf8"
-    readonly property color scrubTrackBg: "#111e33"
-    readonly property color sliderTrackBg: "#111e33"
-    readonly property color sliderKnobBg: "#f1f5f9"
+    readonly property color scrollThumb: "#33ffffff"
+    readonly property color scrollThumbHover: "#66ffffff"
+    readonly property color playheadColor: "#ffffff"
+    readonly property color playheadBandColor: "#1fffffff"
+    readonly property color clipBg: "#1c1c20"
+    readonly property color clipBgHover: "#26262c"
+    readonly property color clipBorderSelected: "#f4f4f5"
+    readonly property color scrubTrackBg: "#1e1e22"
+    readonly property color sliderTrackBg: "#222226"
+    readonly property color sliderKnobBg: "#f4f4f5"
+
+    readonly property string rulerTickMinor: "rgba(255, 255, 255, 0.22)"
+    readonly property string rulerTickMedium: "rgba(255, 255, 255, 0.36)"
+    readonly property string rulerTickMajor: "rgba(255, 255, 255, 0.56)"
+    readonly property string rulerLabelMinor: "#71717a"
+    readonly property string rulerLabelMajor: "#a1a1aa"
+    readonly property color clipHeaderOverlay: "#cc101013"
+    readonly property color checkerLight: "#2a2a2f"
+    readonly property color checkerDark: "#18181b"
 
     readonly property var trackPalette: [
-        "#3b82f6",
-        "#14b8a6",
-        "#8b5cf6",
-        "#f59e0b",
-        "#f43f5e",
-        "#10b981"
+        "#a1a1aa",
+        "#5eead4",
+        "#a78bfa",
+        "#fbbf24",
+        "#fb7185",
+        "#34d399"
     ]
     readonly property var trackClipBgPalette: [
-        "#122138",
-        "#0f2626",
-        "#1d1936",
-        "#291f10",
-        "#2b141e",
-        "#0e261f"
+        "#1e1e22",
+        "#192221",
+        "#201e26",
+        "#242019",
+        "#251c1f",
+        "#19231f"
     ]
     readonly property var trackClipBgHoverPalette: [
-        "#182d4c",
-        "#143434",
-        "#28224a",
-        "#362916",
-        "#381b28",
-        "#133329"
+        "#29292f",
+        "#22302e",
+        "#2b2834",
+        "#302a20",
+        "#322429",
+        "#21302a"
     ]
 
     function trackAccent(trackIndex) {
@@ -131,12 +140,15 @@ QtObject {
     readonly property int splitTimelineHandleHitSize: 12
     readonly property int zoomBarHeight: 16
     readonly property int previewTabsHeight: 34
-    readonly property color snapGuideColor: "#38bdf8"
-    readonly property color razorGuideColor: "#f43f5e"
-    readonly property color zoomTrackBg: "#0a1220"
-    readonly property color zoomThumbBg: "#2b4772"
-    readonly property color zoomThumbHover: "#3b629c"
+    readonly property color snapGuideColor: "#e4e4e7"
+    readonly property color razorGuideColor: "#ef4444"
+    readonly property color zoomTrackBg: "#0d0d0f"
+    readonly property color zoomThumbBg: "#2c2c32"
+    readonly property color zoomThumbHover: "#3e3e46"
 
-    readonly property int animFast: 80
-    readonly property int animNormal: 110
+    readonly property int animFast: 90
+    readonly property int animNormal: 150
+    readonly property int animPopup: 170
+    readonly property int animEase: Easing.OutCubic
+    readonly property int animEaseIn: Easing.InCubic
 }

@@ -87,6 +87,18 @@ Popup {
     modal: true
     padding: Theme.spaceLg
     closePolicy: exportController.isExporting ? Popup.NoAutoClose : (Popup.CloseOnEscape | Popup.CloseOnPressOutside)
+    enter: Transition {
+        ParallelAnimation {
+            NumberAnimation { property: "opacity"; from: 0.0; to: 1.0; duration: Theme.animPopup; easing.type: Theme.animEase }
+            NumberAnimation { property: "scale"; from: 0.96; to: 1.0; duration: Theme.animPopup; easing.type: Theme.animEase }
+        }
+    }
+    exit: Transition {
+        ParallelAnimation {
+            NumberAnimation { property: "opacity"; from: 1.0; to: 0.0; duration: Theme.animNormal; easing.type: Theme.animEaseIn }
+            NumberAnimation { property: "scale"; from: 1.0; to: 0.97; duration: Theme.animNormal; easing.type: Theme.animEaseIn }
+        }
+    }
 
     onDraftCodecChanged: {
         if (!nvencCapableForSelectedCodec)
@@ -577,6 +589,7 @@ Popup {
                     height: parent.height
                     radius: 3
                     color: Theme.accent
+                    Behavior on width { NumberAnimation { duration: Theme.animFast; easing.type: Theme.animEase } }
                 }
             }
 

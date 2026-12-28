@@ -45,6 +45,9 @@ Item {
         color: root.enabled ? Theme.textPrimary : Theme.bgDisabled
         border.width: 1
         border.color: root.enabled ? (scrubMouse.pressed || scrubMouse.containsMouse ? Theme.accent : Theme.borderStrong) : Theme.borderSubtle
+        scale: !root.enabled ? 1.0 : (scrubMouse.pressed ? 1.15 : (scrubMouse.containsMouse ? 1.08 : 1.0))
+        Behavior on scale { NumberAnimation { duration: Theme.animFast; easing.type: Theme.animEase } }
+        Behavior on border.color { ColorAnimation { duration: Theme.animFast; easing.type: Theme.animEase } }
     }
 
     MouseArea {
@@ -68,4 +71,3 @@ Item {
         }
     }
 }
-

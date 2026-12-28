@@ -16,6 +16,9 @@ struct LayerNodeSlot {
     int trackIndex = -1;
     uint64_t lastFrameId = 0;
     QSize lastSize;
+    QRectF lastRect;
+    QMatrix4x4 lastMatrix;
+    double lastOpacity = -1.0;
     QSGTransformNode* xform = nullptr;
     QSGOpacityNode* opacity = nullptr;
     QSGSimpleTextureNode* texNode = nullptr;
@@ -24,6 +27,7 @@ struct LayerNodeSlot {
 class PreviewRootNode final : public QSGNode {
 public:
     std::unordered_map<int, LayerNodeSlot> slotsByTrack;
+    std::vector<int> attachedOrder;
 };
 
 }
@@ -89,9 +93,12 @@ QSGNode* VideoPreviewItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData
         seqH = seqH_;
     }
 
-    if (snapshot.empty() || width() <= 0.0 || height() <= 0.0) {
+    if (snapshot.empty()) {
         delete oldNode;
         return nullptr;
+    }
+    if (width() <= 0.0 || height() <= 0.0) {
+        return oldNode;
     }
 
     auto* root = static_cast<PreviewRootNode*>(oldNode);
@@ -99,27 +106,26 @@ QSGNode* VideoPreviewItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData
         root = new PreviewRootNode();
     }
 
-    // Remove unused track nodes before updating active stack in bottom-to-top order.
-    std::unordered_map<int, bool> activeTracks;
+    std::vector<int> nextOrder;
     for (const auto& l : snapshot) {
         if (!l.image.isNull() && l.frameId != 0) {
-            activeTracks[l.trackIndex] = true;
+            nextOrder.push_back(l.trackIndex);
         }
     }
 
+    bool orderChanged = false;
     for (auto it = root->slotsByTrack.begin(); it != root->slotsByTrack.end();) {
-        if (!activeTracks.contains(it->first)) {
+        if (std::find(nextOrder.begin(), nextOrder.end(), it->first) == nextOrder.end()) {
             if (it->second.xform) {
                 root->removeChildNode(it->second.xform);
                 delete it->second.xform;
             }
             it = root->slotsByTrack.erase(it);
+            orderChanged = true;
         } else {
             ++it;
         }
     }
-
-    root->removeAllChildNodes();
 
     const float itemW = static_cast<float>(width());
     const float itemH = static_cast<float>(height());
@@ -128,6 +134,7 @@ QSGNode* VideoPreviewItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData
     const float mapX = seqW > 0 ? itemW / static_cast<float>(seqW) : 1.0f;
     const float mapY = seqH > 0 ? itemH / static_cast<float>(seqH) : 1.0f;
 
+    nextOrder.clear();
     for (const auto& layer : snapshot) {
         if (layer.image.isNull() || layer.frameId == 0) {
             continue;
@@ -143,6 +150,7 @@ QSGNode* VideoPreviewItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData
             slot.texNode->setFiltering(QSGTexture::Linear);
             slot.opacity->appendChildNode(slot.texNode);
             slot.xform->appendChildNode(slot.opacity);
+            orderChanged = true;
         }
 
         if (slot.lastFrameId != layer.frameId && window()) {
@@ -158,27 +166,49 @@ QSGNode* VideoPreviewItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData
             continue;
         }
 
+        nextOrder.push_back(layer.trackIndex);
+
         const double aspect = static_cast<double>(slot.lastSize.width()) / static_cast<double>(slot.lastSize.height());
         const double targetW = std::min(width(), height() * aspect);
         const double targetH = std::min(height(), width() / aspect);
         const double x = (width() - targetW) * 0.5;
         const double y = (height() - targetH) * 0.5;
-        slot.texNode->setRect(QRectF(x, y, targetW, targetH));
+        const QRectF rect(x, y, targetW, targetH);
+        if (slot.lastRect != rect) {
+            slot.texNode->setRect(rect);
+            slot.lastRect = rect;
+        }
 
         QMatrix4x4 mat;
         mat.translate(cx + static_cast<float>(layer.offsetX) * mapX, cy + static_cast<float>(layer.offsetY) * mapY);
         const float s = static_cast<float>(std::clamp(layer.scale, 0.05, 8.0));
         mat.scale(s, s, 1.0f);
         mat.translate(-cx, -cy);
-        slot.xform->setMatrix(mat);
-        slot.opacity->setOpacity(std::clamp(layer.opacity, 0.0, 1.0));
-
-        root->appendChildNode(slot.xform);
+        if (slot.lastMatrix != mat) {
+            slot.xform->setMatrix(mat);
+            slot.lastMatrix = mat;
+        }
+        const double clampedOpacity = std::clamp(layer.opacity, 0.0, 1.0);
+        if (slot.lastOpacity != clampedOpacity) {
+            slot.opacity->setOpacity(clampedOpacity);
+            slot.lastOpacity = clampedOpacity;
+        }
     }
 
-    if (root->childCount() == 0) {
+    if (nextOrder.empty()) {
         delete root;
         return nullptr;
+    }
+
+    if (orderChanged || root->attachedOrder != nextOrder) {
+        root->removeAllChildNodes();
+        for (int trackIdx : nextOrder) {
+            auto it = root->slotsByTrack.find(trackIdx);
+            if (it != root->slotsByTrack.end() && it->second.xform) {
+                root->appendChildNode(it->second.xform);
+            }
+        }
+        root->attachedOrder = std::move(nextOrder);
     }
     return root;
 }

@@ -6,7 +6,9 @@ Rectangle {
     property bool active: false
     property string message: "Drop video file to load"
 
-    visible: active
+    opacity: active ? 1.0 : 0.0
+    visible: opacity > 0.01
+    Behavior on opacity { NumberAnimation { duration: Theme.animNormal; easing.type: Theme.animEase } }
     anchors.fill: parent
     z: 100
     color: Theme.accentSoft
@@ -21,6 +23,8 @@ Rectangle {
         color: Theme.bgPopover
         border.width: 1
         border.color: Theme.accentBorder
+        scale: root.active ? 1.0 : 0.96
+        Behavior on scale { NumberAnimation { duration: Theme.animNormal; easing.type: Theme.animEase } }
 
         Text {
             id: hintText
@@ -33,4 +37,3 @@ Rectangle {
         }
     }
 }
-

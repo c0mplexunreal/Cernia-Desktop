@@ -56,6 +56,18 @@ Popup {
     modal: true
     padding: Theme.spaceLg
     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+    enter: Transition {
+        ParallelAnimation {
+            NumberAnimation { property: "opacity"; from: 0.0; to: 1.0; duration: Theme.animPopup; easing.type: Theme.animEase }
+            NumberAnimation { property: "scale"; from: 0.96; to: 1.0; duration: Theme.animPopup; easing.type: Theme.animEase }
+        }
+    }
+    exit: Transition {
+        ParallelAnimation {
+            NumberAnimation { property: "opacity"; from: 1.0; to: 0.0; duration: Theme.animNormal; easing.type: Theme.animEaseIn }
+            NumberAnimation { property: "scale"; from: 1.0; to: 0.97; duration: Theme.animNormal; easing.type: Theme.animEaseIn }
+        }
+    }
 
     FolderDialog {
         id: saveDirDialog
@@ -580,10 +592,11 @@ Popup {
                         width: 28
                         height: 24
                         radius: Theme.radiusXs
-                        color: modelData.id === "transparent" ? "#1e293b" : modelData.id
+                        color: modelData.id === "transparent" ? Theme.checkerDark : modelData.id
                         border.width: active ? 2 : 1
                         border.color: active ? Theme.accent : Theme.borderStrong
                         clip: true
+                        Behavior on border.color { ColorAnimation { duration: Theme.animFast; easing.type: Theme.animEase } }
 
                         Canvas {
                             visible: bgSwatch.modelData.id === "transparent"
@@ -593,7 +606,7 @@ Popup {
                                 const s = 6
                                 for (let y = 0; y < height; y += s) {
                                     for (let x = 0; x < width; x += s) {
-                                        ctx.fillStyle = ((Math.floor(x / s) + Math.floor(y / s)) % 2 === 0) ? "#334155" : "#1e293b"
+                                        ctx.fillStyle = ((Math.floor(x / s) + Math.floor(y / s)) % 2 === 0) ? Theme.checkerLight : Theme.checkerDark
                                         ctx.fillRect(x, y, s, s)
                                     }
                                 }

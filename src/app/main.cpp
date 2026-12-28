@@ -36,7 +36,7 @@ void applyWindowsDarkTitleBar(QQuickWindow* window) {
         DwmSetWindowAttribute(hwnd, kImmersiveDarkModeLegacy, &dark, sizeof(dark));
     }
     constexpr DWORD kCaptionColor = 35;
-    const COLORREF topBarColor = RGB(7, 13, 23);
+    const COLORREF topBarColor = RGB(9, 9, 11);
     DwmSetWindowAttribute(hwnd, kCaptionColor, &topBarColor, sizeof(topBarColor));
 }
 

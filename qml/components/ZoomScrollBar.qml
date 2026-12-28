@@ -58,6 +58,8 @@ Rectangle {
         color: panArea.pressed || leftGrip.pressed || rightGrip.pressed
             ? Theme.zoomThumbHover
             : (panArea.containsMouse || leftGrip.containsMouse || rightGrip.containsMouse ? Theme.zoomThumbHover : Theme.zoomThumbBg)
+        Behavior on color { ColorAnimation { duration: Theme.animFast; easing.type: Theme.animEase } }
+        Behavior on border.color { ColorAnimation { duration: Theme.animFast; easing.type: Theme.animEase } }
 
         MouseArea {
             id: panArea

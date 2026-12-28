@@ -61,6 +61,18 @@ Rectangle {
         modal: true
         padding: Theme.spaceLg
         closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+        enter: Transition {
+            ParallelAnimation {
+                NumberAnimation { property: "opacity"; from: 0.0; to: 1.0; duration: Theme.animPopup; easing.type: Theme.animEase }
+                NumberAnimation { property: "scale"; from: 0.96; to: 1.0; duration: Theme.animPopup; easing.type: Theme.animEase }
+            }
+        }
+        exit: Transition {
+            ParallelAnimation {
+                NumberAnimation { property: "opacity"; from: 1.0; to: 0.0; duration: Theme.animNormal; easing.type: Theme.animEaseIn }
+                NumberAnimation { property: "scale"; from: 1.0; to: 0.97; duration: Theme.animNormal; easing.type: Theme.animEaseIn }
+            }
+        }
 
         Overlay.modal: Rectangle { color: "#80000000" }
         background: Rectangle {
@@ -103,6 +115,8 @@ Rectangle {
                     color: !root.exportBundleMode ? Theme.accentSoft : Theme.bgRecessed
                     border.width: 1
                     border.color: !root.exportBundleMode ? Theme.accent : Theme.borderSubtle
+                    Behavior on color { ColorAnimation { duration: Theme.animFast; easing.type: Theme.animEase } }
+                    Behavior on border.color { ColorAnimation { duration: Theme.animFast; easing.type: Theme.animEase } }
 
                     Column {
                         anchors.verticalCenter: parent.verticalCenter
@@ -123,6 +137,8 @@ Rectangle {
                     color: root.exportBundleMode ? Theme.accentSoft : Theme.bgRecessed
                     border.width: 1
                     border.color: root.exportBundleMode ? Theme.accent : Theme.borderSubtle
+                    Behavior on color { ColorAnimation { duration: Theme.animFast; easing.type: Theme.animEase } }
+                    Behavior on border.color { ColorAnimation { duration: Theme.animFast; easing.type: Theme.animEase } }
 
                     Column {
                         anchors.verticalCenter: parent.verticalCenter
@@ -158,6 +174,18 @@ Rectangle {
         modal: true
         padding: Theme.spaceLg
         closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+        enter: Transition {
+            ParallelAnimation {
+                NumberAnimation { property: "opacity"; from: 0.0; to: 1.0; duration: Theme.animPopup; easing.type: Theme.animEase }
+                NumberAnimation { property: "scale"; from: 0.96; to: 1.0; duration: Theme.animPopup; easing.type: Theme.animEase }
+            }
+        }
+        exit: Transition {
+            ParallelAnimation {
+                NumberAnimation { property: "opacity"; from: 1.0; to: 0.0; duration: Theme.animNormal; easing.type: Theme.animEaseIn }
+                NumberAnimation { property: "scale"; from: 1.0; to: 0.97; duration: Theme.animNormal; easing.type: Theme.animEaseIn }
+            }
+        }
 
         Overlay.modal: Rectangle { color: "#80000000" }
         background: Rectangle {
@@ -233,6 +261,18 @@ Rectangle {
         modal: true
         padding: Theme.spaceLg
         closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+        enter: Transition {
+            ParallelAnimation {
+                NumberAnimation { property: "opacity"; from: 0.0; to: 1.0; duration: Theme.animPopup; easing.type: Theme.animEase }
+                NumberAnimation { property: "scale"; from: 0.96; to: 1.0; duration: Theme.animPopup; easing.type: Theme.animEase }
+            }
+        }
+        exit: Transition {
+            ParallelAnimation {
+                NumberAnimation { property: "opacity"; from: 1.0; to: 0.0; duration: Theme.animNormal; easing.type: Theme.animEaseIn }
+                NumberAnimation { property: "scale"; from: 1.0; to: 0.97; duration: Theme.animNormal; easing.type: Theme.animEaseIn }
+            }
+        }
 
         Overlay.modal: Rectangle { color: "#80000000" }
         background: Rectangle {
@@ -653,9 +693,11 @@ Rectangle {
                         border.width: 1
                         border.color: cardWrap.selected || cardMouse.containsMouse ? Theme.accentBorder : Theme.borderSubtle
                         clip: true
+                        scale: cardMouse.containsMouse ? 1.012 : 1.0
 
-                        Behavior on color { ColorAnimation { duration: Theme.animFast } }
-                        Behavior on border.color { ColorAnimation { duration: Theme.animFast } }
+                        Behavior on scale { NumberAnimation { duration: Theme.animNormal; easing.type: Theme.animEase } }
+                        Behavior on color { ColorAnimation { duration: Theme.animFast; easing.type: Theme.animEase } }
+                        Behavior on border.color { ColorAnimation { duration: Theme.animFast; easing.type: Theme.animEase } }
 
                         MouseArea {
                             id: cardMouse

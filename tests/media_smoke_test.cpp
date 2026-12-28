@@ -247,8 +247,30 @@ void testPhase55FpsAndFilmstrip() {
         }
     }
 
+    bool longGopOk = false;
+    if (!ffmpegExe.empty()) {
+        const std::filesystem::path longGopMp4 = std::filesystem::temp_directory_path() / L"long_gop_60fps_test.mp4";
+        const std::wstring cmd = L"\"\"" + ffmpegExe.wstring() +
+                                 L"\" -y -f lavfi -i testsrc=duration=4:size=160x90:rate=60 -c:v libx264 -pix_fmt yuv420p -g 300 -keyint_min 300 -sc_threshold 0 -r 60 \"" +
+                                 longGopMp4.wstring() + L"\" >nul 2>&1\"";
+        if (_wsystem(cmd.c_str()) == 0 && std::filesystem::exists(longGopMp4)) {
+            const auto u8 = longGopMp4.u8string();
+            const std::string utf8Path(reinterpret_cast<const char*>(u8.data()), u8.size());
+            for (const int64_t targetMs : { int64_t{0}, int64_t{1500}, int64_t{2500}, int64_t{3500} }) {
+                cernia::media::DecodedFrame f;
+                std::string err;
+                assert(cernia::media::decodeFilmstripTileSync(utf8Path, targetMs, 64, 36, f, err));
+                assert(f.width == 64 && f.height == 36 && f.rgba && !f.rgba->empty());
+            }
+            std::error_code ec;
+            std::filesystem::remove(longGopMp4, ec);
+            longGopOk = true;
+        }
+    }
+
     std::cout << "Phase 5.5 OK | lru_cap=360 | fps_sync=yes | vi_filmstrip="
-              << (viDecodeOk ? "yes" : "skipped") << '\n';
+              << (viDecodeOk ? "yes" : "skipped") << " | long_gop_60fps="
+              << (longGopOk ? "yes" : "skipped") << '\n';
 }
 
 void testPhase6ProjectStore() {
@@ -262,15 +284,9 @@ void testPhase6ProjectStore() {
     const QString viName = QStringLiteral("D\u1ef1 \u00e1n th\u1eed nghi\u1ec7m ti\u1ebfng Vi\u1ec7t");
     const bool created = store.createProject(viName, 1080, 1920, 29.97, doc, projPath, err);
     if (!created) {
-        std::error_code ec;
-        const bool fsOk = std::filesystem::create_directories(std::filesystem::path(tempRoot.toStdWString()), ec);
         std::cerr << "createProject failed: " << err.toStdString()
                   << " | tempRoot=" << tempRoot.toStdString()
-                  << " | tempExists=" << QDir(tempRoot).exists()
-                  << " | cwd=" << QDir::currentPath().toStdString()
-                  << " | fsOk=" << fsOk
-                  << " | win32_err=" << ec.value() << " (" << ec.message() << ")"
-                  << std::endl;
+                  << " | tempExists=" << QDir(tempRoot).exists() << std::endl;
     }
     assert(created);
     assert(doc.name == viName);

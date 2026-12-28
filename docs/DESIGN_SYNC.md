@@ -51,3 +51,6 @@ Source files inspected read-only from `C:\Users\c0mplex\Documents\Cernia (new ve
 - Hover and pressed color transitions stay within `80-110 ms`.
 - Brand mark geometry is copied verbatim into `resources/icons/cernia_logo.svg` with Dark Cryo fill `#f1f5f9`.
 
+## Phase 7.5 Theme Update (Carbon Monochrome)
+
+Bảng màu Desktop đã chuyển sang Đen Xám đơn sắc (`#09090b` -> `#121215` -> `#1a1a1e`). Primary dùng `#f4f4f5` với chữ `#09090b`. Motion duration `90-170 ms` dùng `Easing.OutCubic`.

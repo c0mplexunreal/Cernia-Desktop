@@ -191,12 +191,13 @@ Rectangle {
         color: Theme.timelineRulerBg
 
         Rectangle {
-            visible: root.active
+            opacity: root.active ? 1.0 : 0.0
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.top: parent.top
             height: 1
             color: Theme.accent
+            Behavior on opacity { NumberAnimation { duration: Theme.animNormal; easing.type: Theme.animEase } }
         }
 
         RowLayout {
@@ -610,10 +611,10 @@ Rectangle {
                                 if (x < -20 || x > width + 20) continue
                                 const isFive = (f % 5 === 0)
                                 const tickH = isFive ? 9 : (f % 2 === 0 ? 6 : 4)
-                                ctx.fillStyle = isFive ? "rgba(125, 211, 252, 0.42)" : "rgba(148, 197, 255, 0.26)"
+                                ctx.fillStyle = isFive ? Theme.rulerTickMedium : Theme.rulerTickMinor
                                 ctx.fillRect(x, height - tickH, 1, tickH)
                                 if (framePx >= 28) {
-                                    ctx.fillStyle = "#6e88a8"
+                                    ctx.fillStyle = Theme.rulerLabelMinor
                                     const fTxt = ":" + (f < 10 ? "0" + f : f)
                                     ctx.fillText(fTxt, x + 2, height - 15)
                                 }
@@ -625,7 +626,7 @@ Rectangle {
                         else if (framePx * 5 >= 5) frameStep = 5
                         else if (framePx * 10 >= 5) frameStep = 10
                         if (frameStep > 0) {
-                            ctx.fillStyle = "rgba(148, 197, 255, 0.22)"
+                            ctx.fillStyle = Theme.rulerTickMinor
                             for (let s = startSec; s <= endSec; ++s) {
                                 for (let f = frameStep; f < fps; f += frameStep) {
                                     const x = Math.round((s + f / fps) * pps - scrollX)
@@ -639,7 +640,7 @@ Rectangle {
 
                     // 1-second minor ticks.
                     if (pps >= 14) {
-                        ctx.fillStyle = "rgba(148, 197, 255, 0.40)"
+                        ctx.fillStyle = Theme.rulerTickMedium
                         for (let s = startSec; s <= endSec; ++s) {
                             const x = Math.round(s * pps - scrollX)
                             if (x >= 0 && x <= width) {
@@ -654,9 +655,9 @@ Rectangle {
                         const ms = Math.round(s * 1000)
                         const x = Math.round(s * pps - scrollX)
                         if (x < -80 || x > width + 80) continue
-                        ctx.fillStyle = "rgba(125, 211, 252, 0.60)"
+                        ctx.fillStyle = Theme.rulerTickMajor
                         ctx.fillRect(x, height - 13, 1, 13)
-                        ctx.fillStyle = "#9bb1cc"
+                        ctx.fillStyle = Theme.rulerLabelMajor
                         ctx.fillText(appController.formatRulerTimecode(ms, showHours, showFrameInLabel), x + 4, 2)
                     }
                 }
@@ -830,6 +831,9 @@ Rectangle {
                         border.width: clipBlock.missing ? 1.5 : (isSelected ? 2 : 1)
                         border.color: clipBlock.missing ? Theme.warnBorder : (isSelected ? tAccent : Theme.borderStrong)
                         clip: true
+                        Behavior on opacity { NumberAnimation { duration: Theme.animNormal; easing.type: Theme.animEase } }
+                        Behavior on color { enabled: !clipBlock.isDragging; ColorAnimation { duration: Theme.animFast; easing.type: Theme.animEase } }
+                        Behavior on border.color { enabled: !clipBlock.isDragging; ColorAnimation { duration: Theme.animFast; easing.type: Theme.animEase } }
 
                         // Filmstrip tile strip (viewport-culled, clean URL without query flicker).
                         Item {
@@ -879,7 +883,7 @@ Rectangle {
                             anchors.top: parent.top
                             anchors.leftMargin: 3
                             height: 18
-                            color: "#cc0a1220"
+                            color: Theme.clipHeaderOverlay
 
                             RowLayout {
                                 anchors.fill: parent

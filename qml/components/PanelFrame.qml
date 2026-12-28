@@ -21,12 +21,13 @@ Rectangle {
         color: Theme.bgSurface
 
         Rectangle {
-            visible: root.active
+            opacity: root.active ? 1.0 : 0.0
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.top: parent.top
             height: 1
             color: Theme.accent
+            Behavior on opacity { NumberAnimation { duration: Theme.animNormal; easing.type: Theme.animEase } }
         }
 
         Text {
@@ -42,6 +43,7 @@ Rectangle {
             font.weight: Font.DemiBold
             font.letterSpacing: 0.6
             color: root.active ? Theme.accentText : Theme.textMuted
+            Behavior on color { ColorAnimation { duration: Theme.animNormal; easing.type: Theme.animEase } }
         }
 
         Row {

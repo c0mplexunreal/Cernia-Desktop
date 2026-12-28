@@ -110,10 +110,13 @@ RowLayout {
             radius: 6
             color: !root.enabled
                 ? Theme.textDisabled
-                : (trackMouse.pressed ? Theme.accentText : (trackMouse.containsMouse ? "#ffffff" : Theme.sliderKnobBg))
+                : (trackMouse.pressed ? Theme.accentText : (trackMouse.containsMouse ? Theme.accentText : Theme.sliderKnobBg))
             border.width: 1
             border.color: trackMouse.pressed || trackMouse.containsMouse ? Theme.accent : Theme.bgCanvas
-            Behavior on color { ColorAnimation { duration: Theme.animFast } }
+            scale: !root.enabled ? 1.0 : (trackMouse.pressed ? 1.18 : (trackMouse.containsMouse ? 1.10 : 1.0))
+            Behavior on scale { NumberAnimation { duration: Theme.animFast; easing.type: Theme.animEase } }
+            Behavior on color { ColorAnimation { duration: Theme.animFast; easing.type: Theme.animEase } }
+            Behavior on border.color { ColorAnimation { duration: Theme.animFast; easing.type: Theme.animEase } }
         }
 
         MouseArea {
@@ -153,6 +156,8 @@ RowLayout {
         color: numInput.activeFocus ? Theme.bgCanvas : Theme.bgRecessed
         border.width: 1
         border.color: numInput.activeFocus ? Theme.accent : Theme.borderSubtle
+        Behavior on color { ColorAnimation { duration: Theme.animFast; easing.type: Theme.animEase } }
+        Behavior on border.color { ColorAnimation { duration: Theme.animFast; easing.type: Theme.animEase } }
 
         TextInput {
             id: numInput
