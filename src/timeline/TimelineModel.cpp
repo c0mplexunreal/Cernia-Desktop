@@ -113,6 +113,8 @@ QVariant TimelineModel::data(const QModelIndex& index, int role) const {
     case MissingRole: return clip.missing;
     case IsAudioRole: return clip.isAudio;
     case LinkGroupIdRole: return clip.linkGroupId;
+    case FadeInMsRole: return clip.fadeInMs;
+    case FadeOutMsRole: return clip.fadeOutMs;
     default: return {};
     }
 }
@@ -137,6 +139,8 @@ QHash<int, QByteArray> TimelineModel::roleNames() const {
         {MissingRole, "missing"},
         {IsAudioRole, "isAudio"},
         {LinkGroupIdRole, "linkGroupId"},
+        {FadeInMsRole, "fadeInMs"},
+        {FadeOutMsRole, "fadeOutMs"},
     };
 }
 
@@ -647,16 +651,20 @@ bool TimelineModel::trimClipLeft(int clipId, qint64 newStartMs, qint64 minClipMs
     clip.startMs = clampedStart;
     clip.inMs += delta;
     clip.durationMs = origEnd - clampedStart;
+    clip.fadeInMs = std::min(clip.fadeInMs, clip.durationMs);
+    clip.fadeOutMs = std::min(clip.fadeOutMs, clip.durationMs);
     if (applyPartner) {
         TimelineClip& partner = clips_[static_cast<size_t>(partnerRow)];
         partner.startMs = partnerStart;
         partner.inMs = partnerIn;
         partner.durationMs = partnerDur;
-        emit dataChanged(index(partnerRow), index(partnerRow), {StartMsRole, InMsRole, DurationMsRole});
+        partner.fadeInMs = std::min(partner.fadeInMs, partner.durationMs);
+        partner.fadeOutMs = std::min(partner.fadeOutMs, partner.durationMs);
+        emit dataChanged(index(partnerRow), index(partnerRow), {StartMsRole, InMsRole, DurationMsRole, FadeInMsRole, FadeOutMsRole});
     }
     recomputeTotalDuration();
 
-    emit dataChanged(index(row), index(row), {StartMsRole, InMsRole, DurationMsRole});
+    emit dataChanged(index(row), index(row), {StartMsRole, InMsRole, DurationMsRole, FadeInMsRole, FadeOutMsRole});
     emit totalDurationChanged();
     setPositionMs(positionMs_);
     emit timelineChanged();
@@ -699,15 +707,19 @@ bool TimelineModel::trimClipRight(int clipId, qint64 newEndMs, qint64 minClipMs)
     pushUndoSnapshot(captureSnapshot());
     clip.durationMs = newDur;
     clip.outMs = clip.inMs + newDur;
+    clip.fadeInMs = std::min(clip.fadeInMs, clip.durationMs);
+    clip.fadeOutMs = std::min(clip.fadeOutMs, clip.durationMs);
     if (applyPartner) {
         TimelineClip& partner = clips_[static_cast<size_t>(partnerRow)];
         partner.durationMs = partnerDur;
         partner.outMs = partner.inMs + partnerDur;
-        emit dataChanged(index(partnerRow), index(partnerRow), {OutMsRole, DurationMsRole});
+        partner.fadeInMs = std::min(partner.fadeInMs, partner.durationMs);
+        partner.fadeOutMs = std::min(partner.fadeOutMs, partner.durationMs);
+        emit dataChanged(index(partnerRow), index(partnerRow), {OutMsRole, DurationMsRole, FadeInMsRole, FadeOutMsRole});
     }
     recomputeTotalDuration();
 
-    emit dataChanged(index(row), index(row), {OutMsRole, DurationMsRole});
+    emit dataChanged(index(row), index(row), {OutMsRole, DurationMsRole, FadeInMsRole, FadeOutMsRole});
     emit totalDurationChanged();
     setPositionMs(positionMs_);
     emit timelineChanged();
@@ -775,15 +787,19 @@ bool TimelineModel::splitClipByIdAt(int clipId, qint64 posMs, qint64 minClipMs) 
         right.linkGroupId = newGroupId;
         left.outMs = left.inMs + leftDur;
         left.durationMs = leftDur;
+        left.fadeInMs = std::min(left.fadeInMs, left.durationMs);
+        left.fadeOutMs = 0;
+        right.fadeInMs = 0;
+        right.fadeOutMs = std::min(right.fadeOutMs, right.durationMs);
         return right;
     };
 
     std::vector<TimelineClip> newRights;
     newRights.push_back(makeRight(targetIdx));
-    emit dataChanged(index(targetIdx), index(targetIdx), {OutMsRole, DurationMsRole});
+    emit dataChanged(index(targetIdx), index(targetIdx), {OutMsRole, DurationMsRole, FadeInMsRole, FadeOutMsRole});
     if (splitPartner) {
         newRights.push_back(makeRight(partnerIdx));
-        emit dataChanged(index(partnerIdx), index(partnerIdx), {OutMsRole, DurationMsRole});
+        emit dataChanged(index(partnerIdx), index(partnerIdx), {OutMsRole, DurationMsRole, FadeInMsRole, FadeOutMsRole});
     }
 
     const int insertRow = static_cast<int>(clips_.size());
@@ -893,6 +909,132 @@ bool TimelineModel::updateClipProperties(
         }
     }
     emit clipVisualPropsChanged();
+    return true;
+}
+
+bool TimelineModel::updateClipFades(int clipId, qint64 fadeInMs, qint64 fadeOutMs, bool recordUndo) {
+    const int row = indexOfClip(clipId);
+    if (row < 0) return false;
+
+    TimelineClip& c = clips_[static_cast<size_t>(row)];
+    const qint64 maxFade = std::max<qint64>(0, c.durationMs);
+    const qint64 nIn = std::clamp<qint64>(fadeInMs, 0, maxFade);
+    const qint64 nOut = std::clamp<qint64>(fadeOutMs, 0, maxFade);
+    if (c.fadeInMs == nIn && c.fadeOutMs == nOut) return false;
+
+    if (recordUndo || inUndoGroup_) {
+        pushUndoSnapshot(captureSnapshot());
+    }
+
+    c.fadeInMs = nIn;
+    c.fadeOutMs = nOut;
+    emit dataChanged(index(row), index(row), {FadeInMsRole, FadeOutMsRole});
+    if (c.linkGroupId > 0) {
+        const int partnerRow = partnerIndexOfClip(clipId);
+        if (partnerRow >= 0) {
+            TimelineClip& partner = clips_[static_cast<size_t>(partnerRow)];
+            const qint64 partnerMax = std::max<qint64>(0, partner.durationMs);
+            partner.fadeInMs = std::clamp<qint64>(nIn, 0, partnerMax);
+            partner.fadeOutMs = std::clamp<qint64>(nOut, 0, partnerMax);
+            emit dataChanged(index(partnerRow), index(partnerRow), {FadeInMsRole, FadeOutMsRole});
+        }
+    }
+    emit clipVisualPropsChanged();
+    return true;
+}
+
+bool TimelineModel::applyCrossDissolveWithPrevious(int clipId, qint64 overlapMs) {
+    const int row = indexOfClip(clipId);
+    if (row < 0) return false;
+
+    int mainRow = row;
+    if (clips_[static_cast<size_t>(row)].isAudio) {
+        const int videoRow = partnerIndexOfClip(clipId);
+        if (videoRow >= 0 && !clips_[static_cast<size_t>(videoRow)].isAudio) {
+            mainRow = videoRow;
+        }
+    }
+    TimelineClip& mainClip = clips_[static_cast<size_t>(mainRow)];
+    if (mainClip.isAudio) return false;
+
+    int prevRow = -1;
+    qint64 bestEnd = -1;
+    for (int i = 0; i < static_cast<int>(clips_.size()); ++i) {
+        const TimelineClip& p = clips_[static_cast<size_t>(i)];
+        if (p.id == mainClip.id || p.isAudio || p.trackIndex != mainClip.trackIndex) continue;
+        const qint64 pEnd = p.startMs + p.durationMs;
+        if (pEnd <= mainClip.startMs + 40 && pEnd > bestEnd) {
+            bestEnd = pEnd;
+            prevRow = i;
+        }
+    }
+    if (prevRow < 0) return false;
+
+    const TimelineClip prevCopy = clips_[static_cast<size_t>(prevRow)];
+    if (prevCopy.durationMs < 200 || mainClip.durationMs < 200) return false;
+    const qint64 ov = std::min<qint64>({overlapMs, prevCopy.durationMs / 2, mainClip.durationMs / 2});
+    if (ov < 40) return false;
+
+    const int maxTracks = cernia::timeline::LiveTrackFlags::kMaxTracks;
+    int dstV = mainClip.trackIndex + 1;
+    if (mainClip.trackIndex + 1 >= maxTracks) dstV = mainClip.trackIndex - 1;
+    if (dstV < 0 || dstV >= maxTracks) return false;
+
+    const qint64 newStart = std::max<qint64>(0, prevCopy.startMs + prevCopy.durationMs - ov);
+    if (hasOverlap(false, dstV, newStart, mainClip.durationMs, mainClip.id)) {
+        int alt = -1;
+        for (int ti = 0; ti < maxTracks; ++ti) {
+            if (ti == mainClip.trackIndex || ti == dstV) continue;
+            if (isTrackEmpty(ti) && !hasOverlap(false, ti, newStart, mainClip.durationMs, mainClip.id)) {
+                alt = ti;
+                break;
+            }
+        }
+        if (alt < 0) return false;
+        dstV = alt;
+    }
+
+    pushUndoSnapshot(captureSnapshot());
+    while (static_cast<int>(tracks_.size()) <= dstV) {
+        if (addTrack() < 0) return false;
+    }
+
+    mainClip.trackIndex = dstV;
+    mainClip.startMs = newStart;
+    mainClip.fadeInMs = ov;
+    emit dataChanged(index(mainRow), index(mainRow), {TrackIndexRole, StartMsRole, FadeInMsRole});
+
+    const int cAudRow = partnerIndexOfClip(mainClip.id);
+    const int prevAudRow = partnerIndexOfClip(prevCopy.id);
+    if (cAudRow >= 0 && prevAudRow >= 0 &&
+        clips_[static_cast<size_t>(cAudRow)].isAudio && clips_[static_cast<size_t>(prevAudRow)].isAudio) {
+        clips_[static_cast<size_t>(prevAudRow)].fadeOutMs = std::max(clips_[static_cast<size_t>(prevAudRow)].fadeOutMs, ov);
+        TimelineClip& cAud = clips_[static_cast<size_t>(cAudRow)];
+        const int prevAudioTrack = clips_[static_cast<size_t>(prevAudRow)].trackIndex;
+        int dstA = -1;
+        const int aCount = static_cast<int>(audioTracks_.size());
+        for (int ti = 0; ti < aCount; ++ti) {
+            if (ti == prevAudioTrack) continue;
+            if (!hasOverlap(true, ti, newStart, cAud.durationMs, cAud.id)) {
+                dstA = ti;
+                break;
+            }
+        }
+        if (dstA < 0 && aCount < maxTracks) {
+            dstA = addAudioTrack();
+        }
+        if (dstA >= 0) {
+            cAud.trackIndex = dstA;
+            cAud.startMs = newStart;
+            cAud.fadeInMs = ov;
+            emit dataChanged(index(cAudRow), index(cAudRow), {TrackIndexRole, StartMsRole, FadeInMsRole});
+        }
+        emit dataChanged(index(prevAudRow), index(prevAudRow), {FadeOutMsRole});
+    }
+
+    recomputeTotalDuration();
+    emit trackCountChanged();
+    emit timelineChanged();
     return true;
 }
 
@@ -1353,7 +1495,7 @@ std::vector<ActiveClipLookup> TimelineModel::clipStackAtPosition(qint64 posMs) c
             entry.scale = clip.scale;
             entry.offsetX = clip.offsetX;
             entry.offsetY = clip.offsetY;
-            entry.opacity = clip.opacity;
+            entry.opacity = clip.opacity * computeFadeFactor(probeMs - clip.startMs, clip.durationMs, clip.fadeInMs, clip.fadeOutMs);
             entry.volume = clip.volume;
             stack.push_back(std::move(entry));
         }
@@ -1473,7 +1615,8 @@ std::vector<PlaybackSegment> TimelineModel::buildTrackAudioSegments(int audioTra
         const qint64 cEnd = c->startMs + c->durationMs;
         if (cEnd <= cStart) continue;
         const qint64 srcIn = (cStart - c->startMs) + c->inMs;
-        segments.push_back(PlaybackSegment{cStart, cEnd, c->id, audioTrackIndex, c->sourcePath, srcIn, c->aspectRatio, false, c->volume});
+        segments.push_back(PlaybackSegment{cStart, cEnd, c->id, audioTrackIndex, c->sourcePath, srcIn, c->aspectRatio, false, c->volume,
+                                           c->fadeInMs, c->fadeOutMs, c->startMs, c->durationMs});
     }
     return segments;
 }

@@ -34,7 +34,8 @@ ApplicationWindow {
     readonly property var leftTabs: [
         { id: "media",     label: "Media",     icon: "qrc:/qt/qml/Cernia/resources/icons/ic_media.svg" },
         { id: "transform", label: "Transform", icon: "qrc:/qt/qml/Cernia/resources/icons/ic_sliders.svg" },
-        { id: "audio",     label: "Audio",     icon: "qrc:/qt/qml/Cernia/resources/icons/ic_volume.svg" }
+        { id: "audio",     label: "Audio",     icon: "qrc:/qt/qml/Cernia/resources/icons/ic_volume.svg" },
+        { id: "effects",   label: "Effects",   icon: "qrc:/qt/qml/Cernia/resources/icons/ic_edit.svg" }
     ]
 
     function syncActivePaneForLeftTab(idx) {
@@ -532,6 +533,9 @@ ApplicationWindow {
                                     required property var modelData
                                     readonly property bool selected: window.leftTabIndex === index
 
+                                    ToolTip.visible: tabMouse.containsMouse && tabBtn.width < 66
+                                    ToolTip.text: tabBtn.modelData.label
+
                                     Layout.fillWidth: true
                                     Layout.fillHeight: true
 
@@ -548,12 +552,13 @@ ApplicationWindow {
 
                                     Row {
                                         anchors.centerIn: parent
-                                        spacing: 5
+                                        spacing: 4
 
                                         Image {
                                             anchors.verticalCenter: parent.verticalCenter
-                                            width: 13
-                                            height: 13
+                                            width: 12
+                                            height: 12
+                                            visible: tabBtn.width >= 66
                                             source: tabBtn.modelData.icon
                                             sourceSize.width: 26
                                             sourceSize.height: 26
@@ -1188,6 +1193,163 @@ ApplicationWindow {
                                     label: "Track"
                                     value: appController.selectedClipTrack > 0 ? ((appController.selectedClipIsAudio ? "A" : "V") + appController.selectedClipTrack) : "-"
                                     labelWidth: 56
+                                }
+                            }
+                        }
+
+                        // Tab 3: Effects
+                        Flickable {
+                            id: effectsFlick
+                            clip: true
+                            contentHeight: effectsCol.implicitHeight + Theme.spaceLg * 2
+                            boundsBehavior: Flickable.StopAtBounds
+
+                            TapHandler {
+                                onPressedChanged: {
+                                    if (pressed) appController.setActivePane("timeline")
+                                }
+                            }
+
+                            ScrollBar.vertical: ScrollBar {
+                                policy: ScrollBar.AsNeeded
+                                width: 6
+                                contentItem: Rectangle {
+                                    radius: 3
+                                    color: parent.pressed || parent.hovered ? Theme.scrollThumbHover : Theme.scrollThumb
+                                }
+                                background: Item {}
+                            }
+
+                            ColumnLayout {
+                                id: effectsCol
+                                width: Math.max(120, effectsFlick.width - Theme.spaceMd * 2)
+                                x: Theme.spaceMd
+                                y: Theme.spaceMd
+                                spacing: Theme.spaceSm
+
+                                Text {
+                                    visible: appController.timelineModel.selectedClipId < 0
+                                    Layout.fillWidth: true
+                                    Layout.topMargin: Theme.spaceMd
+                                    horizontalAlignment: Text.AlignHCenter
+                                    wrapMode: Text.WordWrap
+                                    text: "Select a clip on the Timeline to apply effects"
+                                    font.family: Theme.fontSans
+                                    font.pixelSize: Theme.fontSizeXs
+                                    color: Theme.textMuted
+                                }
+
+                                RowLayout {
+                                    visible: appController.timelineModel.selectedClipId >= 0
+                                    Layout.fillWidth: true
+                                    spacing: 6
+
+                                    Text {
+                                        Layout.fillWidth: true
+                                        text: appController.selectedClipName
+                                        elide: Text.ElideMiddle
+                                        font.family: Theme.fontSans
+                                        font.pixelSize: Theme.fontSizeXs
+                                        font.weight: Font.DemiBold
+                                        color: Theme.textPrimary
+                                    }
+
+                                    AppButton {
+                                        implicitHeight: 22
+                                        text: "Reset"
+                                        variant: "ghost"
+                                        onClicked: appController.setSelectedClipFadePcts(0.0, 0.0, true)
+                                    }
+                                }
+
+                                Rectangle {
+                                    visible: appController.timelineModel.selectedClipId >= 0
+                                    Layout.fillWidth: true
+                                    height: 1
+                                    color: Theme.borderSubtle
+                                }
+
+                                Text {
+                                    visible: appController.timelineModel.selectedClipId >= 0
+                                    Layout.fillWidth: true
+                                    text: "FADE"
+                                    font.family: Theme.fontSans
+                                    font.pixelSize: Theme.fontSizeXs
+                                    font.weight: Font.DemiBold
+                                    color: Theme.accentText
+                                }
+
+                                AppSlider {
+                                    visible: appController.timelineModel.selectedClipId >= 0
+                                    Layout.fillWidth: true
+                                    label: "Fade In"
+                                    from: 0.0
+                                    to: 1.0
+                                    stepSize: 0.01
+                                    displayMultiplier: 100.0
+                                    decimals: 0
+                                    suffix: "%"
+                                    value: appController.selectedClipFadeInPct
+                                    defaultValue: 0.0
+                                    onEditStarted: appController.timelineModel.beginUndoGroup()
+                                    onEditFinished: appController.timelineModel.endUndoGroup()
+                                    onValueEdited: (v, commit) => appController.setSelectedClipFadePcts(
+                                        v,
+                                        appController.selectedClipFadeOutPct,
+                                        commit)
+                                }
+
+                                AppSlider {
+                                    visible: appController.timelineModel.selectedClipId >= 0
+                                    Layout.fillWidth: true
+                                    label: "Fade Out"
+                                    from: 0.0
+                                    to: 1.0
+                                    stepSize: 0.01
+                                    displayMultiplier: 100.0
+                                    decimals: 0
+                                    suffix: "%"
+                                    value: appController.selectedClipFadeOutPct
+                                    defaultValue: 0.0
+                                    onEditStarted: appController.timelineModel.beginUndoGroup()
+                                    onEditFinished: appController.timelineModel.endUndoGroup()
+                                    onValueEdited: (v, commit) => appController.setSelectedClipFadePcts(
+                                        appController.selectedClipFadeInPct,
+                                        v,
+                                        commit)
+                                }
+
+                                InfoRow {
+                                    visible: appController.timelineModel.selectedClipId >= 0
+                                    Layout.fillWidth: true
+                                    label: "Length"
+                                    value: appController.selectedClipFadeSummaryText
+                                    labelWidth: 56
+                                }
+
+                                Rectangle {
+                                    visible: appController.timelineModel.selectedClipId >= 0
+                                    Layout.fillWidth: true
+                                    height: 1
+                                    color: Theme.borderSubtle
+                                }
+
+                                Text {
+                                    visible: appController.timelineModel.selectedClipId >= 0
+                                    Layout.fillWidth: true
+                                    text: "TRANSITIONS"
+                                    font.family: Theme.fontSans
+                                    font.pixelSize: Theme.fontSizeXs
+                                    font.weight: Font.DemiBold
+                                    color: Theme.accentText
+                                }
+
+                                AppButton {
+                                    visible: appController.timelineModel.selectedClipId >= 0
+                                    Layout.fillWidth: true
+                                    text: "Cross Dissolve with Previous (0.5s)"
+                                    variant: "secondary"
+                                    onClicked: appController.crossDissolveSelectedWithPrevious(500)
                                 }
                             }
                         }

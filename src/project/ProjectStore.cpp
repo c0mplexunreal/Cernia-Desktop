@@ -140,6 +140,8 @@ QJsonObject serializeDocument(const ProjectDocument& doc) {
         cObj.insert(QStringLiteral("volume"), c.volume);
         cObj.insert(QStringLiteral("isAudio"), c.isAudio);
         cObj.insert(QStringLiteral("linkGroupId"), c.linkGroupId);
+        cObj.insert(QStringLiteral("fadeInMs"), static_cast<double>(c.fadeInMs));
+        cObj.insert(QStringLiteral("fadeOutMs"), static_cast<double>(c.fadeOutMs));
         clipsArr.append(cObj);
     }
 
@@ -277,6 +279,8 @@ bool deserializeDocument(const QByteArray& bytes, const QString& projectDir, Pro
         c.offsetY = cObj.value(QStringLiteral("offsetY")).toDouble(0.0);
         c.opacity = std::clamp(cObj.value(QStringLiteral("opacity")).toDouble(1.0), 0.0, 1.0);
         c.volume = std::clamp(cObj.value(QStringLiteral("volume")).toDouble(1.0), 0.0, 2.0);
+        c.fadeInMs = std::clamp<qint64>(static_cast<qint64>(cObj.value(QStringLiteral("fadeInMs")).toDouble(0.0)), 0, c.durationMs);
+        c.fadeOutMs = std::clamp<qint64>(static_cast<qint64>(cObj.value(QStringLiteral("fadeOutMs")).toDouble(0.0)), 0, c.durationMs);
         c.missing = !QFileInfo::exists(c.sourcePath);
         if (!c.sourcePath.isEmpty()) {
             doc.clips.push_back(std::move(c));

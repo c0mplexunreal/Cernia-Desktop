@@ -6,6 +6,7 @@
 #include <QString>
 #include <QVariantMap>
 
+#include <algorithm>
 #include <memory>
 #include <optional>
 #include <vector>
@@ -26,6 +27,8 @@ struct TimelineClip {
     double offsetY = 0.0;
     double opacity = 1.0;
     double volume = 1.0;
+    qint64 fadeInMs = 0;
+    qint64 fadeOutMs = 0;
     bool missing = false;
     bool isAudio = false;
     int linkGroupId = 0;
@@ -62,12 +65,27 @@ struct PlaybackSegment {
     double aspectRatio = 16.0 / 9.0;
     bool audioMuted = false;
     double volume = 1.0;
+    qint64 fadeInMs = 0;
+    qint64 fadeOutMs = 0;
+    qint64 clipStartMs = 0;
+    qint64 clipDurationMs = 0;
 };
 
 double normalizeSequenceFps(double fps);
 QString formatSmpteTimecode(qint64 ms, double fps);
 QString formatRulerTimecode(qint64 ms, double fps, bool includeHours, bool includeFrames);
 qint64 snapMsToFrameGrid(qint64 ms, double fps);
+
+inline double computeFadeFactor(qint64 relMs, qint64 durationMs, qint64 fadeInMs, qint64 fadeOutMs) {
+    if (durationMs <= 0) return 1.0;
+    const qint64 sIn = std::clamp<qint64>(fadeInMs, 0, durationMs);
+    const qint64 sOut = std::clamp<qint64>(fadeOutMs, 0, durationMs);
+    double f = 1.0;
+    if (sIn > 0 && relMs < sIn) f = std::min(f, static_cast<double>(std::max<qint64>(0, relMs)) / static_cast<double>(sIn));
+    const qint64 rem = durationMs - relMs;
+    if (sOut > 0 && rem < sOut) f = std::min(f, static_cast<double>(std::max<qint64>(0, rem)) / static_cast<double>(sOut));
+    return std::clamp(f, 0.0, 1.0);
+}
 
 class TimelineModel final : public QAbstractListModel {
     Q_OBJECT
@@ -104,6 +122,8 @@ public:
         MissingRole,
         IsAudioRole,
         LinkGroupIdRole,
+        FadeInMsRole,
+        FadeOutMsRole,
     };
 
     explicit TimelineModel(QObject* parent = nullptr);
@@ -187,6 +207,8 @@ public:
         double opacity,
         double volume,
         bool recordUndo = true);
+    Q_INVOKABLE bool updateClipFades(int clipId, qint64 fadeInMs, qint64 fadeOutMs, bool recordUndo = true);
+    Q_INVOKABLE bool applyCrossDissolveWithPrevious(int clipId, qint64 overlapMs = 500);
     Q_INVOKABLE bool copySelectedClip();
     Q_INVOKABLE int pasteClipAt(qint64 posMs);
     Q_INVOKABLE int duplicateSelectedClip();

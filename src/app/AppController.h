@@ -117,6 +117,9 @@ class AppController final : public QObject {
     Q_PROPERTY(double selectedClipOffsetY READ selectedClipOffsetY NOTIFY selectedClipInfoChanged)
     Q_PROPERTY(double selectedClipOpacity READ selectedClipOpacity NOTIFY selectedClipInfoChanged)
     Q_PROPERTY(double selectedClipVolume READ selectedClipVolume NOTIFY selectedClipInfoChanged)
+    Q_PROPERTY(double selectedClipFadeInPct READ selectedClipFadeInPct NOTIFY selectedClipInfoChanged)
+    Q_PROPERTY(double selectedClipFadeOutPct READ selectedClipFadeOutPct NOTIFY selectedClipInfoChanged)
+    Q_PROPERTY(QString selectedClipFadeSummaryText READ selectedClipFadeSummaryText NOTIFY selectedClipInfoChanged)
     Q_PROPERTY(double selectedClipAspectRatio READ selectedClipAspectRatio NOTIFY selectedClipInfoChanged)
     Q_PROPERTY(bool selectedClipVisibleAtPlayhead READ selectedClipVisibleAtPlayhead NOTIFY selectedClipOverlayChanged)
     Q_PROPERTY(int waveformRevision READ waveformRevision NOTIFY waveformRevisionChanged)
@@ -203,6 +206,9 @@ public:
     double selectedClipOffsetY() const;
     double selectedClipOpacity() const;
     double selectedClipVolume() const;
+    double selectedClipFadeInPct() const;
+    double selectedClipFadeOutPct() const;
+    QString selectedClipFadeSummaryText() const;
     double selectedClipAspectRatio() const;
     bool selectedClipVisibleAtPlayhead() const;
     int waveformRevision() const { return waveformRevision_; }
@@ -285,6 +291,8 @@ public:
     Q_INVOKABLE void splitAtPlayhead();
     Q_INVOKABLE void splitClipByIdAt(int clipId, qint64 posMs);
     Q_INVOKABLE void setSelectedClipTransform(double scale, double offsetX, double offsetY, double opacity, double volume, bool recordUndo = true);
+    Q_INVOKABLE void setSelectedClipFadePcts(double fadeInPct, double fadeOutPct, bool recordUndo = true);
+    Q_INVOKABLE bool crossDissolveSelectedWithPrevious(qint64 overlapMs = 500);
     Q_INVOKABLE void resetSelectedClipProp(const QString& propName);
     Q_INVOKABLE void resetSelectedClipTransform();
     Q_INVOKABLE void addTimelineTrack();

@@ -1024,6 +1024,22 @@ double AppController::selectedClipVolume() const {
     return clip ? clip->volume : 1.0;
 }
 
+double AppController::selectedClipFadeInPct() const {
+    const auto* c = timelineModel_.clipById(timelineModel_.selectedClipId());
+    return c && c->durationMs > 0 ? std::clamp(static_cast<double>(c->fadeInMs) / c->durationMs, 0.0, 1.0) : 0.0;
+}
+
+double AppController::selectedClipFadeOutPct() const {
+    const auto* c = timelineModel_.clipById(timelineModel_.selectedClipId());
+    return c && c->durationMs > 0 ? std::clamp(static_cast<double>(c->fadeOutMs) / c->durationMs, 0.0, 1.0) : 0.0;
+}
+
+QString AppController::selectedClipFadeSummaryText() const {
+    const auto* c = timelineModel_.clipById(timelineModel_.selectedClipId());
+    if (!c) return QStringLiteral("-");
+    return QStringLiteral("In %1s / Out %2s").arg(c->fadeInMs / 1000.0, 0, 'f', 1).arg(c->fadeOutMs / 1000.0, 0, 'f', 1);
+}
+
 double AppController::selectedClipAspectRatio() const {
     const auto* clip = timelineModel_.clipById(timelineModel_.selectedClipId());
     if (clip && clip->aspectRatio > 0.01) return clip->aspectRatio;
@@ -1584,6 +1600,24 @@ void AppController::setSelectedClipTransform(
     timelineModel_.updateClipProperties(id, scale, offsetX, offsetY, opacity, volume, recordUndo);
 }
 
+void AppController::setSelectedClipFadePcts(double fadeInPct, double fadeOutPct, bool recordUndo) {
+    const int id = timelineModel_.selectedClipId();
+    if (id < 0) return;
+    const auto* c = timelineModel_.clipById(id);
+    if (!c) return;
+    timelineModel_.updateClipFades(
+        id,
+        std::llround(std::clamp(fadeInPct, 0.0, 1.0) * c->durationMs),
+        std::llround(std::clamp(fadeOutPct, 0.0, 1.0) * c->durationMs),
+        recordUndo);
+}
+
+bool AppController::crossDissolveSelectedWithPrevious(qint64 overlapMs) {
+    const int id = timelineModel_.selectedClipId();
+    if (id < 0) return false;
+    return timelineModel_.applyCrossDissolveWithPrevious(id, overlapMs);
+}
+
 void AppController::resetSelectedClipProp(const QString& propName) {
     const auto* c = timelineModel_.clipById(timelineModel_.selectedClipId());
     if (!c) return;
@@ -1784,7 +1818,8 @@ void AppController::startForwardPlayback(double rate, qint64 explicitStartMs) {
                 std::string pathUtf8(u8.constData(), static_cast<size_t>(u8.size()));
                 audioMixer_.setClipVolume(s.clipId, static_cast<float>(s.volume));
                 mixJob.clipsByTrack[static_cast<size_t>(a)].push_back(cernia::media::MixerAudioClip{
-                    s.clipId, a, s.timelineStartMs, s.timelineEndMs, s.sourceInMs, pathUtf8, static_cast<float>(s.volume)
+                    s.clipId, a, s.timelineStartMs, s.timelineEndMs, s.sourceInMs, pathUtf8, static_cast<float>(s.volume),
+                    s.clipStartMs, s.clipDurationMs, s.fadeInMs, s.fadeOutMs
                 });
             }
         }

@@ -126,7 +126,7 @@ QtObject {
 
     readonly property int topBarHeight: 44
     readonly property int panelHeaderHeight: 32
-    readonly property int leftPanelWidth: 276
+    readonly property int leftPanelWidth: 300
     readonly property int mediaBinWidth: 276
     readonly property int inspectorWidth: 256
     readonly property int transportBarHeight: 40

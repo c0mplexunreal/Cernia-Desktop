@@ -475,6 +475,19 @@ Rectangle {
         }
 
         MenuItem {
+            text: "Cross Dissolve with Previous (0.5s)"
+            onTriggered: appController.crossDissolveSelectedWithPrevious(500)
+            contentItem: Text {
+                text: parent.text
+                font.family: Theme.fontSans
+                font.pixelSize: Theme.fontSizeXs
+                color: parent.highlighted ? Theme.textPrimary : Theme.textSecondary
+                verticalAlignment: Text.AlignVCenter
+            }
+            background: Rectangle { radius: Theme.radiusXs; color: parent.highlighted ? Theme.bgSurfaceHover : "transparent" }
+        }
+
+        MenuItem {
             text: "Split at Playhead (S)"
             onTriggered: appController.splitAtPlayhead()
             contentItem: Text {
@@ -1062,6 +1075,8 @@ Rectangle {
                         required property bool isAudio
                         required property int linkGroupId
                         required property double volume
+                        required property double fadeInMs
+                        required property double fadeOutMs
 
                         readonly property bool isSelected: clipId === root.selectedClipId
                         readonly property color tAccent: missing ? Theme.warn : Theme.trackAccent(trackIndex)
@@ -1270,6 +1285,30 @@ Rectangle {
                             width: 3
                             color: clipBlock.tAccent
                             z: 3
+                        }
+
+                        Rectangle {
+                            visible: clipBlock.fadeInMs > 0
+                            anchors.left: parent.left
+                            anchors.top: parent.top
+                            anchors.bottom: parent.bottom
+                            width: Math.min(clipBlock.width * 0.5, (clipBlock.fadeInMs / 1000.0) * root.pixelsPerSecond)
+                            color: "#40000000"
+                            border.width: 1
+                            border.color: Theme.accentBorder
+                            z: 2
+                        }
+
+                        Rectangle {
+                            visible: clipBlock.fadeOutMs > 0
+                            anchors.right: parent.right
+                            anchors.top: parent.top
+                            anchors.bottom: parent.bottom
+                            width: Math.min(clipBlock.width * 0.5, (clipBlock.fadeOutMs / 1000.0) * root.pixelsPerSecond)
+                            color: "#40000000"
+                            border.width: 1
+                            border.color: Theme.accentBorder
+                            z: 2
                         }
 
                         // 2px bright top bar on selected clip.

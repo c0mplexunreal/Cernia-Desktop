@@ -751,6 +751,87 @@ void testPhase8BSplitAudioAndUnlink() {
     std::cout << "Phase 8B OK | linked_va=yes | unlink=yes | project_roundtrip=yes | split_export=yes\n";
 }
 
+void testPhase9AFadeAndDissolve() {
+    assert(std::abs(computeFadeFactor(0, 1000, 500, 500)) < 1e-9);
+    assert(std::abs(computeFadeFactor(250, 1000, 500, 500) - 0.5) < 1e-9);
+    assert(std::abs(computeFadeFactor(500, 1000, 500, 500) - 1.0) < 1e-9);
+    assert(std::abs(computeFadeFactor(750, 1000, 500, 500) - 0.5) < 1e-9);
+    assert(std::abs(computeFadeFactor(1000, 1000, 500, 500)) < 1e-9);
+
+    TimelineModel model;
+    TimelineClip clip1;
+    clip1.id = 1;
+    clip1.trackIndex = 0;
+    clip1.sourcePath = QStringLiteral("D:/no_such_phase9a_clip1.mp4");
+    clip1.fileName = QStringLiteral("clip1.mp4");
+    clip1.startMs = 0;
+    clip1.inMs = 0;
+    clip1.outMs = 1000;
+    clip1.durationMs = 1000;
+    clip1.sourceDurationMs = 5000;
+    TimelineClip clip2 = clip1;
+    clip2.id = 2;
+    clip2.sourcePath = QStringLiteral("D:/no_such_phase9a_clip2.mp4");
+    clip2.fileName = QStringLiteral("clip2.mp4");
+    clip2.startMs = 1000;
+    model.loadProjectState({ TrackState{} }, { clip1, clip2 }, 0, 3);
+
+    assert(model.updateClipFades(1, 300, 400));
+    assert(model.clipById(1)->fadeInMs == 300);
+    assert(model.clipById(1)->fadeOutMs == 400);
+
+    {
+        TimelineModel longModel;
+        TimelineClip longClip = clip1;
+        longClip.id = 10;
+        longClip.durationMs = 12000;
+        longModel.loadProjectState({ TrackState{} }, { longClip }, 0, 3);
+        assert(longModel.updateClipFades(10, 8000, 0));
+        assert(longModel.clipById(10)->fadeInMs == 8000);
+    }
+
+    assert(model.splitClipByIdAt(1, 500));
+    const TimelineClip* right = model.clipById(3);
+    assert(right != nullptr);
+    assert(model.clipById(1)->fadeInMs == 300);
+    assert(model.clipById(1)->fadeOutMs == 0);
+    assert(right->fadeInMs == 0);
+    assert(right->fadeOutMs == 400);
+    assert(model.undo());
+    assert(model.clipById(3) == nullptr);
+    assert(model.clipById(1)->durationMs == 1000);
+
+    assert(model.applyCrossDissolveWithPrevious(2, 500));
+    const TimelineClip* dissolved = model.clipById(2);
+    assert(dissolved != nullptr);
+    assert(dissolved->trackIndex == 1);
+    assert(dissolved->startMs == model.clipById(1)->startMs + model.clipById(1)->durationMs - 500);
+    assert(dissolved->fadeInMs == 500);
+    assert(model.undo());
+    assert(model.clipById(2)->trackIndex == 0);
+    assert(model.clipById(2)->startMs == 1000);
+    assert(model.clipById(2)->fadeInMs == 0);
+
+    const QString tempRoot = QDir::tempPath() + QStringLiteral("/cernia_phase9a_") +
+                             QUuid::createUuid().toString(QUuid::Id128).left(8);
+    cernia::project::ProjectStore store(tempRoot, tempRoot + QStringLiteral("/recent_projects.json"));
+    cernia::project::ProjectDocument doc;
+    QString projPath;
+    QString err;
+    assert(store.createProject(QStringLiteral("Phase 9A Fade"), 1920, 1080, 30.0, doc, projPath, err));
+    doc.clips.clear();
+    doc.clips.push_back(*model.clipById(1));
+    assert(cernia::project::saveProjectDocument(doc, projPath, err));
+    cernia::project::ProjectDocument loaded;
+    assert(cernia::project::loadProjectDocument(projPath, loaded, err));
+    assert(loaded.clips.size() == 1);
+    assert(loaded.clips[0].fadeInMs == 300);
+    assert(loaded.clips[0].fadeOutMs == 400);
+    QDir(tempRoot).removeRecursively();
+
+    std::cout << "Phase 9A OK | fade_math=yes | cross_dissolve=yes | fade_persist=yes\n";
+}
+
 }
 
 int main() {
@@ -762,6 +843,7 @@ int main() {
     testPhase7Export();
     testPhase8AWaveformAndTrackHelpers();
     testPhase8BSplitAudioAndUnlink();
+    testPhase9AFadeAndDissolve();
 
     const auto enc = cernia::media::detectVideoEncoder();
     assert(enc.activeBackend == "NVENC" || enc.activeBackend == "CPU");

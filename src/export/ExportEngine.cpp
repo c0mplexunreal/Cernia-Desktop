@@ -397,7 +397,7 @@ ExportResult runExportJob(
                             active->scale,
                             active->offsetX,
                             active->offsetY,
-                            active->opacity});
+                            active->opacity * computeFadeFactor(tMs - active->startMs, active->durationMs, active->fadeInMs, active->fadeOutMs)});
                     }
                 }
 
@@ -462,7 +462,7 @@ ExportResult runExportJob(
                                 mixInterleaved.data(),
                                 tmpBuf.data(),
                                 got * SequentialAudioReader::kChannels,
-                                static_cast<float>(active->volume));
+                                static_cast<float>(active->volume * computeFadeFactor(audioMs - active->startMs, active->durationMs, active->fadeInMs, active->fadeOutMs)));
                         }
                     }
 

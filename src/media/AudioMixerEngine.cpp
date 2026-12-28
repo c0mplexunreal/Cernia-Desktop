@@ -412,7 +412,18 @@ void AudioMixerEngine::runJob(const MixerJob& job, const std::atomic<bool>& canc
             std::fill_n(trackBuf.data(), blockSamples, 0.0f);
             const size_t gotFrames = streams[t].readFrames(trackBuf.data(), blockFrames);
             if (gotFrames > 0) {
-                const float gain = lookupClipVolume(activeClip->clipId, activeClip->volume);
+                double fadeFactor = 1.0;
+                const int64_t durMs = activeClip->clipDurationMs;
+                if (durMs > 0) {
+                    const int64_t relMs = cursorMs - activeClip->clipStartMs;
+                    const int64_t sIn = std::clamp<int64_t>(activeClip->fadeInMs, 0, durMs);
+                    const int64_t sOut = std::clamp<int64_t>(activeClip->fadeOutMs, 0, durMs);
+                    if (sIn > 0 && relMs < sIn) fadeFactor = std::min(fadeFactor, static_cast<double>(std::max<int64_t>(0, relMs)) / static_cast<double>(sIn));
+                    const int64_t rem = durMs - relMs;
+                    if (sOut > 0 && rem < sOut) fadeFactor = std::min(fadeFactor, static_cast<double>(std::max<int64_t>(0, rem)) / static_cast<double>(sOut));
+                    fadeFactor = std::clamp(fadeFactor, 0.0, 1.0);
+                }
+                const float gain = lookupClipVolume(activeClip->clipId, activeClip->volume) * static_cast<float>(fadeFactor);
                 mixAndClampFloat(mixBuf.data(), trackBuf.data(), gotFrames * kOutChannels, gain);
             }
         }
