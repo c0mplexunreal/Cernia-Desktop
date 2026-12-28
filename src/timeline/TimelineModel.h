@@ -31,7 +31,17 @@ struct TimelineClip {
     qint64 fadeOutMs = 0;
     bool missing = false;
     bool isAudio = false;
+    bool isText = false;
     int linkGroupId = 0;
+    QString textContent = QStringLiteral("Title");
+    QString fontFamily = QStringLiteral("Segoe UI");
+    int fontSize = 64;
+    bool fontBold = true;
+    QString textColor = QStringLiteral("#ffffff");
+    QString outlineColor = QStringLiteral("#000000");
+    int outlineWidth = 4;
+    QString bgColor = QStringLiteral("transparent");
+    int textAlign = 1;
 };
 
 struct TrackState {
@@ -53,6 +63,7 @@ struct ActiveClipLookup {
     double opacity = 1.0;
     double volume = 1.0;
     bool missing = false;
+    bool isText = false;
 };
 
 struct PlaybackSegment {
@@ -124,6 +135,8 @@ public:
         LinkGroupIdRole,
         FadeInMsRole,
         FadeOutMsRole,
+        IsTextRole,
+        TextContentRole,
     };
 
     explicit TimelineModel(QObject* parent = nullptr);
@@ -191,6 +204,12 @@ public:
         qint64 durationMs,
         int audioTrackIndex,
         qint64 desiredStartMs);
+    Q_INVOKABLE int addTextClipAt(
+        const QString& text,
+        int trackIndex,
+        qint64 desiredStartMs,
+        qint64 durationMs = 4000,
+        double aspectRatio = 16.0 / 9.0);
     Q_INVOKABLE bool unlinkClip(int clipId);
     Q_INVOKABLE int selectedLinkGroupId() const;
     Q_INVOKABLE bool moveClip(int clipId, int targetTrackIndex, qint64 targetStartMs);
@@ -208,6 +227,18 @@ public:
         double volume,
         bool recordUndo = true);
     Q_INVOKABLE bool updateClipFades(int clipId, qint64 fadeInMs, qint64 fadeOutMs, bool recordUndo = true);
+    Q_INVOKABLE bool updateClipText(
+        int clipId,
+        const QString& textContent,
+        const QString& fontFamily,
+        int fontSize,
+        bool fontBold,
+        const QString& textColor,
+        const QString& outlineColor,
+        int outlineWidth,
+        const QString& bgColor,
+        int textAlign,
+        bool recordUndo = true);
     Q_INVOKABLE bool applyCrossDissolveWithPrevious(int clipId, qint64 overlapMs = 500);
     Q_INVOKABLE bool copySelectedClip();
     Q_INVOKABLE int pasteClipAt(qint64 posMs);

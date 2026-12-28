@@ -1,6 +1,7 @@
 #include "app/ExportController.h"
 
 #include "app/AppController.h"
+#include "media/TextRenderer.h"
 #include "project/ProjectStore.h"
 
 #include <QDesktopServices>
@@ -183,6 +184,12 @@ bool ExportController::launchJob(cernia::exporter::ExportJobSpec spec) {
     }
     if (!spec.outputPath.endsWith(QStringLiteral(".mp4"), Qt::CaseInsensitive)) {
         spec.outputPath += QStringLiteral(".mp4");
+    }
+    for (const auto& clip : spec.clips) {
+        if (clip.isText && !clip.isAudio) {
+            spec.textImages[clip.id] = cernia::media::renderTextLayer(
+                cernia::media::textSpecFromClip(clip, spec.sequenceWidth, spec.sequenceHeight));
+        }
     }
 
     activeProgress_ = std::make_shared<cernia::exporter::ExportProgress>();

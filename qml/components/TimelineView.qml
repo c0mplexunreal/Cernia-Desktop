@@ -24,6 +24,7 @@ Rectangle {
 
     signal toggleMaximizeRequested()
     signal toggleShortcutsHelpRequested()
+    signal textClipAdded()
 
     property real pixelsPerSecond: 32.0
     property real snapGuideMs: -1
@@ -364,6 +365,19 @@ Rectangle {
                 onClicked: {
                     appController.setActivePane("timeline")
                     appController.addAudioTrack()
+                }
+            }
+
+            AppButton {
+                implicitHeight: 28
+                leftPadding: Theme.spaceSm
+                rightPadding: Theme.spaceSm
+                text: "+T"
+                variant: "ghost"
+                tooltipText: "Add Text Overlay (T)"
+                onClicked: {
+                    appController.setActivePane("timeline")
+                    if (appController.addTextClipAtPlayhead() > 0) root.textClipAdded()
                 }
             }
 
@@ -1073,6 +1087,8 @@ Rectangle {
                         required property double sourceDurationMs
                         required property bool missing
                         required property bool isAudio
+                        required property bool isText
+                        required property string textContent
                         required property int linkGroupId
                         required property double volume
                         required property double fadeInMs
@@ -1085,7 +1101,7 @@ Rectangle {
                             return isAudio ? true : appController.timelineModel.isTrackVisible(trackIndex)
                         }
                         readonly property int srcId: appController.sourceIdForPath(sourcePath)
-                        readonly property bool showFilmstrip: !isAudio && !missing && width >= 28 && srcId > 0
+                        readonly property bool showFilmstrip: !isAudio && !isText && !missing && width >= 28 && srcId > 0
                         readonly property bool audioTrackMuted: {
                             const _v = root.trackStateVersion
                             return isAudio
@@ -1129,9 +1145,11 @@ Rectangle {
                         radius: Theme.radiusXs
                         color: clipBlock.missing
                             ? Theme.warnSoft
-                            : (isAudio
+                            : (isText
+                                ? ((clipMouse.containsMouse || isSelected) ? Theme.textClipBgHover : Theme.textClipBg)
+                                : (isAudio
                                 ? ((clipMouse.containsMouse || isSelected) ? Theme.audioClipBgHover : Theme.audioClipBg)
-                                : Theme.trackClipBg(trackIndex, clipMouse.containsMouse || isSelected))
+                                : Theme.trackClipBg(trackIndex, clipMouse.containsMouse || isSelected)))
                         border.width: clipBlock.missing ? 1.5 : (isSelected ? 2 : 1)
                         border.color: clipBlock.missing
                             ? Theme.warnBorder
@@ -1242,6 +1260,15 @@ Rectangle {
                                 }
 
                                 Text {
+                                    visible: clipBlock.isText
+                                    text: "T"
+                                    font.family: Theme.fontMono
+                                    font.pixelSize: 9
+                                    font.weight: Font.Bold
+                                    color: Theme.accentText
+                                }
+
+                                Text {
                                     Layout.fillWidth: true
                                     text: clipBlock.missing ? ("Missing: " + clipBlock.fileName) : clipBlock.fileName
                                     elide: Text.ElideMiddle
@@ -1275,6 +1302,23 @@ Rectangle {
                                     color: Theme.textSecondary
                                 }
                             }
+                        }
+
+                        Text {
+                            visible: clipBlock.isText && clipBlock.width >= 36
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.top: clipHeader.bottom
+                            anchors.bottom: parent.bottom
+                            anchors.leftMargin: 5
+                            anchors.rightMargin: 5
+                            text: clipBlock.textContent.replace(/\n/g, " ")
+                            horizontalAlignment: Text.AlignHCenter
+                            verticalAlignment: Text.AlignVCenter
+                            elide: Text.ElideRight
+                            font.family: Theme.fontSans
+                            font.pixelSize: 11
+                            color: Theme.textSecondary
                         }
 
                         // 3px track-colored left accent strip.

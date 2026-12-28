@@ -33,6 +33,8 @@ add_library(cernia_core STATIC
     src/media/ThumbnailWorker.cpp
     src/media/WaveformWorker.h
     src/media/WaveformWorker.cpp
+    src/media/TextRenderer.h
+    src/media/TextRenderer.cpp
     src/project/ProjectStore.h
     src/project/ProjectStore.cpp
     src/timeline/LiveTrackFlags.h
@@ -208,4 +210,13 @@ add_custom_command(TARGET media_smoke_test POST_BUILD
         "$<TARGET_FILE_DIR:media_smoke_test>"
     VERBATIM
 )
+if(_qt_bin_dir)
+    add_custom_command(TARGET media_smoke_test POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:media_smoke_test>/platforms"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${_qt_bin_dir}/../plugins/platforms/qoffscreen$<$<CONFIG:Debug>:d>.dll"
+            "$<TARGET_FILE_DIR:media_smoke_test>/platforms"
+        VERBATIM
+    )
+endif()
 add_test(NAME media_smoke_test COMMAND media_smoke_test)

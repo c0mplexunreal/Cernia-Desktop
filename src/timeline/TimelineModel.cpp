@@ -16,6 +16,15 @@ QString normalizePathKey(const QString& path) {
     return QDir::cleanPath(QDir::fromNativeSeparators(path)).toLower();
 }
 
+QString makeTextDisplayName(const QString& text) {
+    for (const QString& raw : text.split(QLatin1Char('\n'))) {
+        const QString line = raw.trimmed();
+        if (line.isEmpty()) continue;
+        return line.left(32);
+    }
+    return QStringLiteral("Text");
+}
+
 }
 
 double normalizeSequenceFps(double fps) {
@@ -115,6 +124,8 @@ QVariant TimelineModel::data(const QModelIndex& index, int role) const {
     case LinkGroupIdRole: return clip.linkGroupId;
     case FadeInMsRole: return clip.fadeInMs;
     case FadeOutMsRole: return clip.fadeOutMs;
+    case IsTextRole: return clip.isText;
+    case TextContentRole: return clip.textContent;
     default: return {};
     }
 }
@@ -141,6 +152,8 @@ QHash<int, QByteArray> TimelineModel::roleNames() const {
         {LinkGroupIdRole, "linkGroupId"},
         {FadeInMsRole, "fadeInMs"},
         {FadeOutMsRole, "fadeOutMs"},
+        {IsTextRole, "isText"},
+        {TextContentRole, "textContent"},
     };
 }
 
@@ -570,6 +583,46 @@ int TimelineModel::addAudioClipAt(
     return clip.id;
 }
 
+int TimelineModel::addTextClipAt(
+    const QString& text,
+    int trackIndex,
+    qint64 desiredStartMs,
+    qint64 durationMs,
+    double aspectRatio) {
+    pushUndoSnapshot(captureSnapshot());
+    const int safeTrack = std::clamp(trackIndex, 0, static_cast<int>(tracks_.size()) - 1);
+    const qint64 dur = std::max<qint64>(200, durationMs);
+    const qint64 startMs = resolveNonOverlappingStart(false, safeTrack, desiredStartMs, dur, -1);
+
+    const int row = static_cast<int>(clips_.size());
+    beginInsertRows(QModelIndex(), row, row);
+
+    TimelineClip clip;
+    clip.id = nextClipId_++;
+    clip.trackIndex = safeTrack;
+    clip.sourcePath.clear();
+    clip.fileName = makeTextDisplayName(text);
+    clip.startMs = startMs;
+    clip.inMs = 0;
+    clip.outMs = dur;
+    clip.durationMs = dur;
+    clip.sourceDurationMs = std::max<qint64>(3600000, dur);
+    clip.aspectRatio = aspectRatio > 0.0 ? aspectRatio : (16.0 / 9.0);
+    clip.isText = true;
+    clip.isAudio = false;
+    clip.textContent = text;
+    clips_.push_back(clip);
+
+    recomputeTotalDuration();
+    endInsertRows();
+
+    emit countChanged();
+    emit totalDurationChanged();
+    setSelectedClipId(clip.id);
+    emit timelineChanged();
+    return clip.id;
+}
+
 bool TimelineModel::moveClip(int clipId, int targetTrackIndex, qint64 targetStartMs) {
     const int row = indexOfClip(clipId);
     if (row < 0) return false;
@@ -620,6 +673,7 @@ bool TimelineModel::trimClipLeft(int clipId, qint64 newStartMs, qint64 minClipMs
     const qint64 origEnd = clip.startMs + clip.durationMs;
 
     qint64 minStart = std::max<qint64>(0, clip.startMs - clip.inMs);
+    if (clip.isText) minStart = 0;
     for (const auto& other : clips_) {
         if (other.id == clipId || other.isAudio != clip.isAudio || other.trackIndex != clip.trackIndex) continue;
         const qint64 oEnd = other.startMs + other.durationMs;
@@ -651,6 +705,11 @@ bool TimelineModel::trimClipLeft(int clipId, qint64 newStartMs, qint64 minClipMs
     clip.startMs = clampedStart;
     clip.inMs += delta;
     clip.durationMs = origEnd - clampedStart;
+    if (clip.isText) {
+        clip.inMs = 0;
+        clip.outMs = clip.durationMs;
+        clip.sourceDurationMs = std::max<qint64>(clip.sourceDurationMs, clip.durationMs);
+    }
     clip.fadeInMs = std::min(clip.fadeInMs, clip.durationMs);
     clip.fadeOutMs = std::min(clip.fadeOutMs, clip.durationMs);
     if (applyPartner) {
@@ -679,6 +738,7 @@ bool TimelineModel::trimClipRight(int clipId, qint64 newEndMs, qint64 minClipMs)
     const qint64 safeMin = std::max<qint64>(1, minClipMs);
     const qint64 srcLimit = clip.sourceDurationMs > 0 ? clip.sourceDurationMs : clip.outMs;
     qint64 maxEnd = clip.startMs + (srcLimit - clip.inMs);
+    if (clip.isText) maxEnd = clip.startMs + 3600000;
 
     for (const auto& other : clips_) {
         if (other.id == clipId || other.isAudio != clip.isAudio || other.trackIndex != clip.trackIndex) continue;
@@ -707,6 +767,7 @@ bool TimelineModel::trimClipRight(int clipId, qint64 newEndMs, qint64 minClipMs)
     pushUndoSnapshot(captureSnapshot());
     clip.durationMs = newDur;
     clip.outMs = clip.inMs + newDur;
+    if (clip.isText) clip.sourceDurationMs = std::max<qint64>(clip.sourceDurationMs, clip.durationMs);
     clip.fadeInMs = std::min(clip.fadeInMs, clip.durationMs);
     clip.fadeOutMs = std::min(clip.fadeOutMs, clip.durationMs);
     if (applyPartner) {
@@ -939,6 +1000,51 @@ bool TimelineModel::updateClipFades(int clipId, qint64 fadeInMs, qint64 fadeOutM
             emit dataChanged(index(partnerRow), index(partnerRow), {FadeInMsRole, FadeOutMsRole});
         }
     }
+    emit clipVisualPropsChanged();
+    return true;
+}
+
+bool TimelineModel::updateClipText(
+    int clipId,
+    const QString& textContent,
+    const QString& fontFamily,
+    int fontSize,
+    bool fontBold,
+    const QString& textColor,
+    const QString& outlineColor,
+    int outlineWidth,
+    const QString& bgColor,
+    int textAlign,
+    bool recordUndo) {
+    const int row = indexOfClip(clipId);
+    if (row < 0) return false;
+
+    TimelineClip& c = clips_[static_cast<size_t>(row)];
+    if (!c.isText) return false;
+    const int nSize = std::clamp(fontSize, 16, 240);
+    const int nOutline = std::clamp(outlineWidth, 0, 16);
+    const int nAlign = std::clamp(textAlign, 0, 2);
+    if (c.textContent == textContent && c.fontFamily == fontFamily && c.fontSize == nSize &&
+        c.fontBold == fontBold && c.textColor == textColor && c.outlineColor == outlineColor &&
+        c.outlineWidth == nOutline && c.bgColor == bgColor && c.textAlign == nAlign) {
+        return false;
+    }
+
+    if (recordUndo || inUndoGroup_) {
+        pushUndoSnapshot(captureSnapshot());
+    }
+
+    c.textContent = textContent;
+    c.fontFamily = fontFamily;
+    c.fontSize = nSize;
+    c.fontBold = fontBold;
+    c.textColor = textColor;
+    c.outlineColor = outlineColor;
+    c.outlineWidth = nOutline;
+    c.bgColor = bgColor;
+    c.textAlign = nAlign;
+    c.fileName = makeTextDisplayName(textContent);
+    emit dataChanged(index(row), index(row), {FileNameRole, TextContentRole});
     emit clipVisualPropsChanged();
     return true;
 }
@@ -1277,6 +1383,7 @@ int TimelineModel::removeClipsBySourcePath(const QString& sourcePath) {
 
     bool anyMatch = false;
     for (const auto& c : clips_) {
+        if (c.isText) continue;
         if (normalizePathKey(c.sourcePath) == key) {
             anyMatch = true;
             break;
@@ -1287,6 +1394,7 @@ int TimelineModel::removeClipsBySourcePath(const QString& sourcePath) {
     pushUndoSnapshot(captureSnapshot());
     int removed = 0;
     for (int i = static_cast<int>(clips_.size()) - 1; i >= 0; --i) {
+        if (clips_[static_cast<size_t>(i)].isText) continue;
         if (normalizePathKey(clips_[static_cast<size_t>(i)].sourcePath) == key) {
             const int clipId = clips_[static_cast<size_t>(i)].id;
             beginRemoveRows(QModelIndex(), i, i);
@@ -1417,9 +1525,11 @@ int TimelineModel::relinkSourcePath(
     qint64 newSourceDurationMs,
     double newAspectRatio) {
     const QString oldKey = normalizePathKey(oldPath);
+    if (oldKey.isEmpty()) return 0;
     int updated = 0;
     for (int i = 0; i < static_cast<int>(clips_.size()); ++i) {
         TimelineClip& c = clips_[static_cast<size_t>(i)];
+        if (c.isText) continue;
         if (normalizePathKey(c.sourcePath) != oldKey) continue;
         c.sourcePath = newPath;
         if (!newFileName.isEmpty()) c.fileName = newFileName;
@@ -1452,9 +1562,11 @@ int TimelineModel::relinkSourcePath(
 
 void TimelineModel::setClipMissingBySourcePath(const QString& sourcePath, bool missing) {
     const QString key = normalizePathKey(sourcePath);
+    if (key.isEmpty()) return;
     bool changed = false;
     for (int i = 0; i < static_cast<int>(clips_.size()); ++i) {
         TimelineClip& c = clips_[static_cast<size_t>(i)];
+        if (c.isText) continue;
         if (normalizePathKey(c.sourcePath) != key || c.missing == missing) continue;
         c.missing = missing;
         const QModelIndex idx = index(i);
@@ -1497,6 +1609,7 @@ std::vector<ActiveClipLookup> TimelineModel::clipStackAtPosition(qint64 posMs) c
             entry.offsetY = clip.offsetY;
             entry.opacity = clip.opacity * computeFadeFactor(probeMs - clip.startMs, clip.durationMs, clip.fadeInMs, clip.fadeOutMs);
             entry.volume = clip.volume;
+            entry.isText = clip.isText;
             stack.push_back(std::move(entry));
         }
     }
@@ -1567,10 +1680,12 @@ std::vector<PlaybackSegment> TimelineModel::buildTrackVideoSegments(int trackInd
 
     std::vector<const TimelineClip*> trackClips;
     for (const auto& c : clips_) {
-        if (!c.isAudio && !c.missing && c.trackIndex == trackIndex && c.startMs + c.durationMs > start) {
+        if (!c.isAudio && !c.isText && !c.missing && !c.sourcePath.isEmpty() &&
+            c.trackIndex == trackIndex && c.startMs + c.durationMs > start) {
             trackClips.push_back(&c);
         }
     }
+    if (trackClips.empty()) return {};
     std::sort(trackClips.begin(), trackClips.end(), [](const TimelineClip* a, const TimelineClip* b) {
         return a->startMs < b->startMs;
     });

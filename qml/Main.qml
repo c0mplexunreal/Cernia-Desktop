@@ -25,7 +25,7 @@ ApplicationWindow {
     property bool inspectorVisible: true
     property real savedInspectorWidth: Theme.inspectorWidth
     property int relinkTargetIndex: -1
-    readonly property bool typingInInput: window.activeFocusItem instanceof TextInput
+    readonly property bool typingInInput: (window.activeFocusItem instanceof TextInput) || (window.activeFocusItem instanceof TextEdit)
     readonly property bool editorActive: appController.appMode === "editor" && !window.typingInInput
     readonly property bool exportDialogOpen: exportDialog.opened
 
@@ -99,6 +99,7 @@ ApplicationWindow {
     Shortcut { sequence: "Space"; context: Qt.ApplicationShortcut; enabled: window.editorActive && appController.canPlay && !window.exportDialogOpen; onActivated: appController.togglePlayPause() }
     Shortcut { sequence: "V"; context: Qt.ApplicationShortcut; enabled: window.editorActive && !window.exportDialogOpen; onActivated: appController.setEditTool("select") }
     Shortcut { sequence: "C"; context: Qt.ApplicationShortcut; enabled: window.editorActive && !window.exportDialogOpen; onActivated: appController.setEditTool("razor") }
+    Shortcut { sequence: "T"; context: Qt.ApplicationShortcut; enabled: window.editorActive && !window.exportDialogOpen; onActivated: { if (appController.addTextClipAtPlayhead() > 0) window.leftTabIndex = 1 } }
     Shortcut { sequence: "J"; context: Qt.ApplicationShortcut; enabled: window.editorActive && appController.canPlay && !window.exportDialogOpen; onActivated: appController.shuttleReverse() }
     Shortcut { sequence: "K"; context: Qt.ApplicationShortcut; enabled: window.editorActive && appController.canPlay && !window.exportDialogOpen; onActivated: appController.shuttlePause() }
     Shortcut { sequence: "L"; context: Qt.ApplicationShortcut; enabled: window.editorActive && appController.canPlay && !window.exportDialogOpen; onActivated: appController.shuttleForward() }
@@ -1022,6 +1023,344 @@ ApplicationWindow {
                                     color: Theme.borderSubtle
                                 }
 
+                                ColumnLayout {
+                                    visible: appController.timelineModel.selectedClipId >= 0 && appController.selectedClipIsText
+                                    Layout.fillWidth: true
+                                    spacing: Theme.spaceSm
+
+                                    Text {
+                                        text: "TEXT"
+                                        font.family: Theme.fontSans
+                                        font.pixelSize: Theme.fontSizeXs
+                                        font.weight: Font.DemiBold
+                                        font.letterSpacing: 0.6
+                                        color: Theme.accentText
+                                    }
+
+                                    Rectangle {
+                                        Layout.fillWidth: true
+                                        Layout.preferredHeight: 64
+                                        color: Theme.bgRecessed
+                                        radius: Theme.radiusXs
+                                        border.width: 1
+                                        border.color: clipTextArea.activeFocus ? Theme.accent : Theme.borderSubtle
+                                        clip: true
+
+                                        Connections {
+                                            target: appController.timelineModel
+                                            function onSelectedClipIdChanged() {
+                                                clipTextArea.focus = false
+                                            }
+                                        }
+
+                                        TextArea {
+                                            id: clipTextArea
+                                            anchors.fill: parent
+                                            anchors.margins: 4
+                                            padding: 0
+                                            color: Theme.textPrimary
+                                            selectionColor: Theme.accentSoft
+                                            selectedTextColor: Theme.textPrimary
+                                            font.family: Theme.fontSans
+                                            font.pixelSize: Theme.fontSizeSm
+                                            wrapMode: TextEdit.Wrap
+                                            background: null
+
+                                            Binding {
+                                                target: clipTextArea
+                                                property: "text"
+                                                value: appController.selectedClipText
+                                                when: !clipTextArea.activeFocus
+                                            }
+
+                                            onActiveFocusChanged: {
+                                                if (activeFocus) appController.timelineModel.beginUndoGroup()
+                                                else appController.timelineModel.endUndoGroup()
+                                            }
+
+                                            onTextChanged: {
+                                                if (activeFocus) appController.setSelectedClipText(
+                                                    text,
+                                                    appController.selectedClipFontFamily,
+                                                    appController.selectedClipFontSize,
+                                                    appController.selectedClipFontBold,
+                                                    appController.selectedClipTextColor,
+                                                    appController.selectedClipOutlineColor,
+                                                    appController.selectedClipOutlineWidth,
+                                                    appController.selectedClipBgColor,
+                                                    appController.selectedClipTextAlign,
+                                                    false)
+                                            }
+                                        }
+                                    }
+
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        spacing: Theme.spaceSm
+
+                                        ComboBox {
+                                            id: fontCombo
+                                            Layout.fillWidth: true
+                                            implicitHeight: 26
+                                            model: ["Segoe UI", "Arial", "Impact", "Georgia", "Consolas", "Tahoma", "Verdana"]
+
+                                            Binding {
+                                                target: fontCombo
+                                                property: "currentIndex"
+                                                value: {
+                                                    const idx = fontCombo.model.indexOf(appController.selectedClipFontFamily)
+                                                    return idx >= 0 ? idx : 0
+                                                }
+                                                when: !fontCombo.popup.visible
+                                            }
+
+                                            onActivated: (index) => appController.setSelectedClipText(
+                                                appController.selectedClipText,
+                                                model[index],
+                                                appController.selectedClipFontSize,
+                                                appController.selectedClipFontBold,
+                                                appController.selectedClipTextColor,
+                                                appController.selectedClipOutlineColor,
+                                                appController.selectedClipOutlineWidth,
+                                                appController.selectedClipBgColor,
+                                                appController.selectedClipTextAlign,
+                                                true)
+
+                                            background: Rectangle {
+                                                color: Theme.bgRecessed
+                                                radius: Theme.radiusXs
+                                                border.width: 1
+                                                border.color: fontCombo.popup.visible ? Theme.accent : Theme.borderSubtle
+                                            }
+
+                                            contentItem: Text {
+                                                leftPadding: 6
+                                                text: fontCombo.displayText
+                                                color: Theme.textPrimary
+                                                font.family: Theme.fontSans
+                                                font.pixelSize: Theme.fontSizeSm
+                                                verticalAlignment: Text.AlignVCenter
+                                                elide: Text.ElideRight
+                                            }
+
+                                            indicator: Text {
+                                                x: fontCombo.width - width - 6
+                                                y: (fontCombo.height - height) / 2
+                                                text: "v"
+                                                color: Theme.textMuted
+                                                font.family: Theme.fontMono
+                                                font.pixelSize: 9
+                                            }
+
+                                            delegate: ItemDelegate {
+                                                width: fontCombo.popup.width - 8
+                                                implicitHeight: 26
+                                                contentItem: Text {
+                                                    text: modelData
+                                                    color: Theme.textPrimary
+                                                    font.family: Theme.fontSans
+                                                    font.pixelSize: Theme.fontSizeSm
+                                                    verticalAlignment: Text.AlignVCenter
+                                                }
+                                                background: Rectangle {
+                                                    radius: Theme.radiusXs
+                                                    color: parent.hovered ? Theme.bgSurfaceHover : "transparent"
+                                                }
+                                            }
+
+                                            popup: Popup {
+                                                y: fontCombo.height + 2
+                                                width: fontCombo.width
+                                                implicitHeight: contentItem.implicitHeight + 8
+                                                padding: 4
+
+                                                contentItem: ListView {
+                                                    clip: true
+                                                    implicitHeight: contentHeight
+                                                    model: fontCombo.popup.visible ? fontCombo.delegateModel : null
+                                                    currentIndex: fontCombo.highlightedIndex
+                                                    ScrollIndicator.vertical: ScrollIndicator {}
+                                                }
+
+                                                background: Rectangle {
+                                                    color: Theme.bgPopover
+                                                    radius: Theme.radiusSm
+                                                    border.width: 1
+                                                    border.color: Theme.borderStrong
+                                                }
+                                            }
+                                        }
+
+                                        AppButton {
+                                            text: "B"
+                                            activeTone: appController.selectedClipFontBold ? "accent" : ""
+                                            tooltipText: "Bold"
+                                            onClicked: appController.setSelectedClipText(
+                                                appController.selectedClipText,
+                                                appController.selectedClipFontFamily,
+                                                appController.selectedClipFontSize,
+                                                !appController.selectedClipFontBold,
+                                                appController.selectedClipTextColor,
+                                                appController.selectedClipOutlineColor,
+                                                appController.selectedClipOutlineWidth,
+                                                appController.selectedClipBgColor,
+                                                appController.selectedClipTextAlign,
+                                                true)
+                                        }
+                                    }
+
+                                    AppSlider {
+                                        Layout.fillWidth: true
+                                        label: "Size"
+                                        from: 16
+                                        to: 240
+                                        stepSize: 1
+                                        decimals: 0
+                                        suffix: "px"
+                                        value: appController.selectedClipFontSize
+                                        defaultValue: 64
+                                        onEditStarted: appController.timelineModel.beginUndoGroup()
+                                        onEditFinished: appController.timelineModel.endUndoGroup()
+                                        onValueEdited: (v, commit) => appController.setSelectedClipText(
+                                            appController.selectedClipText,
+                                            appController.selectedClipFontFamily,
+                                            Math.round(v),
+                                            appController.selectedClipFontBold,
+                                            appController.selectedClipTextColor,
+                                            appController.selectedClipOutlineColor,
+                                            appController.selectedClipOutlineWidth,
+                                            appController.selectedClipBgColor,
+                                            appController.selectedClipTextAlign,
+                                            commit)
+                                    }
+
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        spacing: Theme.spaceXs
+
+                                        Repeater {
+                                            model: [{ label: "L", align: 0 }, { label: "C", align: 1 }, { label: "R", align: 2 }]
+
+                                            AppButton {
+                                                required property var modelData
+                                                Layout.fillWidth: true
+                                                text: modelData.label
+                                                activeTone: appController.selectedClipTextAlign === modelData.align ? "accent" : ""
+                                                onClicked: appController.setSelectedClipText(
+                                                    appController.selectedClipText,
+                                                    appController.selectedClipFontFamily,
+                                                    appController.selectedClipFontSize,
+                                                    appController.selectedClipFontBold,
+                                                    appController.selectedClipTextColor,
+                                                    appController.selectedClipOutlineColor,
+                                                    appController.selectedClipOutlineWidth,
+                                                    appController.selectedClipBgColor,
+                                                    modelData.align,
+                                                    true)
+                                            }
+                                        }
+                                    }
+
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        spacing: Theme.spaceSm
+
+                                        Repeater {
+                                            model: ["#ffffff", "#09090b", "#facc15", "#ef4444", "#38bdf8", "#4ade80"]
+
+                                            Rectangle {
+                                                required property string modelData
+                                                Layout.preferredWidth: 20
+                                                Layout.preferredHeight: 20
+                                                radius: 10
+                                                color: modelData
+                                                border.width: appController.selectedClipTextColor.toLowerCase() === modelData ? 2 : 1
+                                                border.color: appController.selectedClipTextColor.toLowerCase() === modelData ? Theme.accent : Theme.borderStrong
+
+                                                MouseArea {
+                                                    anchors.fill: parent
+                                                    cursorShape: Qt.PointingHandCursor
+                                                    onClicked: appController.setSelectedClipText(
+                                                        appController.selectedClipText,
+                                                        appController.selectedClipFontFamily,
+                                                        appController.selectedClipFontSize,
+                                                        appController.selectedClipFontBold,
+                                                        modelData,
+                                                        appController.selectedClipOutlineColor,
+                                                        appController.selectedClipOutlineWidth,
+                                                        appController.selectedClipBgColor,
+                                                        appController.selectedClipTextAlign,
+                                                        true)
+                                                }
+                                            }
+                                        }
+
+                                        Item { Layout.fillWidth: true }
+                                    }
+
+                                    AppSlider {
+                                        Layout.fillWidth: true
+                                        label: "Outline"
+                                        from: 0
+                                        to: 16
+                                        stepSize: 1
+                                        decimals: 0
+                                        suffix: "px"
+                                        value: appController.selectedClipOutlineWidth
+                                        defaultValue: 4
+                                        onEditStarted: appController.timelineModel.beginUndoGroup()
+                                        onEditFinished: appController.timelineModel.endUndoGroup()
+                                        onValueEdited: (v, commit) => appController.setSelectedClipText(
+                                            appController.selectedClipText,
+                                            appController.selectedClipFontFamily,
+                                            appController.selectedClipFontSize,
+                                            appController.selectedClipFontBold,
+                                            appController.selectedClipTextColor,
+                                            appController.selectedClipOutlineColor,
+                                            Math.round(v),
+                                            appController.selectedClipBgColor,
+                                            appController.selectedClipTextAlign,
+                                            commit)
+                                    }
+
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        spacing: Theme.spaceXs
+
+                                        Repeater {
+                                            model: [
+                                                { label: "None", value: "transparent" },
+                                                { label: "Dark", value: "#bf09090b" },
+                                                { label: "Light", value: "#e6f4f4f5" }
+                                            ]
+
+                                            AppButton {
+                                                required property var modelData
+                                                Layout.fillWidth: true
+                                                text: modelData.label
+                                                activeTone: appController.selectedClipBgColor === modelData.value ? "accent" : ""
+                                                onClicked: appController.setSelectedClipText(
+                                                    appController.selectedClipText,
+                                                    appController.selectedClipFontFamily,
+                                                    appController.selectedClipFontSize,
+                                                    appController.selectedClipFontBold,
+                                                    appController.selectedClipTextColor,
+                                                    appController.selectedClipOutlineColor,
+                                                    appController.selectedClipOutlineWidth,
+                                                    modelData.value,
+                                                    appController.selectedClipTextAlign,
+                                                    true)
+                                            }
+                                        }
+                                    }
+
+                                    Rectangle {
+                                        Layout.fillWidth: true
+                                        height: 1
+                                        color: Theme.borderSubtle
+                                    }
+                                }
+
                                 AppSlider {
                                     visible: appController.timelineModel.selectedClipId >= 0 && !appController.selectedClipIsAudio
                                     Layout.fillWidth: true
@@ -1759,6 +2098,7 @@ ApplicationWindow {
                     active: appController.activePane === "timeline"
                     onToggleMaximizeRequested: window.toggleTimelineMaximized()
                     onToggleShortcutsHelpRequested: shortcutsPopup.opened ? shortcutsPopup.close() : shortcutsPopup.open()
+                    onTextClipAdded: window.leftTabIndex = 1
                 }
             }
         }

@@ -2,6 +2,7 @@
 
 #include "timeline/TimelineModel.h"
 
+#include <QImage>
 #include <QString>
 
 #include <algorithm>
@@ -9,6 +10,7 @@
 #include <cmath>
 #include <cstdint>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace cernia::exporter {
@@ -26,6 +28,7 @@ struct ExportJobSpec {
     std::vector<TrackState> tracks;
     std::vector<TrackState> audioTracks;
     std::vector<TimelineClip> clips;
+    std::unordered_map<int, QImage> textImages;
     qint64 totalDurationMs = 0;
 
     QString outputPath;

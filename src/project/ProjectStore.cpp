@@ -139,6 +139,18 @@ QJsonObject serializeDocument(const ProjectDocument& doc) {
         cObj.insert(QStringLiteral("opacity"), c.opacity);
         cObj.insert(QStringLiteral("volume"), c.volume);
         cObj.insert(QStringLiteral("isAudio"), c.isAudio);
+        cObj.insert(QStringLiteral("isText"), c.isText);
+        if (c.isText) {
+            cObj.insert(QStringLiteral("textContent"), c.textContent);
+            cObj.insert(QStringLiteral("fontFamily"), c.fontFamily);
+            cObj.insert(QStringLiteral("fontSize"), c.fontSize);
+            cObj.insert(QStringLiteral("fontBold"), c.fontBold);
+            cObj.insert(QStringLiteral("textColor"), c.textColor);
+            cObj.insert(QStringLiteral("outlineColor"), c.outlineColor);
+            cObj.insert(QStringLiteral("outlineWidth"), c.outlineWidth);
+            cObj.insert(QStringLiteral("bgColor"), c.bgColor);
+            cObj.insert(QStringLiteral("textAlign"), c.textAlign);
+        }
         cObj.insert(QStringLiteral("linkGroupId"), c.linkGroupId);
         cObj.insert(QStringLiteral("fadeInMs"), static_cast<double>(c.fadeInMs));
         cObj.insert(QStringLiteral("fadeOutMs"), static_cast<double>(c.fadeOutMs));
@@ -260,6 +272,7 @@ bool deserializeDocument(const QByteArray& bytes, const QString& projectDir, Pro
         if (c.id <= 0) c.id = maxClipId + 1;
         maxClipId = std::max(maxClipId, c.id);
         c.isAudio = cObj.value(QStringLiteral("isAudio")).toBool(false);
+        c.isText = cObj.value(QStringLiteral("isText")).toBool(false);
         c.linkGroupId = std::max(0, cObj.value(QStringLiteral("linkGroupId")).toInt(0));
         c.trackIndex = std::clamp(
             cObj.value(QStringLiteral("trackIndex")).toInt(0),
@@ -281,9 +294,23 @@ bool deserializeDocument(const QByteArray& bytes, const QString& projectDir, Pro
         c.volume = std::clamp(cObj.value(QStringLiteral("volume")).toDouble(1.0), 0.0, 2.0);
         c.fadeInMs = std::clamp<qint64>(static_cast<qint64>(cObj.value(QStringLiteral("fadeInMs")).toDouble(0.0)), 0, c.durationMs);
         c.fadeOutMs = std::clamp<qint64>(static_cast<qint64>(cObj.value(QStringLiteral("fadeOutMs")).toDouble(0.0)), 0, c.durationMs);
-        c.missing = !QFileInfo::exists(c.sourcePath);
-        if (!c.sourcePath.isEmpty()) {
+        if (c.isText) {
+            c.textContent = cObj.value(QStringLiteral("textContent")).toString(QStringLiteral("Title"));
+            c.fontFamily = cObj.value(QStringLiteral("fontFamily")).toString(QStringLiteral("Segoe UI"));
+            c.fontSize = std::clamp(cObj.value(QStringLiteral("fontSize")).toInt(64), 16, 240);
+            c.fontBold = cObj.value(QStringLiteral("fontBold")).toBool(true);
+            c.textColor = cObj.value(QStringLiteral("textColor")).toString(QStringLiteral("#ffffff"));
+            c.outlineColor = cObj.value(QStringLiteral("outlineColor")).toString(QStringLiteral("#000000"));
+            c.outlineWidth = std::clamp(cObj.value(QStringLiteral("outlineWidth")).toInt(4), 0, 16);
+            c.bgColor = cObj.value(QStringLiteral("bgColor")).toString(QStringLiteral("transparent"));
+            c.textAlign = std::clamp(cObj.value(QStringLiteral("textAlign")).toInt(1), 0, 2);
+            c.missing = false;
             doc.clips.push_back(std::move(c));
+        } else {
+            c.missing = !QFileInfo::exists(c.sourcePath);
+            if (!c.sourcePath.isEmpty()) {
+                doc.clips.push_back(std::move(c));
+            }
         }
     }
 
@@ -861,6 +888,7 @@ bool ProjectStore::exportProjectPackage(
         m.sourcePath = mapAndCopy(m.sourcePath);
     }
     for (auto& c : doc.clips) {
+        if (c.isText || c.sourcePath.isEmpty()) continue;
         c.sourcePath = mapAndCopy(c.sourcePath);
     }
 

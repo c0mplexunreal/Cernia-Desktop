@@ -54,6 +54,8 @@ QtObject {
     readonly property color playheadBandColor: "#1fffffff"
     readonly property color clipBg: "#1c1c20"
     readonly property color clipBgHover: "#26262c"
+    readonly property color textClipBg: "#20202a"
+    readonly property color textClipBgHover: "#2a2a38"
     readonly property color clipBorderSelected: "#f4f4f5"
     readonly property color scrubTrackBg: "#1e1e22"
     readonly property color sliderTrackBg: "#222226"

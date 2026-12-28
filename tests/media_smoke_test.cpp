@@ -7,6 +7,7 @@
 #include "media/FrameDecoder.h"
 #include "media/MediaProbe.h"
 #include "media/ThumbnailWorker.h"
+#include "media/TextRenderer.h"
 #include "media/WaveformWorker.h"
 #include "project/ProjectStore.h"
 #include "render/D3DRenderStub.h"
@@ -16,6 +17,7 @@
 
 #include <QDir>
 #include <QFile>
+#include <QGuiApplication>
 #include <QImage>
 #include <QSize>
 #include <QUuid>
@@ -832,9 +834,142 @@ void testPhase9AFadeAndDissolve() {
     std::cout << "Phase 9A OK | fade_math=yes | cross_dissolve=yes | fade_persist=yes\n";
 }
 
+void testPhase9BTextOverlay() {
+    TimelineModel model;
+    const int id = model.addTextClipAt(QStringLiteral("Hello\nCernia"), 1, 1000, 4000);
+    assert(id > 0);
+    const TimelineClip* clip = model.clipById(id);
+    assert(clip != nullptr);
+    assert(clip->isText);
+    assert(clip->sourcePath.isEmpty());
+    assert(!clip->missing);
+
+    assert(model.trimClipLeft(id, 200));
+    clip = model.clipById(id);
+    assert(clip->startMs == 200 && clip->durationMs == 4800 && clip->inMs == 0);
+    assert(model.trimClipRight(id, 7200));
+    clip = model.clipById(id);
+    assert(clip->durationMs == 7000);
+
+    assert(model.updateClipText(
+        id,
+        QStringLiteral("Updated\nTitle"),
+        QStringLiteral("Arial"),
+        80,
+        false,
+        QStringLiteral("#facc15"),
+        QStringLiteral("#000000"),
+        6,
+        QStringLiteral("#bf09090b"),
+        2,
+        true));
+    clip = model.clipById(id);
+    assert(clip->textContent == QStringLiteral("Updated\nTitle"));
+    assert(clip->fileName == QStringLiteral("Updated"));
+    assert(clip->fontFamily == QStringLiteral("Arial") && clip->fontSize == 80 && !clip->fontBold);
+    assert(clip->textColor == QStringLiteral("#facc15") && clip->outlineWidth == 6);
+    assert(clip->bgColor == QStringLiteral("#bf09090b") && clip->textAlign == 2);
+
+    assert(model.undo());
+    clip = model.clipById(id);
+    assert(clip->textContent == QStringLiteral("Hello\nCernia"));
+    assert(clip->fileName == QStringLiteral("Hello"));
+    assert(model.redo());
+    clip = model.clipById(id);
+    assert(clip->textContent == QStringLiteral("Updated\nTitle"));
+    assert(clip->fontFamily == QStringLiteral("Arial") && clip->textAlign == 2);
+
+    model.setClipMissingBySourcePath(QString(), true);
+    assert(model.removeClipsBySourcePath(QString()) == 0);
+    clip = model.clipById(id);
+    assert(clip != nullptr && !clip->missing);
+
+    assert(model.buildTrackVideoSegments(1, 0).empty());
+    const auto stack = model.clipStackAtPosition(1500);
+    assert(!stack.empty() && stack.back().isText);
+
+    const QImage layer = cernia::media::renderTextLayer(cernia::media::textSpecFromClip(*clip, 640, 360));
+    assert(!layer.isNull() && layer.width() == 640 && layer.height() == 360);
+    auto hasAlpha = [](const QImage& img) {
+        for (int y = 0; y < img.height(); ++y) {
+            const uchar* row = img.constScanLine(y);
+            for (int x = 0; x < img.width(); ++x) {
+                if (row[x * 4 + 3] != 0) return true;
+            }
+        }
+        return false;
+    };
+    assert(hasAlpha(layer));
+    cernia::media::TextRenderSpec blankSpec = cernia::media::textSpecFromClip(*clip, 640, 360);
+    blankSpec.textContent = QStringLiteral("   ");
+    const QImage blankLayer = cernia::media::renderTextLayer(blankSpec);
+    assert(!blankLayer.isNull() && !hasAlpha(blankLayer));
+
+    const QString tempRoot = QDir::tempPath() + QStringLiteral("/cernia_phase9b_") +
+                             QUuid::createUuid().toString(QUuid::Id128).left(8);
+    cernia::project::ProjectStore store(tempRoot, tempRoot + QStringLiteral("/recent_projects.json"));
+    cernia::project::ProjectDocument doc;
+    QString projPath;
+    QString err;
+    assert(store.createProject(QStringLiteral("Phase 9B Text"), 1920, 1080, 30.0, doc, projPath, err));
+    doc.clips.clear();
+    doc.clips.push_back(*clip);
+    assert(cernia::project::saveProjectDocument(doc, projPath, err));
+    cernia::project::ProjectDocument loaded;
+    assert(cernia::project::loadProjectDocument(projPath, loaded, err));
+    assert(loaded.clips.size() == 1);
+    const TimelineClip& saved = loaded.clips[0];
+    assert(saved.isText && !saved.missing && saved.sourcePath.isEmpty());
+    assert(saved.textContent == QStringLiteral("Updated\nTitle") && saved.fontFamily == QStringLiteral("Arial"));
+    assert(saved.fontSize == 80 && !saved.fontBold && saved.textColor == QStringLiteral("#facc15"));
+    assert(saved.outlineColor == QStringLiteral("#000000") && saved.outlineWidth == 6);
+    assert(saved.bgColor == QStringLiteral("#bf09090b") && saved.textAlign == 2);
+    QDir(tempRoot).removeRecursively();
+
+    const QString exportDir = QDir::tempPath() + QStringLiteral("/cernia_phase9b_export_") +
+                              QUuid::createUuid().toString(QUuid::Id128).left(8);
+    assert(QDir().mkpath(exportDir));
+    cernia::exporter::ExportJobSpec spec;
+    spec.width = 320;
+    spec.height = 180;
+    spec.sequenceWidth = 640;
+    spec.sequenceHeight = 360;
+    spec.fps = 30.0;
+    spec.tracks = { TrackState{true, false} };
+    spec.totalDurationMs = 1000;
+    spec.outputPath = exportDir + QStringLiteral("/phase9b_text.mp4");
+    spec.preferNvenc = false;
+
+    TimelineClip textClip = *clip;
+    textClip.id = 1;
+    textClip.trackIndex = 0;
+    textClip.startMs = 0;
+    textClip.inMs = 0;
+    textClip.outMs = 1000;
+    textClip.durationMs = 1000;
+    textClip.fadeInMs = 0;
+    textClip.fadeOutMs = 0;
+    textClip.textContent = QStringLiteral("Export Text");
+    spec.clips = { textClip };
+    spec.textImages[textClip.id] = cernia::media::renderTextLayer(
+        cernia::media::textSpecFromClip(textClip, spec.sequenceWidth, spec.sequenceHeight));
+
+    cernia::exporter::ExportProgress progress;
+    std::atomic<bool> cancel{false};
+    const cernia::exporter::ExportResult res = cernia::exporter::runExportJob(spec, progress, cancel);
+    assert(res.ok && res.framesWritten > 0);
+    const cernia::media::MediaInfo info = cernia::media::probeMediaFile(spec.outputPath.toUtf8().toStdString());
+    assert(info.valid && info.hasVideo && info.durationSec > 0.0);
+    QDir(exportDir).removeRecursively();
+
+    std::cout << "Phase 9B OK | text_render=yes | text_trim=yes | text_persist=yes | text_export=yes\n";
 }
 
-int main() {
+}
+
+int main(int argc, char* argv[]) {
+    qputenv("QT_QPA_PLATFORM", "offscreen");
+    QGuiApplication app(argc, argv);
     testPhase5TimelineAndMixer();
     testWasapiAndThumbs();
     testPhase55FpsAndFilmstrip();
@@ -844,6 +979,7 @@ int main() {
     testPhase8AWaveformAndTrackHelpers();
     testPhase8BSplitAudioAndUnlink();
     testPhase9AFadeAndDissolve();
+    testPhase9BTextOverlay();
 
     const auto enc = cernia::media::detectVideoEncoder();
     assert(enc.activeBackend == "NVENC" || enc.activeBackend == "CPU");

@@ -5,6 +5,7 @@
 #include "media/FilmstripWorker.h"
 #include "media/FrameDecoder.h"
 #include "media/ThumbnailWorker.h"
+#include "media/TextRenderer.h"
 #include "media/WaveformWorker.h"
 #include "project/ProjectStore.h"
 #include "render/D3DRenderStub.h"
@@ -122,6 +123,16 @@ class AppController final : public QObject {
     Q_PROPERTY(QString selectedClipFadeSummaryText READ selectedClipFadeSummaryText NOTIFY selectedClipInfoChanged)
     Q_PROPERTY(double selectedClipAspectRatio READ selectedClipAspectRatio NOTIFY selectedClipInfoChanged)
     Q_PROPERTY(bool selectedClipVisibleAtPlayhead READ selectedClipVisibleAtPlayhead NOTIFY selectedClipOverlayChanged)
+    Q_PROPERTY(bool selectedClipIsText READ selectedClipIsText NOTIFY selectedClipInfoChanged)
+    Q_PROPERTY(QString selectedClipText READ selectedClipText NOTIFY selectedClipInfoChanged)
+    Q_PROPERTY(QString selectedClipFontFamily READ selectedClipFontFamily NOTIFY selectedClipInfoChanged)
+    Q_PROPERTY(int selectedClipFontSize READ selectedClipFontSize NOTIFY selectedClipInfoChanged)
+    Q_PROPERTY(bool selectedClipFontBold READ selectedClipFontBold NOTIFY selectedClipInfoChanged)
+    Q_PROPERTY(QString selectedClipTextColor READ selectedClipTextColor NOTIFY selectedClipInfoChanged)
+    Q_PROPERTY(QString selectedClipOutlineColor READ selectedClipOutlineColor NOTIFY selectedClipInfoChanged)
+    Q_PROPERTY(int selectedClipOutlineWidth READ selectedClipOutlineWidth NOTIFY selectedClipInfoChanged)
+    Q_PROPERTY(QString selectedClipBgColor READ selectedClipBgColor NOTIFY selectedClipInfoChanged)
+    Q_PROPERTY(int selectedClipTextAlign READ selectedClipTextAlign NOTIFY selectedClipInfoChanged)
     Q_PROPERTY(int waveformRevision READ waveformRevision NOTIFY waveformRevisionChanged)
 
     Q_PROPERTY(qint64 positionMs READ positionMs NOTIFY playbackChanged)
@@ -211,6 +222,16 @@ public:
     QString selectedClipFadeSummaryText() const;
     double selectedClipAspectRatio() const;
     bool selectedClipVisibleAtPlayhead() const;
+    bool selectedClipIsText() const;
+    QString selectedClipText() const;
+    QString selectedClipFontFamily() const;
+    int selectedClipFontSize() const;
+    bool selectedClipFontBold() const;
+    QString selectedClipTextColor() const;
+    QString selectedClipOutlineColor() const;
+    int selectedClipOutlineWidth() const;
+    QString selectedClipBgColor() const;
+    int selectedClipTextAlign() const;
     int waveformRevision() const { return waveformRevision_; }
 
     qint64 positionMs() const;
@@ -292,6 +313,8 @@ public:
     Q_INVOKABLE void splitClipByIdAt(int clipId, qint64 posMs);
     Q_INVOKABLE void setSelectedClipTransform(double scale, double offsetX, double offsetY, double opacity, double volume, bool recordUndo = true);
     Q_INVOKABLE void setSelectedClipFadePcts(double fadeInPct, double fadeOutPct, bool recordUndo = true);
+    Q_INVOKABLE int addTextClipAtPlayhead(const QString& initialText = QStringLiteral("Title"));
+    Q_INVOKABLE void setSelectedClipText(const QString& textContent, const QString& fontFamily, int fontSize, bool fontBold, const QString& textColor, const QString& outlineColor, int outlineWidth, const QString& bgColor, int textAlign, bool recordUndo = true);
     Q_INVOKABLE bool crossDissolveSelectedWithPrevious(qint64 overlapMs = 500);
     Q_INVOKABLE void resetSelectedClipProp(const QString& propName);
     Q_INVOKABLE void resetSelectedClipTransform();
@@ -344,8 +367,14 @@ private:
         QImage image;
         uint64_t frameId = 0;
     };
+    struct CachedTextFrame {
+        cernia::media::TextRenderSpec spec;
+        QImage image;
+        uint64_t frameId = 0;
+    };
 
     cernia::media::FrameDecoder& ensureTrackDecoder(int trackIndex);
+    const CachedTextFrame& ensureTextFrame(const TimelineClip& clip);
     int ensureBinEntry(const QString& localPath, bool selectAdded);
     void applyInspectorFromBinIndex(int index);
     void maybeAdoptSequenceFps(double fps);
@@ -426,6 +455,7 @@ private:
     std::array<uint64_t, kMaxTracks> activeScrubGens_{};
     std::array<uint64_t, kMaxTracks> activePlaybackGens_{};
     std::array<CachedTrackFrame, kMaxTracks> cachedTrackFrames_{};
+    std::unordered_map<int, CachedTextFrame> cachedTextFrames_;
     std::vector<int> lastProgramClipIds_;
 
     bool isPlaying_ = false;

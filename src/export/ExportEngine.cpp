@@ -377,13 +377,26 @@ ExportResult runExportJob(
                     for (const auto& c : spec.clips) {
                         if (c.isAudio) continue;
                         if (c.trackIndex != static_cast<int>(t)) continue;
-                        if (c.missing || c.sourcePath.isEmpty()) continue;
+                        if (!c.isText && (c.missing || c.sourcePath.isEmpty())) continue;
                         if (tMs >= c.startMs && tMs < c.startMs + c.durationMs) {
                             active = &c;
                             break;
                         }
                     }
                     if (!active) continue;
+                    if (active->isText) {
+                        const auto it = spec.textImages.find(active->id);
+                        if (it != spec.textImages.end() && !it->second.isNull()) {
+                            layers.push_back(CompositeLayer{
+                                static_cast<int>(t),
+                                it->second,
+                                active->scale,
+                                active->offsetX,
+                                active->offsetY,
+                                active->opacity * computeFadeFactor(tMs - active->startMs, active->durationMs, active->fadeInMs, active->fadeOutMs)});
+                        }
+                        continue;
+                    }
                     const int64_t sourceMs = (tMs - active->startMs) + active->inMs;
                     if (videoReaders[t].activeClipId() != active->id) {
                         videoReaders[t].open(
