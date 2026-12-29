@@ -47,6 +47,7 @@ struct ProjectDocument {
     std::vector<TrackState> tracks = { TrackState{}, TrackState{} };
     std::vector<TrackState> audioTracks = { TrackState{}, TrackState{} };
     std::vector<TimelineClip> clips;
+    std::vector<TimelineMarker> markers;
     std::vector<ProjectMediaItem> mediaBin;
 };
 

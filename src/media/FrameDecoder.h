@@ -54,6 +54,7 @@ public:
 
     void clear();
     void stop();
+    void setMaxPreviewEdge(int maxEdge);
 
 private:
     enum class Mode {
@@ -89,6 +90,7 @@ private:
     std::optional<PlaybackJob> pendingPlayback_;
     std::atomic<uint64_t> activeScrubGen_{0};
     std::atomic<uint64_t> activePlaybackGen_{0};
+    std::atomic<int> maxPreviewEdge_{1920};
     bool stopping_ = false;
 
     std::mutex queueMutex_;

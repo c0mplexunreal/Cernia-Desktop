@@ -1,0 +1,653 @@
+#include "app/AppController.h"
+
+#include "media/MediaProbe.h"
+#include "render/FilmstripImageProvider.h"
+#include "render/ThumbnailImageProvider.h"
+#include "render/VideoPreviewItem.h"
+
+#include <QDateTime>
+#include <QDesktopServices>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QImage>
+#include <QMetaObject>
+#include <QSettings>
+#include <QVariantMap>
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+
+namespace {
+
+QString normalizePathKey(const QString& path) {
+    return QDir::cleanPath(QDir::fromNativeSeparators(path)).toLower();
+}
+
+}
+
+void AppController::markDirty() {
+    if (appMode_ != QStringLiteral("editor") || loadingProject_) return;
+    const bool changed = !isDirty_ || !saveStatusText_.isEmpty();
+    isDirty_ = true;
+    saveStatusText_.clear();
+    if (changed) emit saveStateChanged();
+    autoSaveTimer_.start();
+}
+
+void AppController::teardownEditorSession() {
+    autoSaveTimer_.stop();
+    pauseInternal(false);
+    filmstripNotifyTimer_.stop();
+    filmstripWorker_.cancelAll();
+    if (filmstripProvider_) filmstripProvider_->clear();
+    if (thumbnailProvider_) thumbnailProvider_->clear();
+    clearPreview();
+    mediaBin_.clear();
+    waveformWorker_.clearPending();
+    waveformPeaks_.clear();
+    cachedTextFrames_.clear();
+    cachedEffectFrames_.clear();
+    cachedStaticImages_.clear();
+    waveformRevision_ += 1;
+    emit waveformRevisionChanged();
+    selectedBinIndex_ = -1;
+    sourcePositionMs_ = 0;
+    errorMessage_.clear();
+    timelineModel_.loadProjectState({ TrackState{}, TrackState{} }, {}, 0, 1, { TrackState{}, TrackState{} });
+    timelineModel_.setMarkers({});
+    applyInspectorFromBinIndex(-1);
+    emit mediaBinChanged();
+    emit playbackChanged();
+}
+
+void AppController::savePosterForCurrentProject(const QString& projectFilePath, const QString& posterFile) {
+    if (projectFilePath.isEmpty() || posterFile.isEmpty()) return;
+    QImage candidate;
+    if (previewMode_ == QStringLiteral("program")) {
+        const auto stack = timelineModel_.clipStackAtPosition(timelineModel_.positionMs());
+        if (!stack.empty()) {
+            const ActiveClipLookup& top = stack.back();
+            if (top.isText || top.isShape) {
+                const auto it = cachedTextFrames_.find(top.clipId);
+                if (it != cachedTextFrames_.end()) candidate = it->second.image;
+            } else {
+                const auto it = cachedClipFrames_.find(top.clipId);
+                if (it != cachedClipFrames_.end()) candidate = it->second.image;
+            }
+        }
+    }
+    if (candidate.isNull() && thumbnailProvider_) {
+        for (const auto& e : mediaBin_) {
+            if (!e.hasVideo || e.missing) continue;
+            QSize sz;
+            QImage thumb = thumbnailProvider_->requestImage(e.thumbId, &sz, QSize());
+            if (!thumb.isNull()) {
+                candidate = std::move(thumb);
+                break;
+            }
+        }
+    }
+    if (candidate.isNull()) return;
+    const QImage scaled = candidate.scaled(320, 180, Qt::KeepAspectRatioByExpanding, Qt::SmoothTransformation)
+                              .copy(QRect(0, 0, 320, 180).intersected(QRect(0, 0, candidate.width(), candidate.height())));
+    const QString posterPath = QDir(QFileInfo(projectFilePath).absolutePath()).filePath(posterFile);
+    (scaled.isNull() ? candidate : scaled).save(posterPath, "JPG", 85);
+}
+
+cernia::project::ProjectDocument AppController::buildCurrentDocument() const {
+    cernia::project::ProjectDocument doc;
+    doc.schemaVersion = cernia::project::kSchemaVersion;
+    doc.id = currentProjectId_;
+    doc.name = projectName_;
+    doc.createdAt = currentCreatedAt_.isEmpty()
+                        ? QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs)
+                        : currentCreatedAt_;
+    doc.updatedAt = QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs);
+    doc.posterFile = currentPosterFile_.isEmpty() ? QStringLiteral("poster.jpg") : currentPosterFile_;
+    doc.sequenceWidth = sequenceWidth_;
+    doc.sequenceHeight = sequenceHeight_;
+    doc.sequenceFps = sequenceFps_;
+    doc.sequenceBackground = sequenceBackground_;
+    doc.positionMs = timelineModel_.positionMs();
+    doc.nextClipId = timelineModel_.nextClipId();
+    doc.tracks = timelineModel_.trackStates();
+    doc.audioTracks = timelineModel_.audioTrackStates();
+    doc.clips = timelineModel_.allClips();
+    doc.markers = timelineModel_.markers();
+
+    doc.mediaBin.reserve(mediaBin_.size());
+    for (const auto& e : mediaBin_) {
+        cernia::project::ProjectMediaItem m;
+        m.sourcePath = e.filePath;
+        m.fileName = e.fileName;
+        m.containerFormat = e.containerFormat;
+        m.containerLongName = e.containerLongName;
+        m.resolutionText = e.resolutionText;
+        m.aspectRatio = e.aspectRatio;
+        m.fps = e.fps;
+        m.fpsText = e.fpsText;
+        m.durationMs = e.durationMs;
+        m.durationText = e.durationText;
+        m.videoCodecText = e.videoCodecText;
+        m.audioCodecText = e.audioCodecText;
+        m.bitrateText = e.bitrateText;
+        m.fileSizeText = e.fileSizeText;
+        m.hasVideo = e.hasVideo;
+        m.hasAudio = e.hasAudio;
+        m.missing = e.missing;
+        doc.mediaBin.push_back(std::move(m));
+    }
+    return doc;
+}
+
+void AppController::refreshProjectList() {
+    const auto list = projectStore_.listProjects();
+    QVariantList out;
+    out.reserve(static_cast<qsizetype>(list.size()));
+    for (const auto& s : list) {
+        QVariantMap m;
+        m.insert(QStringLiteral("id"), s.id);
+        m.insert(QStringLiteral("name"), s.name);
+        m.insert(QStringLiteral("projectFilePath"), s.projectFilePath);
+        QString posterUrl;
+        if (!s.posterPath.isEmpty()) {
+            const qint64 stamp = QFileInfo(s.posterPath).lastModified().toMSecsSinceEpoch();
+            posterUrl = QUrl::fromLocalFile(s.posterPath).toString() + QStringLiteral("?t=%1").arg(stamp);
+        }
+        m.insert(QStringLiteral("posterUrl"), posterUrl);
+        m.insert(QStringLiteral("updatedAt"), s.updatedAt);
+        const QDateTime dt = QDateTime::fromString(s.updatedAt, Qt::ISODateWithMs).toLocalTime();
+        m.insert(QStringLiteral("updatedText"), dt.isValid() ? dt.toString(QStringLiteral("yyyy-MM-dd HH:mm")) : QStringLiteral("-"));
+        const QString fpsStr = std::abs(s.sequenceFps - std::round(s.sequenceFps)) < 0.005
+                                   ? QString::number(static_cast<int>(std::llround(s.sequenceFps)))
+                                   : QString::number(s.sequenceFps, 'f', 2);
+        const QString durStr = formatSmpteTimecode(s.durationMs, s.sequenceFps);
+        m.insert(QStringLiteral("summaryText"),
+            QStringLiteral("%1x%2 \u2022 %3fps \u2022 %4").arg(s.sequenceWidth).arg(s.sequenceHeight).arg(fpsStr, durStr));
+        m.insert(QStringLiteral("clipCount"), s.clipCount);
+        out.push_back(m);
+    }
+    recentProjects_ = std::move(out);
+    emit projectListChanged();
+}
+
+void AppController::setDefaultProjectsRoot(const QUrl& folderUrl) {
+    if (!folderUrl.isLocalFile()) return;
+    projectStore_.setDefaultSaveDir(folderUrl.toLocalFile());
+    refreshProjectList();
+}
+
+bool AppController::createNewProject(
+    const QString& name,
+    int width,
+    int height,
+    double fps,
+    const QString& background,
+    const QString& saveDir,
+    bool rememberDefault) {
+    struct LoadingGuard {
+        bool& flag;
+        explicit LoadingGuard(bool& f) : flag(f) { flag = true; }
+        ~LoadingGuard() { flag = false; }
+    };
+
+    const QString chosenDir = saveDir.trimmed().isEmpty() ? projectStore_.defaultSaveDir() : QDir::cleanPath(saveDir.trimmed());
+    if (rememberDefault && !chosenDir.isEmpty()) {
+        projectStore_.setDefaultSaveDir(chosenDir);
+    }
+
+    cernia::project::ProjectDocument doc;
+    QString filePath;
+    QString err;
+    if (!projectStore_.createProject(name, width, height, fps, background, chosenDir, doc, filePath, err)) {
+        projectErrorText_ = err;
+        emit projectListChanged();
+        return false;
+    }
+
+    LoadingGuard guard(loadingProject_);
+    teardownEditorSession();
+    timelineModel_.loadProjectState(doc.tracks, doc.clips, doc.positionMs, doc.nextClipId, doc.audioTracks);
+    timelineModel_.setMarkers(doc.markers);
+
+    projectErrorText_.clear();
+    currentProjectId_ = doc.id;
+    currentProjectPath_ = filePath;
+    currentCreatedAt_ = doc.createdAt;
+    currentPosterFile_ = doc.posterFile;
+    projectName_ = doc.name;
+    sequenceWidth_ = doc.sequenceWidth;
+    sequenceHeight_ = doc.sequenceHeight;
+    sequenceFps_ = doc.sequenceFps;
+    sequenceBackground_ = doc.sequenceBackground;
+    sequenceFpsAutoSet_ = true;
+    if (sequenceWidth_ == 1920 && sequenceHeight_ == 1080) sequencePreset_ = QStringLiteral("16:9");
+    else if (sequenceWidth_ == 1080 && sequenceHeight_ == 1920) sequencePreset_ = QStringLiteral("9:16");
+    else if (sequenceWidth_ == 1080 && sequenceHeight_ == 1080) sequencePreset_ = QStringLiteral("1:1");
+    else sequencePreset_ = QStringLiteral("Custom");
+
+    if (previewItem_) previewItem_->setSequenceSize(sequenceWidth_, sequenceHeight_);
+    previewMode_ = QStringLiteral("source");
+    activePane_ = QStringLiteral("mediaBin");
+    isDirty_ = false;
+    saveStatusText_ = QStringLiteral("Saved");
+    appMode_ = QStringLiteral("editor");
+
+    emit projectChanged();
+    emit saveStateChanged();
+    emit sequenceSettingsChanged();
+    emit sequenceChanged();
+    emit previewModeChanged();
+    emit focusChanged();
+    emit appModeChanged();
+    refreshProjectList();
+    return true;
+}
+
+bool AppController::openProjectFile(const QString& projectFilePath) {
+    struct LoadingGuard {
+        bool& flag;
+        explicit LoadingGuard(bool& f) : flag(f) { flag = true; }
+        ~LoadingGuard() { flag = false; }
+    };
+
+    if (appMode_ == QStringLiteral("editor") && isDirty_) {
+        saveCurrentProject();
+    }
+
+    cernia::project::ProjectDocument doc;
+    QString err;
+    if (!cernia::project::loadProjectDocument(projectFilePath, doc, err)) {
+        projectErrorText_ = err;
+        emit projectListChanged();
+        return false;
+    }
+
+    LoadingGuard guard(loadingProject_);
+    teardownEditorSession();
+
+    projectErrorText_.clear();
+    currentProjectId_ = doc.id;
+    currentProjectPath_ = QDir::cleanPath(projectFilePath);
+    currentCreatedAt_ = doc.createdAt;
+    currentPosterFile_ = doc.posterFile.isEmpty() ? QStringLiteral("poster.jpg") : doc.posterFile;
+    projectName_ = doc.name;
+    sequenceWidth_ = doc.sequenceWidth;
+    sequenceHeight_ = doc.sequenceHeight;
+    sequenceFps_ = doc.sequenceFps;
+    sequenceBackground_ = doc.sequenceBackground;
+    sequenceFpsAutoSet_ = true;
+    projectStore_.registerProjectFile(currentProjectId_, currentProjectPath_);
+    if (sequenceWidth_ == 1920 && sequenceHeight_ == 1080) sequencePreset_ = QStringLiteral("16:9");
+    else if (sequenceWidth_ == 1080 && sequenceHeight_ == 1920) sequencePreset_ = QStringLiteral("9:16");
+    else if (sequenceWidth_ == 1080 && sequenceHeight_ == 1080) sequencePreset_ = QStringLiteral("1:1");
+    else sequencePreset_ = QStringLiteral("Custom");
+
+    for (const auto& m : doc.mediaBin) {
+        MediaBinEntry e;
+        e.sourceId = nextThumbId_++;
+        e.thumbId = QStringLiteral("thumb_%1").arg(e.sourceId);
+        e.pathKey = normalizePathKey(m.sourcePath);
+        e.filePath = m.sourcePath;
+        e.fileName = m.fileName;
+        e.containerFormat = m.containerFormat;
+        e.containerLongName = m.containerLongName;
+        e.resolutionText = m.resolutionText;
+        e.aspectRatio = m.aspectRatio;
+        e.fps = m.fps;
+        e.fpsText = m.fpsText;
+        e.durationMs = m.durationMs;
+        e.durationText = m.durationText;
+        e.videoCodecText = m.videoCodecText;
+        e.audioCodecText = m.audioCodecText;
+        e.bitrateText = m.bitrateText;
+        e.fileSizeText = m.fileSizeText;
+        e.hasVideo = m.hasVideo;
+        e.hasAudio = m.hasAudio || (!e.missing && e.audioCodecText != QStringLiteral("None") && e.audioCodecText != QStringLiteral("-"));
+        e.missing = !QFileInfo::exists(m.sourcePath);
+        const bool shouldThumb = e.hasVideo && !e.missing;
+        const qint64 durThumb = e.durationMs;
+        const QByteArray u8 = e.filePath.toUtf8();
+        const int sourceId = e.sourceId;
+        const bool missing = e.missing;
+        mediaBin_.push_back(std::move(e));
+        if (shouldThumb) {
+            thumbnailWorker_.enqueue(std::string(u8.constData(), static_cast<size_t>(u8.size())), durThumb);
+        }
+        if (!missing) {
+            waveformWorker_.enqueue(sourceId, std::string(u8.constData(), static_cast<size_t>(u8.size())));
+        }
+    }
+
+    if (!mediaBin_.empty()) {
+        selectedBinIndex_ = 0;
+        applyInspectorFromBinIndex(0);
+    }
+
+    timelineModel_.loadProjectState(doc.tracks, doc.clips, doc.positionMs, doc.nextClipId, doc.audioTracks);
+    timelineModel_.setMarkers(doc.markers);
+    if (previewItem_) previewItem_->setSequenceSize(sequenceWidth_, sequenceHeight_);
+
+    previewMode_ = doc.clips.empty() ? QStringLiteral("source") : QStringLiteral("program");
+    activePane_ = doc.clips.empty() ? QStringLiteral("mediaBin") : QStringLiteral("timeline");
+    isDirty_ = false;
+    saveStatusText_ = QStringLiteral("Saved");
+    appMode_ = QStringLiteral("editor");
+
+    emit mediaBinChanged();
+    emit projectChanged();
+    emit saveStateChanged();
+    emit sequenceSettingsChanged();
+    emit sequenceChanged();
+    emit previewModeChanged();
+    emit playbackChanged();
+    emit selectedClipInfoChanged();
+    emit selectedClipOverlayChanged();
+    emit focusChanged();
+    emit appModeChanged();
+    refreshScrubPreview();
+    return true;
+}
+
+bool AppController::openProjectUrl(const QUrl& projectFileUrl) {
+    if (!projectFileUrl.isLocalFile()) return false;
+    return openProjectFile(projectFileUrl.toLocalFile());
+}
+
+bool AppController::saveCurrentProject() {
+    if (currentProjectPath_.isEmpty()) return false;
+    autoSaveTimer_.stop();
+    saveStatusText_ = QStringLiteral("Saving...");
+    emit saveStateChanged();
+
+    savePosterForCurrentProject(currentProjectPath_, currentPosterFile_);
+    const auto doc = buildCurrentDocument();
+    QString err;
+    if (!cernia::project::saveProjectDocument(doc, currentProjectPath_, err)) {
+        projectErrorText_ = err;
+        saveStatusText_ = QStringLiteral("Save failed");
+        emit saveStateChanged();
+        emit projectListChanged();
+        return false;
+    }
+
+    isDirty_ = false;
+    saveStatusText_ = QStringLiteral("Saved");
+    emit saveStateChanged();
+    refreshProjectList();
+    return true;
+}
+
+bool AppController::saveCurrentProjectAs(const QUrl& targetFileUrl) {
+    if (!targetFileUrl.isLocalFile()) return false;
+    QString path = targetFileUrl.toLocalFile();
+    if (!path.endsWith(QStringLiteral(".cernia"), Qt::CaseInsensitive)) {
+        path += QStringLiteral(".cernia");
+    }
+
+    const QString oldDir = QFileInfo(currentProjectPath_).absolutePath();
+    const QString newDir = QFileInfo(path).absolutePath();
+    if (!oldDir.isEmpty() && oldDir.compare(newDir, Qt::CaseInsensitive) != 0 && !currentPosterFile_.isEmpty()) {
+        const QString oldPoster = QDir(oldDir).filePath(currentPosterFile_);
+        const QString newPoster = QDir(newDir).filePath(currentPosterFile_);
+        if (QFileInfo::exists(oldPoster) && !QFileInfo::exists(newPoster)) {
+            QDir().mkpath(newDir);
+            QFile::copy(oldPoster, newPoster);
+        }
+    }
+
+    currentProjectPath_ = QDir::cleanPath(path);
+    const QString base = QFileInfo(path).completeBaseName();
+    if (!base.isEmpty() && base.compare(QStringLiteral("project"), Qt::CaseInsensitive) != 0) {
+        projectName_ = base;
+    }
+    projectStore_.registerProjectFile(currentProjectId_, currentProjectPath_);
+    emit projectChanged();
+    return saveCurrentProject();
+}
+
+void AppController::goHome() {
+    autoSaveTimer_.stop();
+    if (appMode_ == QStringLiteral("editor") && isDirty_) {
+        saveCurrentProject();
+    } else if (appMode_ == QStringLiteral("editor") && !currentProjectPath_.isEmpty()) {
+        savePosterForCurrentProject(currentProjectPath_, currentPosterFile_);
+    }
+
+    teardownEditorSession();
+    currentProjectId_.clear();
+    currentProjectPath_.clear();
+    currentCreatedAt_.clear();
+    isDirty_ = false;
+    saveStatusText_.clear();
+    appMode_ = QStringLiteral("hub");
+    emit projectChanged();
+    emit saveStateChanged();
+    emit appModeChanged();
+    refreshProjectList();
+}
+
+bool AppController::renameHubProject(const QString& projectId, const QString& newName) {
+    QString err;
+    if (!projectStore_.renameProject(projectId, newName, err)) {
+        projectErrorText_ = err;
+        emit projectListChanged();
+        return false;
+    }
+    projectErrorText_.clear();
+    refreshProjectList();
+    return true;
+}
+
+bool AppController::duplicateHubProject(const QString& projectId) {
+    cernia::project::ProjectSummary sum;
+    QString err;
+    if (!projectStore_.duplicateProject(projectId, sum, err)) {
+        projectErrorText_ = err;
+        emit projectListChanged();
+        return false;
+    }
+    projectErrorText_.clear();
+    refreshProjectList();
+    return true;
+}
+
+bool AppController::deleteHubProject(const QString& projectId, bool deleteFiles) {
+    QString err;
+    if (!projectStore_.deleteProject(projectId, deleteFiles, err)) {
+        projectErrorText_ = err;
+        emit projectListChanged();
+        return false;
+    }
+    projectErrorText_.clear();
+    refreshProjectList();
+    return true;
+}
+
+void AppController::exportHubProject(const QString& projectId, const QUrl& targetDirUrl, bool portableBundle) {
+    if (!targetDirUrl.isLocalFile() || isExporting_) return;
+    QString srcProjectPath;
+    if (!projectStore_.findProjectFilePath(projectId, srcProjectPath)) {
+        projectErrorText_ = QStringLiteral("Project file not found for export");
+        emit projectListChanged();
+        return;
+    }
+
+    const QString targetDir = targetDirUrl.toLocalFile();
+    if (exportThread_.joinable()) {
+        exportThread_.join();
+    }
+    isExporting_ = true;
+    exportStatusText_ = portableBundle ? QStringLiteral("Exporting bundle...") : QStringLiteral("Exporting project...");
+    projectErrorText_.clear();
+    emit exportStatusChanged();
+    emit projectListChanged();
+
+    exportThread_ = std::thread([this, srcProjectPath, targetDir, portableBundle]() {
+        QString outPath;
+        QString err;
+        const bool ok = cernia::project::ProjectStore::exportProjectPackage(
+            srcProjectPath, targetDir, portableBundle, outPath, err);
+        QMetaObject::invokeMethod(
+            this,
+            [this, ok, outPath, err]() {
+                isExporting_ = false;
+                if (ok) {
+                    exportStatusText_ = QStringLiteral("Exported to %1").arg(QFileInfo(outPath).fileName());
+                    projectErrorText_.clear();
+                } else {
+                    exportStatusText_.clear();
+                    projectErrorText_ = err.isEmpty() ? QStringLiteral("Export failed") : err;
+                }
+                emit exportStatusChanged();
+                emit projectListChanged();
+            },
+            Qt::QueuedConnection);
+    });
+}
+
+void AppController::openProjectFolder(const QString& projectId) {
+    const QString dir = projectStore_.projectDirForId(projectId);
+    if (!dir.isEmpty() && QFileInfo::exists(dir)) {
+        QDesktopServices::openUrl(QUrl::fromLocalFile(dir));
+    }
+}
+
+bool AppController::relinkMediaItem(int index, const QUrl& newFileUrl) {
+    if (!newFileUrl.isLocalFile() || index < 0 || index >= static_cast<int>(mediaBin_.size())) {
+        return false;
+    }
+    const QString newPath = newFileUrl.toLocalFile();
+    const QByteArray utf8 = newPath.toUtf8();
+    const std::string utf8Str(utf8.constData(), static_cast<size_t>(utf8.size()));
+    const auto info = cernia::media::probeMediaFile(utf8Str);
+    if (!info.valid) {
+        errorMessage_ = QString::fromStdString(info.errorMessage);
+        emit mediaChanged();
+        return false;
+    }
+
+    MediaBinEntry& e = mediaBin_[static_cast<size_t>(index)];
+    const QString oldPath = e.filePath;
+    e.pathKey = normalizePathKey(QString::fromStdString(info.filePath));
+    e.filePath = QString::fromStdString(info.filePath);
+    e.fileName = QString::fromStdString(info.fileName);
+    e.durationMs = std::max<qint64>(0, static_cast<qint64>(std::llround(info.durationSec * 1000.0)));
+    e.fps = (info.hasVideo && info.fps > 0.5) ? info.fps : 30.0;
+    e.durationText = formatSmpteTimecode(e.durationMs, e.fps);
+    e.hasVideo = info.hasVideo;
+    e.hasAudio = info.hasAudio;
+    e.missing = false;
+    if (info.hasVideo && info.width > 0 && info.height > 0) {
+        e.resolutionText = QStringLiteral("%1 x %2").arg(info.width).arg(info.height);
+        e.aspectRatio = static_cast<double>(info.width) / static_cast<double>(info.height);
+    }
+
+    if (filmstripProvider_) {
+        filmstripProvider_->removeSourcePrefix(QStringLiteral("fs_%1_").arg(e.sourceId));
+    }
+    timelineModel_.relinkSourcePath(oldPath, e.filePath, e.fileName, e.durationMs, e.aspectRatio);
+    if (e.hasVideo) {
+        thumbnailWorker_.enqueue(utf8Str, e.durationMs);
+    }
+    waveformPeaks_.erase(e.sourceId);
+    waveformWorker_.enqueue(e.sourceId, utf8Str);
+    if (selectedBinIndex_ == index) {
+        applyInspectorFromBinIndex(index);
+    }
+    markDirty();
+    emit mediaBinChanged();
+    refreshScrubPreview();
+    return true;
+}
+
+void AppController::flushBeforeExit() {
+    autoSaveTimer_.stop();
+    if (appMode_ == QStringLiteral("editor") && isDirty_) {
+        saveCurrentProject();
+    } else if (appMode_ == QStringLiteral("editor") && !currentProjectPath_.isEmpty()) {
+        savePosterForCurrentProject(currentProjectPath_, currentPosterFile_);
+    }
+}
+
+QVariantMap AppController::loadWorkspaceLayout() const {
+    QSettings settings(QStringLiteral("Cernia"), QStringLiteral("Cernia"));
+    settings.beginGroup(QStringLiteral("workspaceLayout"));
+    const int layoutVersion = settings.value(QStringLiteral("layoutVersion"), 1).toInt();
+    const bool legacyLayout = layoutVersion < 2;
+    QVariantMap out;
+    out.insert(QStringLiteral("hasSaved"), settings.value(QStringLiteral("hasSaved"), false).toBool());
+    out.insert(QStringLiteral("windowX"),
+        std::clamp(settings.value(QStringLiteral("windowX"), 100).toInt(), -100000, 100000));
+    out.insert(QStringLiteral("windowY"),
+        std::clamp(settings.value(QStringLiteral("windowY"), 100).toInt(), -100000, 100000));
+    out.insert(QStringLiteral("windowWidth"),
+        std::clamp(settings.value(QStringLiteral("windowWidth"), 1440).toInt(), 640, 7680));
+    out.insert(QStringLiteral("windowHeight"),
+        std::clamp(settings.value(QStringLiteral("windowHeight"), 900).toInt(), 480, 4320));
+    out.insert(QStringLiteral("windowMaximized"),
+        settings.value(QStringLiteral("windowMaximized"), false).toBool());
+    out.insert(QStringLiteral("leftPanelWidth"),
+        legacyLayout
+            ? 380
+            : std::clamp(settings.value(QStringLiteral("leftPanelWidth"), 380).toInt(), 180, 640));
+    out.insert(QStringLiteral("inspectorVisible"),
+        legacyLayout ? false : settings.value(QStringLiteral("inspectorVisible"), false).toBool());
+    out.insert(QStringLiteral("inspectorWidth"),
+        std::clamp(settings.value(QStringLiteral("inspectorWidth"), 256).toInt(), 200, 640));
+    out.insert(QStringLiteral("timelineExpanded"),
+        settings.value(QStringLiteral("timelineExpanded"), true).toBool());
+    out.insert(QStringLiteral("timelineMaximized"),
+        settings.value(QStringLiteral("timelineMaximized"), false).toBool());
+    out.insert(QStringLiteral("timelineHeight"),
+        std::clamp(settings.value(QStringLiteral("timelineHeight"), 236).toInt(), 100, 1000));
+    out.insert(QStringLiteral("leftTabIndex"),
+        std::clamp(settings.value(QStringLiteral("leftTabIndex"), 0).toInt(), 0, 7));
+    QString previewQuality = settings.value(QStringLiteral("previewQuality"), QStringLiteral("full")).toString();
+    if (previewQuality != QStringLiteral("half") && previewQuality != QStringLiteral("quarter")) {
+        previewQuality = QStringLiteral("full");
+    }
+    out.insert(QStringLiteral("previewQuality"), previewQuality);
+    settings.endGroup();
+    return out;
+}
+
+void AppController::saveWorkspaceLayout(const QVariantMap& layout) {
+    QSettings settings(QStringLiteral("Cernia"), QStringLiteral("Cernia"));
+    settings.beginGroup(QStringLiteral("workspaceLayout"));
+    settings.setValue(QStringLiteral("layoutVersion"), 2);
+    settings.setValue(QStringLiteral("hasSaved"), true);
+    settings.setValue(QStringLiteral("windowX"),
+        std::clamp(layout.value(QStringLiteral("windowX"), 100).toInt(), -100000, 100000));
+    settings.setValue(QStringLiteral("windowY"),
+        std::clamp(layout.value(QStringLiteral("windowY"), 100).toInt(), -100000, 100000));
+    settings.setValue(QStringLiteral("windowWidth"),
+        std::clamp(layout.value(QStringLiteral("windowWidth"), 1440).toInt(), 640, 7680));
+    settings.setValue(QStringLiteral("windowHeight"),
+        std::clamp(layout.value(QStringLiteral("windowHeight"), 900).toInt(), 480, 4320));
+    settings.setValue(QStringLiteral("windowMaximized"),
+        layout.value(QStringLiteral("windowMaximized"), false).toBool());
+    settings.setValue(QStringLiteral("leftPanelWidth"),
+        std::clamp(layout.value(QStringLiteral("leftPanelWidth"), 380).toInt(), 180, 640));
+    settings.setValue(QStringLiteral("inspectorVisible"),
+        layout.value(QStringLiteral("inspectorVisible"), false).toBool());
+    settings.setValue(QStringLiteral("inspectorWidth"),
+        std::clamp(layout.value(QStringLiteral("inspectorWidth"), 256).toInt(), 200, 640));
+    settings.setValue(QStringLiteral("timelineExpanded"),
+        layout.value(QStringLiteral("timelineExpanded"), true).toBool());
+    settings.setValue(QStringLiteral("timelineMaximized"),
+        layout.value(QStringLiteral("timelineMaximized"), false).toBool());
+    settings.setValue(QStringLiteral("timelineHeight"),
+        std::clamp(layout.value(QStringLiteral("timelineHeight"), 236).toInt(), 100, 1000));
+    settings.setValue(QStringLiteral("leftTabIndex"),
+        std::clamp(layout.value(QStringLiteral("leftTabIndex"), 0).toInt(), 0, 7));
+    QString previewQuality = layout.value(QStringLiteral("previewQuality"), previewQuality_).toString();
+    if (previewQuality != QStringLiteral("half") && previewQuality != QStringLiteral("quarter")) {
+        previewQuality = QStringLiteral("full");
+    }
+    settings.setValue(QStringLiteral("previewQuality"), previewQuality);
+    settings.endGroup();
+    settings.sync();
+}

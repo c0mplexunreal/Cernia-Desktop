@@ -132,7 +132,7 @@ QtObject {
 
     readonly property int topBarHeight: 48
     readonly property int panelHeaderHeight: 36
-    readonly property int leftPanelWidth: 360
+    readonly property int leftPanelWidth: 380
     readonly property int mediaBinWidth: 300
     readonly property int inspectorWidth: 280
     readonly property int transportBarHeight: 44
@@ -162,6 +162,15 @@ QtObject {
     readonly property color zoomTrackBg: "#0d0d0f"
     readonly property color zoomThumbBg: "#2c2c32"
     readonly property color zoomThumbHover: "#3e3e46"
+
+    readonly property color layerColorVideo: "#3b82f6"
+    readonly property color layerColorImage: "#14b8a6"
+    readonly property color layerColorShape: "#a855f7"
+    readonly property color layerColorText: "#f59e0b"
+    readonly property color layerColorAudio: "#22c55e"
+    readonly property color layerColorNull: "#f97316"
+    readonly property color layerColorCamera: "#06b6d4"
+    readonly property color layerColorMask: "#eab308"
 
     readonly property int animFast: 90
     readonly property int animNormal: 150

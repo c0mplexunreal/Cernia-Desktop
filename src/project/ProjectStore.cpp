@@ -191,6 +191,12 @@ QJsonObject serializeDocument(const ProjectDocument& doc) {
         cObj.insert(QStringLiteral("borderAlign"), c.borderAlign);
         cObj.insert(QStringLiteral("shadowAlpha"), c.shadowAlpha);
         cObj.insert(QStringLiteral("blendMode"), c.blendMode);
+        cObj.insert(QStringLiteral("parentClipId"), c.parentClipId);
+        cObj.insert(QStringLiteral("isNull"), c.isNull);
+        cObj.insert(QStringLiteral("isCamera"), c.isCamera);
+        cObj.insert(QStringLiteral("maskMode"), c.maskMode);
+        if (c.groupId > 0) cObj.insert(QStringLiteral("groupId"), c.groupId);
+        if (c.groupMask) cObj.insert(QStringLiteral("groupMask"), true);
         cObj.insert(QStringLiteral("linkGroupId"), c.linkGroupId);
         cObj.insert(QStringLiteral("fadeInMs"), static_cast<double>(c.fadeInMs));
         cObj.insert(QStringLiteral("fadeOutMs"), static_cast<double>(c.fadeOutMs));
@@ -242,6 +248,18 @@ QJsonObject serializeDocument(const ProjectDocument& doc) {
     tl.insert(QStringLiteral("positionMs"), doc.positionMs);
     tl.insert(QStringLiteral("nextClipId"), doc.nextClipId);
     tl.insert(QStringLiteral("clips"), clipsArr);
+    if (!doc.markers.empty()) {
+        QJsonArray markersArr;
+        for (const auto& marker : doc.markers) {
+            QJsonObject markerObj;
+            markerObj.insert(QStringLiteral("id"), marker.id);
+            markerObj.insert(QStringLiteral("t"), marker.timeMs);
+            markerObj.insert(QStringLiteral("label"), marker.label);
+            markerObj.insert(QStringLiteral("color"), marker.color);
+            markersArr.append(markerObj);
+        }
+        tl.insert(QStringLiteral("markers"), markersArr);
+    }
     root.insert(QStringLiteral("timeline"), tl);
 
     return root;
@@ -379,6 +397,15 @@ bool deserializeDocument(const QByteArray& bytes, const QString& projectDir, Pro
         c.layerLocked = cObj.value(QStringLiteral("layerLocked")).toBool(false);
         c.layerMuted = cObj.value(QStringLiteral("layerMuted")).toBool(false);
         c.isShape = cObj.value(QStringLiteral("isShape")).toBool(false);
+        c.parentClipId = cObj.value(QStringLiteral("parentClipId")).toInt(-1);
+        c.isNull = cObj.value(QStringLiteral("isNull")).toBool(false);
+        c.isCamera = cObj.value(QStringLiteral("isCamera")).toBool(false);
+        c.maskMode = cObj.value(QStringLiteral("maskMode")).toString(QStringLiteral("none"));
+        if (c.maskMode != QStringLiteral("mask") && c.maskMode != QStringLiteral("exclude")) {
+            c.maskMode = QStringLiteral("none");
+        }
+        c.groupId = std::max(0, cObj.value(QStringLiteral("groupId")).toInt(0));
+        c.groupMask = cObj.value(QStringLiteral("groupMask")).toBool(false);
         c.shapeType = cObj.value(QStringLiteral("shapeType")).toString(QStringLiteral("roundedRect"));
         c.shapeWidth = std::clamp(cObj.value(QStringLiteral("shapeWidth")).toDouble(360.0), 16.0, 4096.0);
         c.shapeHeight = std::clamp(cObj.value(QStringLiteral("shapeHeight")).toDouble(360.0), 16.0, 4096.0);
@@ -483,6 +510,9 @@ bool deserializeDocument(const QByteArray& bytes, const QString& projectDir, Pro
         } else if (c.isShape) {
             c.missing = false;
             doc.clips.push_back(std::move(c));
+        } else if (c.isNull || c.isCamera) {
+            c.missing = false;
+            doc.clips.push_back(std::move(c));
         } else {
             c.missing = !QFileInfo::exists(c.sourcePath);
             if (!c.sourcePath.isEmpty()) {
@@ -511,6 +541,28 @@ bool deserializeDocument(const QByteArray& bytes, const QString& projectDir, Pro
     doc.positionMs = std::max<qint64>(0, static_cast<qint64>(tl.value(QStringLiteral("positionMs")).toDouble(0.0)));
     const int savedNextId = tl.value(QStringLiteral("nextClipId")).toInt(1);
     doc.nextClipId = std::max(savedNextId, maxClipId + 1);
+
+    const QJsonArray markersArr = tl.value(QStringLiteral("markers")).toArray();
+    doc.markers.clear();
+    doc.markers.reserve(static_cast<size_t>(markersArr.size()));
+    int maxMarkerId = 0;
+    for (const QJsonValue& val : markersArr) {
+        if (!val.isObject()) continue;
+        const QJsonObject markerObj = val.toObject();
+        TimelineMarker marker;
+        marker.id = markerObj.value(QStringLiteral("id")).toInt(0);
+        if (marker.id <= 0) marker.id = maxMarkerId + 1;
+        maxMarkerId = std::max(maxMarkerId, marker.id);
+        marker.timeMs = std::max<qint64>(0, static_cast<qint64>(markerObj.value(QStringLiteral("t")).toDouble(0.0)));
+        marker.label = markerObj.value(QStringLiteral("label")).toString();
+        const QString color = markerObj.value(QStringLiteral("color")).toString();
+        marker.color = color.isEmpty() ? QStringLiteral("#ef4444") : color;
+        doc.markers.push_back(std::move(marker));
+    }
+    std::sort(doc.markers.begin(), doc.markers.end(), [](const TimelineMarker& a, const TimelineMarker& b) {
+        if (a.timeMs != b.timeMs) return a.timeMs < b.timeMs;
+        return a.id < b.id;
+    });
 
     outDoc = std::move(doc);
     return true;

@@ -29,6 +29,9 @@ struct CompositeLayer {
     double centerShiftX = 0.0;
     double centerShiftY = 0.0;
     QString blendMode = QStringLiteral("normal");
+    QString maskMode = QStringLiteral("none");
+    int groupId = 0;
+    bool groupMask = false;
 };
 
 class ExportCompositor {

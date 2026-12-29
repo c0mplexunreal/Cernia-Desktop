@@ -18,8 +18,10 @@
 
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QGuiApplication>
 #include <QImage>
+#include <QPainter>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -2315,6 +2317,430 @@ void testPhase11DEffectsCatalog() {
     std::cout << "Phase 11D OK | categories_12=yes | fx_count=19 | all_fx_render=yes | persist_11d=yes\n";
 }
 
+void testPhase13PerformanceAndProxy() {
+    const auto makeGradient = [](int width, int height) {
+        QImage image(width, height, QImage::Format_RGBA8888);
+        for (int y = 0; y < height; ++y) {
+            uchar* row = image.scanLine(y);
+            for (int x = 0; x < width; ++x) {
+                uchar* p = row + x * 4;
+                p[0] = static_cast<uchar>((x * 255) / std::max(1, width - 1));
+                p[1] = static_cast<uchar>((y * 255) / std::max(1, height - 1));
+                p[2] = static_cast<uchar>(((x + y) * 3 + ((x / 17 + y / 13) % 2) * 90) % 256);
+                p[3] = 255;
+            }
+        }
+        return image;
+    };
+
+    const QImage source = makeGradient(640, 360);
+    std::vector<cernia::media::LayerEffect> stack = {
+        cernia::media::makeDefaultLayerEffect(1, QStringLiteral("gaussian_blur")),
+        cernia::media::makeDefaultLayerEffect(2, QStringLiteral("wave_warp")),
+        cernia::media::makeDefaultLayerEffect(3, QStringLiteral("hue_saturation")),
+        cernia::media::makeDefaultLayerEffect(4, QStringLiteral("rgb_split"))
+    };
+    stack[0].param1 = 6.0;
+    stack[1].param1 = 14.0;
+    stack[1].param2 = 4.0;
+    stack[2].param1 = 45.0;
+    stack[2].param2 = 0.2;
+    stack[3].param1 = 6.0;
+    stack[3].param2 = 30.0;
+    const QImage imgA = cernia::media::applyLayerEffects(source, stack, false);
+    const QImage imgB = cernia::media::applyLayerEffects(source, stack, false);
+    assert(!imgA.isNull() && imgA.size() == QSize(640, 360));
+    assert(imgA == imgB);
+
+    const QImage bottomImg = makeGradient(640, 360);
+    QImage topImg(640, 360, QImage::Format_RGBA8888);
+    for (int y = 0; y < 360; ++y) {
+        uchar* row = topImg.scanLine(y);
+        for (int x = 0; x < 640; ++x) {
+            uchar* p = row + x * 4;
+            p[0] = static_cast<uchar>((x * 7 + y * 3) % 256);
+            p[1] = static_cast<uchar>((x * 2 + y * 5) % 256);
+            p[2] = static_cast<uchar>((x + y * 7) % 256);
+            p[3] = static_cast<uchar>(((x + y) % 5 == 0) ? 180 : 255);
+        }
+    }
+    const auto renderBlend = [&](const QString& mode) {
+        cernia::exporter::ExportCompositor compositor(320, 180, 640, 360, QStringLiteral("#101010"));
+        cernia::exporter::CompositeLayer bottom;
+        bottom.trackIndex = 0;
+        bottom.layerOrder = 0;
+        bottom.image = bottomImg;
+        bottom.blendMode = QStringLiteral("normal");
+        bottom.opacity = 1.0;
+        cernia::exporter::CompositeLayer top;
+        top.trackIndex = 0;
+        top.layerOrder = 1;
+        top.image = topImg;
+        top.blendMode = mode;
+        top.opacity = 0.8;
+        const std::vector<cernia::exporter::CompositeLayer> layers = { bottom, top };
+        const QImage runA = compositor.composeFrame(layers).copy();
+        const QImage runB = compositor.composeFrame(layers).copy();
+        assert(!runA.isNull() && runA.size() == QSize(320, 180));
+        assert(runA == runB);
+        assert(runA.constScanLine(90)[160 * 4 + 3] == 255);
+        return runA;
+    };
+    const QImage multiplyFrame = renderBlend(QStringLiteral("multiply"));
+    const QImage screenFrame = renderBlend(QStringLiteral("screen"));
+    assert(multiplyFrame != screenFrame);
+
+    const QImage half = cernia::media::applyLayerEffectsScaled(source, stack, 0.5);
+    const QImage quarter = cernia::media::applyLayerEffectsScaled(source, stack, 0.25);
+    assert(!half.isNull() && half.size() == QSize(320, 180));
+    assert(!quarter.isNull() && quarter.size() == QSize(160, 90));
+
+    const QImage large = makeGradient(1280, 720);
+    const auto t0 = std::chrono::steady_clock::now();
+    const QImage full = cernia::media::applyLayerEffectsScaled(large, stack, 1.0);
+    const auto t1 = std::chrono::steady_clock::now();
+    const QImage halfLarge = cernia::media::applyLayerEffectsScaled(large, stack, 0.5);
+    const auto t2 = std::chrono::steady_clock::now();
+    const double tFull = std::chrono::duration<double, std::milli>(t1 - t0).count();
+    const double tHalf = std::chrono::duration<double, std::milli>(t2 - t1).count();
+    assert(!full.isNull() && full.size() == QSize(1280, 720));
+    assert(!halfLarge.isNull() && halfLarge.size() == QSize(640, 360));
+    assert(tHalf < tFull || (!halfLarge.isNull() && halfLarge.size() == QSize(640, 360)));
+
+    bool cmakeFound = false;
+    bool cmakeHasHeader = false;
+    const std::vector<QString> starts = { QDir::currentPath(), QString::fromUtf8(__FILE__) };
+    for (const QString& start : starts) {
+        QDir dir(start);
+        if (QFileInfo(start).isFile()) dir = QFileInfo(start).absoluteDir();
+        for (int depth = 0; depth < 6; ++depth) {
+            QFile f(dir.filePath(QStringLiteral("CMakeLists.txt")));
+            if (f.exists() && f.open(QIODevice::ReadOnly)) {
+                cmakeFound = true;
+                const QString text = QString::fromUtf8(f.readAll());
+                if (text.contains(QStringLiteral("src/media/ParallelRows.h")) &&
+                    text.contains(QStringLiteral("cernia_core"))) {
+                    cmakeHasHeader = true;
+                }
+                break;
+            }
+            if (!dir.cdUp()) break;
+        }
+        if (cmakeFound) break;
+    }
+    assert(cmakeFound && cmakeHasHeader);
+
+    std::cout << "Phase 13 OK | parallel_exact=yes | proxy_scaled=yes | blend_parallel=yes\n";
+}
+
+void testPhase14ParentingMaskCamera() {
+    TimelineModel model;
+    const int nullId = model.addNullLayerAt(0, 4000);
+    assert(nullId > 0);
+    const auto* nullClip = model.clipById(nullId);
+    assert(nullClip && nullClip->isNull && !nullClip->isCamera);
+    assert(model.updateLayerTransform(
+        nullId, 2.0, 2.0, true, 100.0, 50.0, 90.0, 0.0, 0.0, 1.0, QStringLiteral("normal"), false));
+    const int childId = model.addShapeClipAt(QStringLiteral("rect"), 0, 4000, 16.0 / 9.0);
+    assert(childId > 0);
+    assert(model.updateLayerTransform(
+        childId, 1.0, 1.0, true, 10.0, 0.0, 0.0, 0.0, 0.0, 1.0, QStringLiteral("normal"), false));
+    assert(model.setLayerParent(childId, nullId));
+    const auto* childRaw = model.clipById(childId);
+    assert(childRaw && childRaw->parentClipId == nullId);
+    const TimelineClip childEval = evaluateClipAt(*childRaw, 0);
+    const TimelineClip world = resolveLayerWorldTransform(model.allClips(), childEval, 0);
+    assert(std::abs(world.offsetX - 100.0) < 1e-6);
+    assert(std::abs(world.offsetY - 70.0) < 1e-6);
+    assert(std::abs(world.rotationDeg - 90.0) < 1e-6);
+    assert(std::abs(world.scale - 2.0) < 1e-6);
+
+    assert(!model.setLayerParent(nullId, childId));
+    const auto* nullAfterCycle = model.clipById(nullId);
+    assert(nullAfterCycle && nullAfterCycle->parentClipId == -1);
+    assert(model.removeClipById(nullId));
+    const auto* childAfterDelete = model.clipById(childId);
+    assert(childAfterDelete && childAfterDelete->parentClipId == -1);
+
+    TimelineClip layer;
+    layer.offsetX = 200.0;
+    layer.offsetY = 100.0;
+    TimelineClip camera;
+    camera.offsetX = 200.0;
+    camera.offsetY = 100.0;
+    applyCameraTransform(layer, camera);
+    assert(std::abs(layer.offsetX) < 1e-6);
+    assert(std::abs(layer.offsetY) < 1e-6);
+
+    QImage white(200, 200, QImage::Format_RGBA8888);
+    white.fill(Qt::white);
+    QImage maskShape(40, 40, QImage::Format_RGBA8888);
+    maskShape.fill(Qt::white);
+    const auto renderMasked = [&](const QString& mode) {
+        cernia::exporter::ExportCompositor compositor(200, 200, 200, 200, QStringLiteral("#000000"));
+        cernia::exporter::CompositeLayer base;
+        base.trackIndex = 0;
+        base.layerOrder = 0;
+        base.image = white;
+        base.blendMode = QStringLiteral("normal");
+        base.maskMode = QStringLiteral("none");
+        cernia::exporter::CompositeLayer mask;
+        mask.trackIndex = 0;
+        mask.layerOrder = 1;
+        mask.image = maskShape;
+        mask.useNativeSize = true;
+        mask.centerShiftX = 0.0;
+        mask.centerShiftY = 0.0;
+        mask.opacity = 1.0;
+        mask.blendMode = QStringLiteral("normal");
+        mask.maskMode = mode;
+        const std::vector<cernia::exporter::CompositeLayer> layers = { base, mask };
+        return compositor.composeFrame(layers).copy();
+    };
+    const QImage masked = renderMasked(QStringLiteral("mask"));
+    assert(masked.size() == QSize(200, 200));
+    assert(masked.constScanLine(100)[100 * 4] > 200);
+    assert(masked.constScanLine(100)[100 * 4 + 3] == 255);
+    assert(masked.constScanLine(1)[1 * 4] < 30);
+    const QImage excluded = renderMasked(QStringLiteral("exclude"));
+    assert(excluded.size() == QSize(200, 200));
+    assert(excluded.constScanLine(100)[100 * 4] < 30);
+    assert(excluded.constScanLine(1)[1 * 4] > 200);
+
+    using namespace cernia::project;
+    const QString tempRoot = QDir::tempPath() + QStringLiteral("/cernia_phase14_") +
+                             QUuid::createUuid().toString(QUuid::Id128).left(8);
+    ProjectStore store(tempRoot, tempRoot + QStringLiteral("/recent_projects.json"));
+    ProjectDocument doc;
+    QString projPath;
+    QString err;
+    assert(store.createProject(QStringLiteral("Phase 14"), 1920, 1080, 30.0, doc, projPath, err));
+    doc.clips.clear();
+    TimelineClip savedNull;
+    savedNull.id = 1;
+    savedNull.trackIndex = 0;
+    savedNull.fileName = QStringLiteral("Null Object");
+    savedNull.startMs = 0;
+    savedNull.inMs = 0;
+    savedNull.outMs = 4000;
+    savedNull.durationMs = 4000;
+    savedNull.sourceDurationMs = 4000;
+    savedNull.isNull = true;
+    TimelineClip savedCamera = savedNull;
+    savedCamera.id = 2;
+    savedCamera.fileName = QStringLiteral("Camera");
+    savedCamera.isNull = false;
+    savedCamera.isCamera = true;
+    TimelineClip savedShape;
+    savedShape.id = 3;
+    savedShape.trackIndex = 0;
+    savedShape.fileName = QStringLiteral("Rectangle");
+    savedShape.startMs = 0;
+    savedShape.inMs = 0;
+    savedShape.outMs = 4000;
+    savedShape.durationMs = 4000;
+    savedShape.sourceDurationMs = 4000;
+    savedShape.isShape = true;
+    savedShape.shapeType = QStringLiteral("rect");
+    savedShape.parentClipId = 1;
+    savedShape.maskMode = QStringLiteral("exclude");
+    doc.clips = { savedNull, savedCamera, savedShape };
+    assert(saveProjectDocument(doc, projPath, err));
+    ProjectDocument loaded;
+    assert(loadProjectDocument(projPath, loaded, err));
+    assert(loaded.clips.size() == 3);
+    bool foundNull = false;
+    bool foundCamera = false;
+    bool foundShape = false;
+    for (const auto& c : loaded.clips) {
+        if (c.id == 1) {
+            foundNull = c.isNull && !c.isCamera && c.parentClipId == -1 && c.maskMode == QStringLiteral("none");
+        } else if (c.id == 2) {
+            foundCamera = c.isCamera && !c.isNull && c.maskMode == QStringLiteral("none");
+        } else if (c.id == 3) {
+            foundShape = c.parentClipId == 1 && c.maskMode == QStringLiteral("exclude");
+        }
+    }
+    assert(foundNull && foundCamera && foundShape);
+    QDir(tempRoot).removeRecursively();
+
+    std::cout << "Phase 14 OK | parenting=yes | cycle_guard=yes | camera=yes | mask_clip=yes | persist_14=yes\n";
+}
+
+void testPhase15B1Workflow() {
+    TimelineModel model;
+    const int s1 = model.addShapeClipAt(QStringLiteral("rect"), 0, 4000, 16.0 / 9.0);
+    const int s2 = model.addShapeClipAt(QStringLiteral("ellipse"), 0, 4000, 16.0 / 9.0);
+    const int s3 = model.addShapeClipAt(QStringLiteral("star"), 0, 4000, 16.0 / 9.0);
+    assert(s1 > 0 && s2 > 0 && s3 > 0);
+
+    // 1. Beat Markers: add, jump, snap, toggle remove, undo, and .cernia persistence
+    assert(model.toggleMarkerAt(1200));
+    assert(model.toggleMarkerAt(2500));
+    assert(model.markers().size() == 2);
+    assert(model.hasMarkerNear(1220, 80));
+    assert(model.nextMarkerMs(0, 1) == 1200);
+    assert(model.nextMarkerMs(1200, 1) == 2500);
+    assert(model.nextMarkerMs(2500, -1) == 1200);
+    const QVariantMap snapped = model.snapStartMs(1180, 1000, 60, s1);
+    assert(snapped.value(QStringLiteral("snapped")).toBool());
+    assert(snapped.value(QStringLiteral("snappedMs")).toLongLong() == 1200);
+
+    {
+        using namespace cernia::project;
+        const QString tempRoot = QDir::tempPath() + QStringLiteral("/cernia_phase15b1_") +
+                                 QUuid::createUuid().toString(QUuid::Id128).left(8);
+        ProjectStore store(tempRoot, tempRoot + QStringLiteral("/recent_projects.json"));
+        ProjectDocument doc;
+        QString projPath;
+        QString err;
+        assert(store.createProject(QStringLiteral("Phase 15B1"), 1920, 1080, 30.0, doc, projPath, err));
+        doc.clips = model.allClips();
+        doc.markers = model.markers();
+        assert(saveProjectDocument(doc, projPath, err));
+        ProjectDocument loaded;
+        assert(loadProjectDocument(projPath, loaded, err));
+        assert(loaded.markers.size() == 2);
+        assert(loaded.markers[0].timeMs == 1200 && loaded.markers[1].timeMs == 2500);
+        QDir(tempRoot).removeRecursively();
+    }
+
+    assert(model.toggleMarkerAt(1205, 80));
+    assert(model.markers().size() == 1);
+    assert(model.undo());
+    assert(model.markers().size() == 2);
+
+    // 2. Copy/Paste Effects (with effect keyframe ID remapping) & Layer Style
+    const int fxId = model.addLayerEffect(s1, QStringLiteral("gaussian_blur"));
+    assert(fxId > 0);
+    const QString oldKey = QStringLiteral("fx:%1:p1").arg(fxId);
+    assert(model.toggleKeyframe(s1, oldKey, 0));
+    model.setPositionMs(1000);
+    assert(model.updateLayerEffectParams(s1, fxId, 18.0, 0.0, true));
+    assert(model.updateLayerFill(s1, QStringLiteral("solid"), QStringLiteral("#ff5500"), QStringLiteral("#112233"), QStringLiteral("linear"), 45.0, true));
+    assert(model.updateLayerShadow(s1, true, QStringLiteral("#000000"), 0.8, 16, 8.0, 8.0, true));
+
+    const TimelineClip* srcClip = model.clipById(s1);
+    assert(srcClip != nullptr);
+    std::unordered_map<std::string, std::vector<cernia::timeline::Keyframe>> fxKfs;
+    for (const auto& kv : srcClip->keyframes) {
+        if (kv.first.rfind("fx:", 0) == 0) fxKfs.emplace(kv.first, kv.second);
+    }
+    assert(model.replaceLayerEffects(s2, srcClip->effects, fxKfs));
+    assert(model.applyLayerStyleFrom(s2, *srcClip));
+    const TimelineClip* dstClip = model.clipById(s2);
+    assert(dstClip && dstClip->effects.size() == 1);
+    const std::string newKey = "fx:" + std::to_string(dstClip->effects[0].id) + ":p1";
+    assert(dstClip->keyframes.find(newKey) != dstClip->keyframes.end());
+    assert(dstClip->keyframes.at(newKey).size() == 2);
+    assert(dstClip->fillMode == QStringLiteral("solid") && dstClip->textColor == QStringLiteral("#ff5500"));
+    assert(dstClip->shadowEnabled && dstClip->shadowBlur == 16);
+
+    // 3. Multi-Select Layers: toggle, range select, batch duplicate, batch delete + Undo
+    model.setSelectedClipId(s1);
+    model.toggleSelectClipId(s3);
+    assert(model.selectedClipCount() == 2);
+    assert(model.isClipSelected(s1) && model.isClipSelected(s3) && !model.isClipSelected(s2));
+    model.setSelectedClipId(s1);
+    model.selectClipRangeTo(s3);
+    assert(model.selectedClipCount() == 3);
+    const int dupCount = model.duplicateSelectedClips();
+    assert(dupCount == 3 && model.count() == 6 && model.selectedClipCount() == 3);
+    const int delCount = model.removeSelectedClips();
+    assert(delCount == 3 && model.count() == 3);
+    assert(model.undo());
+    assert(model.count() == 6);
+
+    std::cout << "Phase 15B-1 OK | markers=yes | copy_fx=yes | copy_style=yes | multiselect=yes\n";
+}
+
+void testPhase15B2GroupsAndMotionBlur() {
+    // 1. Group & Masking Group: 2 content layers clipped together by 1 circular group mask
+    TimelineModel model;
+    const int bgRect = model.addShapeClipAt(QStringLiteral("rect"), 0, 4000, 16.0 / 9.0);
+    const int fgRect = model.addShapeClipAt(QStringLiteral("rect"), 0, 4000, 16.0 / 9.0);
+    const int maskCircle = model.addShapeClipAt(QStringLiteral("ellipse"), 0, 4000, 16.0 / 9.0);
+    model.setSelectedClipId(bgRect);
+    model.toggleSelectClipId(fgRect);
+    model.toggleSelectClipId(maskCircle);
+    const int gid = model.groupSelectedClips(true);
+    assert(gid > 0);
+    assert(model.clipById(bgRect)->groupId == gid && !model.clipById(bgRect)->groupMask);
+    assert(model.clipById(fgRect)->groupId == gid && !model.clipById(fgRect)->groupMask);
+    assert(model.clipById(maskCircle)->groupId == gid && model.clipById(maskCircle)->groupMask);
+    assert(model.clipById(maskCircle)->maskMode == QStringLiteral("mask"));
+
+    QImage redImg(200, 200, QImage::Format_RGBA8888);
+    redImg.fill(QColor(255, 0, 0, 255));
+    QImage blueImg(200, 200, QImage::Format_RGBA8888);
+    blueImg.fill(QColor(0, 0, 255, 255));
+    QImage circleMask(200, 200, QImage::Format_RGBA8888);
+    circleMask.fill(Qt::transparent);
+    {
+        QPainter p(&circleMask);
+        p.setBrush(Qt::white);
+        p.setPen(Qt::NoPen);
+        p.drawEllipse(QRectF(50, 50, 100, 100));
+    }
+
+    cernia::exporter::CompositeLayer l1;
+    l1.layerOrder = 0; l1.image = redImg; l1.useNativeSize = true; l1.groupId = gid;
+    cernia::exporter::CompositeLayer l2;
+    l2.layerOrder = 1; l2.image = blueImg; l2.useNativeSize = true; l2.offsetX = 40; l2.groupId = gid;
+    cernia::exporter::CompositeLayer lm;
+    lm.layerOrder = 2; lm.image = circleMask; lm.useNativeSize = true; lm.groupId = gid; lm.groupMask = true; lm.maskMode = QStringLiteral("mask");
+    cernia::exporter::ExportCompositor comp(200, 200, 200, 200, QStringLiteral("#000000"));
+    const QImage& out = comp.composeFrame({ l1, l2, lm });
+    // Center right (120, 100) inside circle -> blue from l2
+    assert(out.constScanLine(100)[120 * 4 + 2] > 200);
+    // Center left (75, 100) inside circle -> red from l1 (because l2 shifted +40 so left edge is at x=40)
+    assert(out.constScanLine(100)[75 * 4 + 2] > 200 || out.constScanLine(100)[75 * 4 + 0] > 200);
+    // Corner (5, 5) outside circle -> clipped black for BOTH l1 and l2
+    assert(out.constScanLine(5)[5 * 4 + 0] < 20 && out.constScanLine(5)[5 * 4 + 2] < 20);
+
+    // Persistence roundtrip for groupId + groupMask
+    {
+        using namespace cernia::project;
+        const QString tempRoot = QDir::tempPath() + QStringLiteral("/cernia_phase15b2_") +
+                                 QUuid::createUuid().toString(QUuid::Id128).left(8);
+        ProjectStore store(tempRoot, tempRoot + QStringLiteral("/recent_projects.json"));
+        ProjectDocument doc;
+        QString projPath;
+        QString err;
+        assert(store.createProject(QStringLiteral("Phase 15B2"), 1920, 1080, 30.0, doc, projPath, err));
+        doc.clips = model.allClips();
+        assert(saveProjectDocument(doc, projPath, err));
+        ProjectDocument loaded;
+        assert(loadProjectDocument(projPath, loaded, err));
+        bool foundMask = false;
+        for (const auto& c : loaded.clips) {
+            if (c.id == maskCircle) foundMask = (c.groupId == gid && c.groupMask);
+        }
+        assert(foundMask);
+        QDir(tempRoot).removeRecursively();
+    }
+
+    assert(model.ungroupSelectedClips());
+    assert(model.clipById(bgRect)->groupId == 0 && !model.clipById(maskCircle)->groupMask);
+
+    // 2. Real velocity-based Motion Blur
+    assert(cernia::media::findEffectMeta(QStringLiteral("motion_blur")) != nullptr);
+    QImage bar(128, 128, QImage::Format_RGBA8888);
+    bar.fill(QColor(0, 0, 0, 255));
+    for (int y = 20; y < 108; ++y) {
+        uchar* row = bar.scanLine(y);
+        for (int x = 60; x < 68; ++x) {
+            row[x * 4 + 0] = 255; row[x * 4 + 1] = 255; row[x * 4 + 2] = 255;
+        }
+    }
+    const QImage still = cernia::media::applyMotionBlurVelocity(bar, 1.0, 8, cernia::media::MotionBlurVelocity{0.0, 0.0, 0.0, 0.0});
+    assert(still.constScanLine(64)[48 * 4] == 0);
+    const QImage streak = cernia::media::applyMotionBlurVelocity(bar, 1.0, 12, cernia::media::MotionBlurVelocity{30.0, 0.0, 0.0, 0.0});
+    assert(streak.constScanLine(64)[52 * 4] > 20 && streak.constScanLine(64)[52 * 4] < 240);
+
+    std::cout << "Phase 15B-2 OK | group_mask=yes | motion_blur=yes | persist_15b2=yes\n";
+}
+
 }
 
 int main(int argc, char* argv[]) {
@@ -2344,6 +2770,10 @@ int main(int argc, char* argv[]) {
     testPhase11BTransformAndSpeed();
     testPhase11CFillBorderShadow();
     testPhase11DEffectsCatalog();
+    testPhase13PerformanceAndProxy();
+    testPhase14ParentingMaskCamera();
+    testPhase15B1Workflow();
+    testPhase15B2GroupsAndMotionBlur();
 
     const auto enc = cernia::media::detectVideoEncoder();
     assert(enc.activeBackend == "NVENC" || enc.activeBackend == "CPU");

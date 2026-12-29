@@ -85,6 +85,12 @@ struct TimelineClip {
     QString borderAlign = QStringLiteral("inside");
     double shadowAlpha = 0.6;
     QString blendMode = QStringLiteral("normal");
+    int parentClipId = -1;
+    bool isNull = false;
+    bool isCamera = false;
+    QString maskMode = QStringLiteral("none");
+    int groupId = 0;
+    bool groupMask = false;
     std::vector<cernia::media::LayerEffect> effects;
     int nextEffectId = 1;
     std::unordered_map<std::string, std::vector<cernia::timeline::Keyframe>> keyframes;
@@ -100,6 +106,16 @@ struct TimelineClip {
 };
 
 TimelineClip evaluateClipAt(const TimelineClip& clip, qint64 timelineMs);
+TimelineClip resolveLayerWorldTransform(const std::vector<TimelineClip>& allClips, const TimelineClip& evalClip, qint64 timelineMs);
+void applyCameraTransform(TimelineClip& worldClip, const TimelineClip& evalCamera);
+
+struct TimelineMarker {
+    int id = 0;
+    qint64 timeMs = 0;
+    QString label;
+    QString color = QStringLiteral("#ef4444");
+    bool operator==(const TimelineMarker&) const = default;
+};
 
 struct TrackState {
     bool visible = true;
@@ -134,6 +150,9 @@ struct ActiveClipLookup {
     bool flipH = false;
     bool flipV = false;
     QString blendMode = QStringLiteral("normal");
+    QString maskMode = QStringLiteral("none");
+    int groupId = 0;
+    bool groupMask = false;
 };
 
 struct PlaybackSegment {
@@ -177,6 +196,9 @@ class TimelineModel final : public QAbstractListModel {
     Q_PROPERTY(int audioTrackCount READ audioTrackCount NOTIFY trackCountChanged)
     Q_PROPERTY(qint64 totalDurationMs READ totalDurationMs NOTIFY totalDurationChanged)
     Q_PROPERTY(int selectedClipId READ selectedClipId WRITE setSelectedClipId NOTIFY selectedClipIdChanged)
+    Q_PROPERTY(QVariantList selectedClipIds READ selectedClipIdsVariant NOTIFY selectedClipIdChanged)
+    Q_PROPERTY(int selectedClipCount READ selectedClipCount NOTIFY selectedClipIdChanged)
+    Q_PROPERTY(QVariantList markers READ markersVariant NOTIFY markersChanged)
     Q_PROPERTY(qint64 positionMs READ positionMs WRITE setPositionMs NOTIFY positionMsChanged)
     Q_PROPERTY(bool isPlaying READ isPlaying NOTIFY isPlayingChanged)
     Q_PROPERTY(int trackStateVersion READ trackStateVersion NOTIFY trackStateChanged)
@@ -216,6 +238,12 @@ public:
         ShapeTypeRole,
         KeyframeTimesRole,
         KeyframeEntriesRole,
+        ParentClipIdRole,
+        IsNullRole,
+        IsCameraRole,
+        MaskModeRole,
+        GroupIdRole,
+        GroupMaskRole,
     };
 
     explicit TimelineModel(QObject* parent = nullptr);
@@ -230,6 +258,9 @@ public:
     int audioTrackCount() const { return static_cast<int>(audioTracks_.size()); }
     qint64 totalDurationMs() const { return totalDurationMs_; }
     int selectedClipId() const { return selectedClipId_; }
+    QVariantList selectedClipIdsVariant() const;
+    int selectedClipCount() const { return static_cast<int>(selectedClipIds_.size()); }
+    QVariantList markersVariant() const;
     qint64 positionMs() const { return positionMs_; }
     bool isPlaying() const { return isPlaying_; }
     int trackStateVersion() const { return trackStateVersion_; }
@@ -294,6 +325,10 @@ public:
         qint64 desiredStartMs,
         qint64 durationMs = 4000,
         double aspectRatio = 16.0 / 9.0);
+    Q_INVOKABLE int addNullLayerAt(qint64 startMs, qint64 durationMs = 4000);
+    Q_INVOKABLE int addCameraLayerAt(qint64 startMs, qint64 durationMs = 4000);
+    Q_INVOKABLE bool setLayerParent(int clipId, int parentClipId);
+    Q_INVOKABLE bool setLayerMaskMode(int clipId, const QString& maskMode);
     Q_INVOKABLE bool moveLayerOrder(int clipId, int delta);
     Q_INVOKABLE bool setLayerOrderTo(int clipId, int targetVisualIndex);
     Q_INVOKABLE bool setLayerVisible(int clipId, bool visible);
@@ -427,6 +462,26 @@ public:
     Q_INVOKABLE int duplicateSelectedClip();
     Q_INVOKABLE qint64 nextClipEdgeMs(qint64 fromMs, int direction) const;
 
+    bool replaceLayerEffects(
+        int clipId,
+        const std::vector<cernia::media::LayerEffect>& effects,
+        const std::unordered_map<std::string, std::vector<cernia::timeline::Keyframe>>& effectKeyframes);
+    bool applyLayerStyleFrom(int clipId, const TimelineClip& styleSource);
+
+    Q_INVOKABLE bool toggleMarkerAt(qint64 timeMs, qint64 toleranceMs = 80);
+    Q_INVOKABLE bool removeMarkerById(int markerId);
+    Q_INVOKABLE void clearMarkers();
+    Q_INVOKABLE qint64 nextMarkerMs(qint64 fromMs, int direction) const;
+    Q_INVOKABLE bool hasMarkerNear(qint64 timeMs, qint64 toleranceMs = 80) const;
+    const std::vector<TimelineMarker>& markers() const { return markers_; }
+    void setMarkers(std::vector<TimelineMarker> markers);
+
+    Q_INVOKABLE void toggleSelectClipId(int clipId);
+    Q_INVOKABLE void selectClipRangeTo(int clipId);
+    Q_INVOKABLE bool isClipSelected(int clipId) const;
+    Q_INVOKABLE int removeSelectedClips();
+    Q_INVOKABLE int duplicateSelectedClips();
+
     Q_INVOKABLE bool toggleKeyframe(int clipId, const QString& propName, qint64 timelineMs);
     Q_INVOKABLE bool hasKeyframeAt(int clipId, const QString& propName, qint64 timelineMs) const;
     Q_INVOKABLE bool hasAnyKeyframe(int clipId, const QString& propName) const;
@@ -477,6 +532,8 @@ public:
         qint64 thresholdMs,
         int ignoreClipId = -1) const;
     Q_INVOKABLE bool removeClipById(int clipId);
+    Q_INVOKABLE int groupSelectedClips(bool asMaskGroup = false);
+    Q_INVOKABLE bool ungroupSelectedClips();
     Q_INVOKABLE int removeClipsBySourcePath(const QString& sourcePath);
     Q_INVOKABLE void clear();
     Q_INVOKABLE void setSelectedClipId(int clipId);
@@ -504,6 +561,7 @@ public:
 
     ActiveClipLookup clipAtPosition(qint64 posMs) const;
     std::vector<ActiveClipLookup> clipStackAtPosition(qint64 posMs) const;
+    std::optional<TimelineClip> activeCameraAtPosition(qint64 posMs) const;
     const TimelineClip* clipById(int clipId) const;
     std::vector<PlaybackSegment> buildPlaybackSegments(qint64 fromMs) const;
     std::vector<PlaybackSegment> buildTrackVideoSegments(int trackIndex, qint64 fromMs) const;
@@ -520,6 +578,7 @@ signals:
     void undoRedoChanged();
     void clipboardChanged();
     void clipVisualPropsChanged();
+    void markersChanged();
     void timelineChanged();
 
 private:
@@ -530,6 +589,9 @@ private:
         int selectedClipId = -1;
         int nextClipId = 1;
         int nextLinkGroupId = 1;
+        int nextGroupId = 1;
+        std::vector<TimelineMarker> markers;
+        int nextMarkerId = 1;
     };
 
     Snapshot captureSnapshot() const;
@@ -545,6 +607,7 @@ private:
     void fillClipboardFromClip(int clipId);
     int nextLayerOrder() const;
     void normalizeLayerOrders();
+    void pruneSelectedClipIds();
 
     std::vector<TimelineClip> clips_;
     std::vector<TrackState> tracks_ = { TrackState{}, TrackState{} };
@@ -553,8 +616,12 @@ private:
     int trackStateVersion_ = 0;
     int nextClipId_ = 1;
     int nextLinkGroupId_ = 1;
+    int nextGroupId_ = 1;
     qint64 totalDurationMs_ = 0;
     int selectedClipId_ = -1;
+    std::vector<int> selectedClipIds_;
+    std::vector<TimelineMarker> markers_;
+    int nextMarkerId_ = 1;
     qint64 positionMs_ = 0;
     bool isPlaying_ = false;
 

@@ -258,6 +258,63 @@ TimelineClip evaluateClipAt(const TimelineClip& clip, qint64 timelineMs) {
     return eval;
 }
 
+TimelineClip resolveLayerWorldTransform(
+    const std::vector<TimelineClip>& allClips,
+    const TimelineClip& evalClip,
+    qint64 timelineMs) {
+    constexpr double kDegToRad = 3.14159265358979323846 / 180.0;
+    TimelineClip out = evalClip;
+    std::vector<int> visited;
+    visited.push_back(evalClip.id);
+    int parentId = evalClip.parentClipId;
+    int depth = 0;
+    while (parentId >= 0 && depth < 8) {
+        if (std::find(visited.begin(), visited.end(), parentId) != visited.end()) break;
+        visited.push_back(parentId);
+        const TimelineClip* parentRaw = nullptr;
+        for (const auto& c : allClips) {
+            if (c.id == parentId) {
+                parentRaw = &c;
+                break;
+            }
+        }
+        if (!parentRaw) break;
+        const TimelineClip parent = evaluateClipAt(*parentRaw, timelineMs);
+        const double sx = out.offsetX * parent.scale * (parent.flipH ? -1.0 : 1.0);
+        const double sy = out.offsetY * parent.scaleY * (parent.flipV ? -1.0 : 1.0);
+        const double rad = parent.rotationDeg * kDegToRad;
+        const double cosR = std::cos(rad);
+        const double sinR = std::sin(rad);
+        out.offsetX = sx * cosR - sy * sinR + parent.offsetX;
+        out.offsetY = sx * sinR + sy * cosR + parent.offsetY;
+        out.offsetZ += parent.offsetZ;
+        out.rotationDeg += parent.rotationDeg;
+        out.scale *= parent.scale;
+        out.scaleY *= parent.scaleY;
+        parentId = parent.parentClipId;
+        ++depth;
+    }
+    return out;
+}
+
+void applyCameraTransform(TimelineClip& worldClip, const TimelineClip& evalCamera) {
+    constexpr double kDegToRad = 3.14159265358979323846 / 180.0;
+    const double dx = worldClip.offsetX - evalCamera.offsetX;
+    const double dy = worldClip.offsetY - evalCamera.offsetY;
+    const double rad = -evalCamera.rotationDeg * kDegToRad;
+    const double cosR = std::cos(rad);
+    const double sinR = std::sin(rad);
+    const double invScale = 1.0 / std::max(0.05, evalCamera.scale);
+    const double rotX = (dx * cosR - dy * sinR) * invScale;
+    const double rotY = (dx * sinR + dy * cosR) * invScale;
+    worldClip.offsetX = rotX;
+    worldClip.offsetY = rotY;
+    worldClip.offsetZ -= evalCamera.offsetZ;
+    worldClip.rotationDeg -= evalCamera.rotationDeg;
+    worldClip.scale /= std::max(0.05, evalCamera.scale);
+    worldClip.scaleY /= std::max(0.05, evalCamera.scaleY);
+}
+
 double normalizeSequenceFps(double fps) {
     if (!std::isfinite(fps) || fps <= 0.5) return 30.0;
     const double clamped = std::clamp(fps, 1.0, 240.0);
@@ -375,6 +432,12 @@ QVariant TimelineModel::data(const QModelIndex& index, int role) const {
         for (const qint64 t : times) out.push_back(t);
         return out;
     }
+    case ParentClipIdRole: return clip.parentClipId;
+    case IsNullRole: return clip.isNull;
+    case IsCameraRole: return clip.isCamera;
+    case MaskModeRole: return clip.maskMode;
+    case GroupIdRole: return clip.groupId;
+    case GroupMaskRole: return clip.groupMask;
     case KeyframeEntriesRole: {
         std::map<qint64, std::vector<int>> groupsByTime;
         for (const auto& entry : clip.keyframes) {
@@ -435,11 +498,17 @@ QHash<int, QByteArray> TimelineModel::roleNames() const {
         {ShapeTypeRole, "shapeType"},
         {KeyframeTimesRole, "keyframeTimes"},
         {KeyframeEntriesRole, "keyframeEntries"},
+        {ParentClipIdRole, "parentClipId"},
+        {IsNullRole, "isNull"},
+        {IsCameraRole, "isCamera"},
+        {MaskModeRole, "maskMode"},
+        {GroupIdRole, "groupId"},
+        {GroupMaskRole, "groupMask"},
     };
 }
 
 TimelineModel::Snapshot TimelineModel::captureSnapshot() const {
-    return Snapshot{clips_, tracks_, audioTracks_, selectedClipId_, nextClipId_, nextLinkGroupId_};
+    return Snapshot{clips_, tracks_, audioTracks_, selectedClipId_, nextClipId_, nextLinkGroupId_, nextGroupId_, markers_, nextMarkerId_};
 }
 
 void TimelineModel::pushUndoSnapshot(const Snapshot& snap) {
@@ -465,6 +534,10 @@ void TimelineModel::applySnapshot(const Snapshot& snap) {
     selectedClipId_ = snap.selectedClipId;
     nextClipId_ = std::max(nextClipId_, snap.nextClipId);
     nextLinkGroupId_ = std::max(nextLinkGroupId_, snap.nextLinkGroupId);
+    nextGroupId_ = std::max(nextGroupId_, snap.nextGroupId);
+    markers_ = snap.markers;
+    nextMarkerId_ = std::max(1, snap.nextMarkerId);
+    pruneSelectedClipIds();
     recomputeTotalDuration();
     endResetModel();
 
@@ -477,6 +550,7 @@ void TimelineModel::applySnapshot(const Snapshot& snap) {
     emit totalDurationChanged();
     emit selectedClipIdChanged();
     emit clipVisualPropsChanged();
+    emit markersChanged();
     emit undoRedoChanged();
     emit timelineChanged();
 }
@@ -885,7 +959,7 @@ int TimelineModel::addTextClipAt(
     pushUndoSnapshot(captureSnapshot());
     const int safeTrack = std::clamp(trackIndex, 0, static_cast<int>(tracks_.size()) - 1);
     const qint64 dur = std::max<qint64>(200, durationMs);
-    const qint64 startMs = resolveNonOverlappingStart(false, safeTrack, desiredStartMs, dur, -1);
+    const qint64 startMs = std::max<qint64>(0, desiredStartMs);
 
     const int row = static_cast<int>(clips_.size());
     beginInsertRows(QModelIndex(), row, row);
@@ -927,7 +1001,7 @@ int TimelineModel::addShapeClipAt(
     pushUndoSnapshot(captureSnapshot());
     const int safeTrack = 0;
     const qint64 dur = std::max<qint64>(200, durationMs);
-    const qint64 startMs = resolveNonOverlappingStart(false, safeTrack, desiredStartMs, dur, -1);
+    const qint64 startMs = std::max<qint64>(0, desiredStartMs);
 
     const int row = static_cast<int>(clips_.size());
     beginInsertRows(QModelIndex(), row, row);
@@ -962,6 +1036,125 @@ int TimelineModel::addShapeClipAt(
     setSelectedClipId(clip.id);
     emit timelineChanged();
     return clip.id;
+}
+
+int TimelineModel::addNullLayerAt(qint64 startMs, qint64 durationMs) {
+    pushUndoSnapshot(captureSnapshot());
+    const int safeTrack = 0;
+    const qint64 dur = std::max<qint64>(200, durationMs);
+    const qint64 resolvedStart = std::max<qint64>(0, startMs);
+
+    const int row = static_cast<int>(clips_.size());
+    beginInsertRows(QModelIndex(), row, row);
+
+    TimelineClip clip;
+    clip.id = nextClipId_++;
+    clip.trackIndex = safeTrack;
+    clip.sourcePath.clear();
+    clip.fileName = QStringLiteral("Null Object");
+    clip.startMs = resolvedStart;
+    clip.inMs = 0;
+    clip.outMs = dur;
+    clip.durationMs = dur;
+    clip.sourceDurationMs = std::max<qint64>(3600000, dur);
+    clip.aspectRatio = 16.0 / 9.0;
+    clip.isNull = true;
+    clip.isAudio = false;
+    clip.isText = false;
+    clip.isShape = false;
+    clip.layerOrder = nextLayerOrder();
+    clips_.push_back(clip);
+
+    recomputeTotalDuration();
+    endInsertRows();
+
+    emit countChanged();
+    emit totalDurationChanged();
+    setSelectedClipId(clip.id);
+    emit timelineChanged();
+    return clip.id;
+}
+
+int TimelineModel::addCameraLayerAt(qint64 startMs, qint64 durationMs) {
+    pushUndoSnapshot(captureSnapshot());
+    const int safeTrack = 0;
+    const qint64 dur = std::max<qint64>(200, durationMs);
+    const qint64 resolvedStart = std::max<qint64>(0, startMs);
+
+    const int row = static_cast<int>(clips_.size());
+    beginInsertRows(QModelIndex(), row, row);
+
+    TimelineClip clip;
+    clip.id = nextClipId_++;
+    clip.trackIndex = safeTrack;
+    clip.sourcePath.clear();
+    clip.fileName = QStringLiteral("Camera");
+    clip.startMs = resolvedStart;
+    clip.inMs = 0;
+    clip.outMs = dur;
+    clip.durationMs = dur;
+    clip.sourceDurationMs = std::max<qint64>(3600000, dur);
+    clip.aspectRatio = 16.0 / 9.0;
+    clip.isCamera = true;
+    clip.isAudio = false;
+    clip.isText = false;
+    clip.isShape = false;
+    clip.layerOrder = nextLayerOrder();
+    clips_.push_back(clip);
+
+    recomputeTotalDuration();
+    endInsertRows();
+
+    emit countChanged();
+    emit totalDurationChanged();
+    setSelectedClipId(clip.id);
+    emit timelineChanged();
+    return clip.id;
+}
+
+bool TimelineModel::setLayerParent(int clipId, int parentClipId) {
+    const int row = indexOfClip(clipId);
+    if (row < 0) return false;
+    TimelineClip& c = clips_[static_cast<size_t>(row)];
+    if (c.layerLocked || c.isAudio) return false;
+    const int targetParent = parentClipId < 0 ? -1 : parentClipId;
+    if (targetParent == clipId) return false;
+    if (c.parentClipId == targetParent) return false;
+    if (targetParent >= 0) {
+        int cursor = targetParent;
+        int depth = 0;
+        while (cursor >= 0) {
+            if (cursor == clipId) return false;
+            if (++depth > 8) return false;
+            const TimelineClip* up = clipById(cursor);
+            if (!up || up->isAudio) return false;
+            cursor = up->parentClipId;
+        }
+    }
+    pushUndoSnapshot(captureSnapshot());
+    c.parentClipId = targetParent;
+    emit dataChanged(index(row), index(row), {ParentClipIdRole});
+    emit clipVisualPropsChanged();
+    emit timelineChanged();
+    return true;
+}
+
+bool TimelineModel::setLayerMaskMode(int clipId, const QString& maskMode) {
+    const int row = indexOfClip(clipId);
+    if (row < 0) return false;
+    TimelineClip& c = clips_[static_cast<size_t>(row)];
+    if (c.layerLocked || c.isAudio || c.isNull || c.isCamera) return false;
+    if (maskMode != QStringLiteral("none") && maskMode != QStringLiteral("mask") &&
+        maskMode != QStringLiteral("exclude")) {
+        return false;
+    }
+    if (c.maskMode == maskMode) return false;
+    pushUndoSnapshot(captureSnapshot());
+    c.maskMode = maskMode;
+    emit dataChanged(index(row), index(row), {MaskModeRole});
+    emit clipVisualPropsChanged();
+    emit timelineChanged();
+    return true;
 }
 
 bool TimelineModel::moveClip(int clipId, int targetTrackIndex, qint64 targetStartMs) {
@@ -1254,6 +1447,16 @@ bool TimelineModel::rippleDeleteClip(int clipId) {
 
     for (size_t i = 0; i < clips_.size(); ++i) {
         for (const auto& r : removedClips) {
+            if (clips_[i].parentClipId == r.id) {
+                clips_[i].parentClipId = -1;
+                emit dataChanged(index(static_cast<int>(i)), index(static_cast<int>(i)), {ParentClipIdRole});
+                break;
+            }
+        }
+    }
+
+    for (size_t i = 0; i < clips_.size(); ++i) {
+        for (const auto& r : removedClips) {
             if (clips_[i].isAudio == r.isAudio && clips_[i].trackIndex == r.trackIndex &&
                 clips_[i].startMs > r.startMs) {
                 clips_[i].startMs = std::max<qint64>(0, clips_[i].startMs - r.durationMs);
@@ -1270,7 +1473,8 @@ bool TimelineModel::rippleDeleteClip(int clipId) {
     } else if (!clipById(selectedClipId_)) {
         setSelectedClipId(clips_[static_cast<size_t>(std::min(row, static_cast<int>(clips_.size()) - 1))].id);
     }
-
+    pruneSelectedClipIds();
+    emit selectedClipIdChanged();
     emit countChanged();
     emit totalDurationChanged();
     setPositionMs(positionMs_);
@@ -1450,6 +1654,43 @@ void TimelineModel::normalizeLayerOrders() {
     }
 }
 
+void TimelineModel::pruneSelectedClipIds() {
+    selectedClipIds_.erase(
+        std::remove_if(selectedClipIds_.begin(), selectedClipIds_.end(), [this](int id) {
+            return clipById(id) == nullptr;
+        }),
+        selectedClipIds_.end());
+    if (selectedClipId_ >= 0 && !clipById(selectedClipId_)) {
+        selectedClipId_ = selectedClipIds_.empty() ? -1 : selectedClipIds_.back();
+    } else if (selectedClipId_ >= 0 &&
+               std::find(selectedClipIds_.begin(), selectedClipIds_.end(), selectedClipId_) == selectedClipIds_.end()) {
+        selectedClipIds_.push_back(selectedClipId_);
+    } else if (selectedClipId_ < 0 && !selectedClipIds_.empty()) {
+        selectedClipId_ = selectedClipIds_.back();
+    }
+}
+
+QVariantList TimelineModel::selectedClipIdsVariant() const {
+    QVariantList out;
+    out.reserve(static_cast<qsizetype>(selectedClipIds_.size()));
+    for (const int id : selectedClipIds_) out.push_back(id);
+    return out;
+}
+
+QVariantList TimelineModel::markersVariant() const {
+    QVariantList out;
+    out.reserve(static_cast<qsizetype>(markers_.size()));
+    for (const auto& marker : markers_) {
+        QVariantMap item;
+        item.insert(QStringLiteral("id"), marker.id);
+        item.insert(QStringLiteral("timeMs"), static_cast<double>(marker.timeMs));
+        item.insert(QStringLiteral("label"), marker.label);
+        item.insert(QStringLiteral("color"), marker.color);
+        out.push_back(item);
+    }
+    return out;
+}
+
 QVariantList TimelineModel::orderedLayerIds() const {
     std::vector<std::pair<int, int>> ordered;
     ordered.reserve(clips_.size());
@@ -1508,6 +1749,84 @@ bool TimelineModel::setLayerOrderTo(int clipId, int targetVisualIndex) {
     }
     normalizeLayerOrders();
     emit dataChanged(index(0), index(static_cast<int>(clips_.size()) - 1), {LayerOrderRole});
+    emit clipVisualPropsChanged();
+    emit timelineChanged();
+    return true;
+}
+
+int TimelineModel::groupSelectedClips(bool asMaskGroup) {
+    pruneSelectedClipIds();
+    std::vector<int> targets;
+    targets.reserve(selectedClipIds_.size());
+    for (const int id : selectedClipIds_) {
+        const int idx = indexOfClip(id);
+        if (idx >= 0 && !clips_[static_cast<size_t>(idx)].layerLocked) {
+            targets.push_back(id);
+        }
+    }
+    if (targets.size() < 2) return 0;
+
+    pushUndoSnapshot(captureSnapshot());
+    const int gid = nextGroupId_++;
+    int topVisualIdx = -1;
+    int bestOrder = -1;
+    for (const int id : targets) {
+        const int idx = indexOfClip(id);
+        if (idx < 0) continue;
+        TimelineClip& c = clips_[static_cast<size_t>(idx)];
+        c.groupId = gid;
+        c.groupMask = false;
+        if (asMaskGroup && !c.isAudio && !c.isNull && !c.isCamera && c.layerOrder >= bestOrder) {
+            bestOrder = c.layerOrder;
+            topVisualIdx = idx;
+        }
+    }
+    if (asMaskGroup && topVisualIdx >= 0) {
+        TimelineClip& top = clips_[static_cast<size_t>(topVisualIdx)];
+        top.groupMask = true;
+        if (top.maskMode == QStringLiteral("none")) {
+            top.maskMode = QStringLiteral("mask");
+        }
+    }
+    if (!clips_.empty()) {
+        emit dataChanged(
+            index(0),
+            index(static_cast<int>(clips_.size()) - 1),
+            {GroupIdRole, GroupMaskRole, MaskModeRole});
+    }
+    emit clipVisualPropsChanged();
+    emit timelineChanged();
+    return gid;
+}
+
+bool TimelineModel::ungroupSelectedClips() {
+    pruneSelectedClipIds();
+    std::vector<int> targetGroupIds;
+    for (const int id : selectedClipIds_) {
+        const TimelineClip* c = clipById(id);
+        if (c && c->groupId > 0 &&
+            std::find(targetGroupIds.begin(), targetGroupIds.end(), c->groupId) == targetGroupIds.end()) {
+            targetGroupIds.push_back(c->groupId);
+        }
+    }
+    if (targetGroupIds.empty()) return false;
+
+    pushUndoSnapshot(captureSnapshot());
+    for (auto& c : clips_) {
+        if (std::find(targetGroupIds.begin(), targetGroupIds.end(), c.groupId) != targetGroupIds.end()) {
+            c.groupId = 0;
+            if (c.groupMask) {
+                c.groupMask = false;
+                c.maskMode = QStringLiteral("none");
+            }
+        }
+    }
+    if (!clips_.empty()) {
+        emit dataChanged(
+            index(0),
+            index(static_cast<int>(clips_.size()) - 1),
+            {GroupIdRole, GroupMaskRole, MaskModeRole});
+    }
     emit clipVisualPropsChanged();
     emit timelineChanged();
     return true;
@@ -2226,6 +2545,76 @@ bool TimelineModel::updateLayerEffectParams(
     return true;
 }
 
+bool TimelineModel::replaceLayerEffects(
+    int clipId,
+    const std::vector<cernia::media::LayerEffect>& effects,
+    const std::unordered_map<std::string, std::vector<cernia::timeline::Keyframe>>& effectKeyframes) {
+    const int row = indexOfClip(clipId);
+    if (row < 0) return false;
+    TimelineClip& c = clips_[static_cast<size_t>(row)];
+    if (c.isAudio || c.isNull || c.isCamera) return false;
+
+    pushUndoSnapshot(captureSnapshot());
+    c.effects.clear();
+    for (auto it = c.keyframes.begin(); it != c.keyframes.end();) {
+        if (it->first.rfind("fx:", 0) == 0) it = c.keyframes.erase(it);
+        else ++it;
+    }
+    for (const auto& sourceEffect : effects) {
+        cernia::media::LayerEffect effect = sourceEffect;
+        const int oldId = effect.id;
+        effect.id = c.nextEffectId++;
+        c.effects.push_back(effect);
+        const std::string oldPrefix = "fx:" + std::to_string(oldId) + ":";
+        const std::string newPrefix = "fx:" + std::to_string(effect.id) + ":";
+        for (const char* suffix : { "p1", "p2" }) {
+            const auto trackIt = effectKeyframes.find(oldPrefix + suffix);
+            if (trackIt != effectKeyframes.end() && !trackIt->second.empty()) {
+                c.keyframes[newPrefix + suffix] = trackIt->second;
+            }
+        }
+    }
+    emit dataChanged(index(row), index(row), {KeyframeTimesRole, KeyframeEntriesRole});
+    emit clipVisualPropsChanged();
+    emit timelineChanged();
+    return true;
+}
+
+bool TimelineModel::applyLayerStyleFrom(int clipId, const TimelineClip& styleSource) {
+    const int row = indexOfClip(clipId);
+    if (row < 0) return false;
+    TimelineClip& c = clips_[static_cast<size_t>(row)];
+    if (c.isAudio || c.isNull || c.isCamera) return false;
+
+    pushUndoSnapshot(captureSnapshot());
+    c.fillMode = styleSource.fillMode;
+    c.fillEnabled = styleSource.fillEnabled;
+    c.textColor = styleSource.textColor;
+    c.fillColor2 = styleSource.fillColor2;
+    c.fillGradientType = styleSource.fillGradientType;
+    c.fillGradientAngle = styleSource.fillGradientAngle;
+    c.strokeEnabled = styleSource.strokeEnabled;
+    c.outlineColor = styleSource.outlineColor;
+    c.outlineWidth = styleSource.outlineWidth;
+    c.strokeStyle = styleSource.strokeStyle;
+    c.borderEnabled = styleSource.borderEnabled;
+    c.borderColor = styleSource.borderColor;
+    c.borderWidth = styleSource.borderWidth;
+    c.borderAlign = styleSource.borderAlign;
+    c.shadowEnabled = styleSource.shadowEnabled;
+    c.shadowColor = styleSource.shadowColor;
+    c.shadowAlpha = styleSource.shadowAlpha;
+    c.shadowBlur = styleSource.shadowBlur;
+    c.shadowOffsetX = styleSource.shadowOffsetX;
+    c.shadowOffsetY = styleSource.shadowOffsetY;
+    c.blendMode = styleSource.blendMode;
+    c.opacity = styleSource.opacity;
+    emit dataChanged(index(row), index(row));
+    emit clipVisualPropsChanged();
+    emit timelineChanged();
+    return true;
+}
+
 bool TimelineModel::fillLayerToCanvas(int clipId, int seqWidth, int seqHeight, bool stretch) {
     const int row = indexOfClip(clipId);
     if (row < 0 || seqWidth <= 0 || seqHeight <= 0) return false;
@@ -2440,6 +2829,167 @@ int TimelineModel::duplicateSelectedClip() {
     return pasteClipAt(pastePos);
 }
 
+void TimelineModel::toggleSelectClipId(int clipId) {
+    if (!clipById(clipId)) return;
+    const auto it = std::find(selectedClipIds_.begin(), selectedClipIds_.end(), clipId);
+    if (it != selectedClipIds_.end()) {
+        selectedClipIds_.erase(it);
+    } else {
+        selectedClipIds_.push_back(clipId);
+    }
+    selectedClipId_ = selectedClipIds_.empty() ? -1 : selectedClipIds_.back();
+    emit selectedClipIdChanged();
+}
+
+void TimelineModel::selectClipRangeTo(int clipId) {
+    if (!clipById(clipId)) return;
+    if (selectedClipId_ < 0 || !clipById(selectedClipId_)) {
+        setSelectedClipId(clipId);
+        return;
+    }
+    const QVariantList ordered = orderedLayerIds();
+    int anchorIndex = -1;
+    int targetIndex = -1;
+    for (int i = 0; i < ordered.size(); ++i) {
+        const int id = ordered[i].toInt();
+        if (id == selectedClipId_) anchorIndex = i;
+        if (id == clipId) targetIndex = i;
+    }
+    if (targetIndex < 0) return;
+    if (anchorIndex < 0) {
+        setSelectedClipId(clipId);
+        return;
+    }
+    const int lo = std::min(anchorIndex, targetIndex);
+    const int hi = std::max(anchorIndex, targetIndex);
+    selectedClipIds_.clear();
+    for (int i = lo; i <= hi; ++i) {
+        selectedClipIds_.push_back(ordered[i].toInt());
+    }
+    selectedClipId_ = clipId;
+    emit selectedClipIdChanged();
+}
+
+bool TimelineModel::isClipSelected(int clipId) const {
+    return std::find(selectedClipIds_.begin(), selectedClipIds_.end(), clipId) != selectedClipIds_.end();
+}
+
+int TimelineModel::removeSelectedClips() {
+    if (selectedClipIds_.empty()) return 0;
+    std::vector<int> removeIds;
+    auto addUniqueId = [&removeIds](int id) {
+        if (std::find(removeIds.begin(), removeIds.end(), id) == removeIds.end()) removeIds.push_back(id);
+    };
+    for (const int selectedId : selectedClipIds_) {
+        const TimelineClip* clip = clipById(selectedId);
+        if (!clip || clip->layerLocked) continue;
+        addUniqueId(clip->id);
+        if (clip->linkGroupId > 0) {
+            const int partnerIdx = partnerIndexOfClip(clip->id);
+            if (partnerIdx >= 0) addUniqueId(clips_[static_cast<size_t>(partnerIdx)].id);
+        }
+    }
+    if (removeIds.empty()) return 0;
+
+    pushUndoSnapshot(captureSnapshot());
+    std::vector<int> removeRows;
+    for (int i = 0; i < static_cast<int>(clips_.size()); ++i) {
+        if (std::find(removeIds.begin(), removeIds.end(), clips_[static_cast<size_t>(i)].id) != removeIds.end()) {
+            removeRows.push_back(i);
+        }
+    }
+    std::sort(removeRows.begin(), removeRows.end(), std::greater<int>());
+    for (const int r : removeRows) {
+        beginRemoveRows(QModelIndex(), r, r);
+        clips_.erase(clips_.begin() + r);
+        endRemoveRows();
+    }
+    for (size_t i = 0; i < clips_.size(); ++i) {
+        if (clips_[i].parentClipId >= 0 &&
+            std::find(removeIds.begin(), removeIds.end(), clips_[i].parentClipId) != removeIds.end()) {
+            clips_[i].parentClipId = -1;
+            emit dataChanged(index(static_cast<int>(i)), index(static_cast<int>(i)), {ParentClipIdRole});
+        }
+    }
+
+    selectedClipId_ = -1;
+    selectedClipIds_.clear();
+    recomputeTotalDuration();
+    if (clips_.empty()) setPlaying(false);
+    emit countChanged();
+    emit totalDurationChanged();
+    emit selectedClipIdChanged();
+    setPositionMs(positionMs_);
+    emit timelineChanged();
+    return static_cast<int>(removeIds.size());
+}
+
+int TimelineModel::duplicateSelectedClips() {
+    if (selectedClipIds_.empty()) return 0;
+    std::vector<int> sourceIds;
+    auto addUniqueSource = [&sourceIds](int id) {
+        if (std::find(sourceIds.begin(), sourceIds.end(), id) == sourceIds.end()) sourceIds.push_back(id);
+    };
+    for (const int selectedId : selectedClipIds_) {
+        const TimelineClip* clip = clipById(selectedId);
+        if (!clip) continue;
+        addUniqueSource(clip->id);
+        if (clip->linkGroupId > 0) {
+            const int partnerIdx = partnerIndexOfClip(clip->id);
+            if (partnerIdx >= 0) addUniqueSource(clips_[static_cast<size_t>(partnerIdx)].id);
+        }
+    }
+    if (sourceIds.empty()) return 0;
+
+    pushUndoSnapshot(captureSnapshot());
+    int baseOrder = nextLayerOrder();
+    std::unordered_map<int, int> groupMap;
+    std::vector<TimelineClip> copies;
+    copies.reserve(sourceIds.size());
+    std::vector<int> newIds;
+    newIds.reserve(sourceIds.size());
+    for (const int sourceId : sourceIds) {
+        const TimelineClip* source = clipById(sourceId);
+        if (!source) continue;
+        TimelineClip copy = *source;
+        copy.id = nextClipId_++;
+        copy.layerOrder = baseOrder++;
+        if (copy.linkGroupId > 0) {
+            auto it = groupMap.find(copy.linkGroupId);
+            if (it == groupMap.end()) {
+                const int newGroupId = nextLinkGroupId_++;
+                groupMap.emplace(copy.linkGroupId, newGroupId);
+                copy.linkGroupId = newGroupId;
+            } else {
+                copy.linkGroupId = it->second;
+            }
+        }
+        const int trackLimit = copy.isAudio
+            ? static_cast<int>(audioTracks_.size()) - 1
+            : static_cast<int>(tracks_.size()) - 1;
+        copy.trackIndex = std::clamp(copy.trackIndex, 0, trackLimit);
+        const qint64 desiredStart = source->startMs + source->durationMs;
+        copy.startMs = resolveNonOverlappingStart(copy.isAudio, copy.trackIndex, desiredStart, copy.durationMs, -1);
+        newIds.push_back(copy.id);
+        copies.push_back(std::move(copy));
+    }
+    if (copies.empty()) return 0;
+
+    const int row = static_cast<int>(clips_.size());
+    beginInsertRows(QModelIndex(), row, row + static_cast<int>(copies.size()) - 1);
+    for (auto& copy : copies) clips_.push_back(std::move(copy));
+    endInsertRows();
+
+    recomputeTotalDuration();
+    emit countChanged();
+    emit totalDurationChanged();
+    selectedClipIds_ = newIds;
+    selectedClipId_ = newIds.front();
+    emit selectedClipIdChanged();
+    emit timelineChanged();
+    return static_cast<int>(newIds.size());
+}
+
 bool TimelineModel::unlinkClip(int clipId) {
     const TimelineClip* clip = clipById(clipId);
     if (!clip || clip->linkGroupId <= 0) return false;
@@ -2515,6 +3065,90 @@ qint64 TimelineModel::nextClipEdgeMs(qint64 fromMs, int direction) const {
         if (e > fromMs) return e;
     }
     return totalDurationMs_;
+}
+
+bool TimelineModel::toggleMarkerAt(qint64 timeMs, qint64 toleranceMs) {
+    const qint64 tol = std::max<qint64>(0, toleranceMs);
+    for (size_t i = 0; i < markers_.size(); ++i) {
+        if (std::abs(markers_[i].timeMs - timeMs) <= tol) {
+            pushUndoSnapshot(captureSnapshot());
+            markers_.erase(markers_.begin() + static_cast<std::ptrdiff_t>(i));
+            emit markersChanged();
+            emit timelineChanged();
+            return true;
+        }
+    }
+    pushUndoSnapshot(captureSnapshot());
+    TimelineMarker marker;
+    marker.id = nextMarkerId_++;
+    marker.timeMs = std::max<qint64>(0, timeMs);
+    marker.label = QString();
+    marker.color = QStringLiteral("#ef4444");
+    const auto pos = std::lower_bound(markers_.begin(), markers_.end(), marker.timeMs,
+        [](const TimelineMarker& item, qint64 t) { return item.timeMs < t; });
+    markers_.insert(pos, marker);
+    emit markersChanged();
+    emit timelineChanged();
+    return true;
+}
+
+bool TimelineModel::removeMarkerById(int markerId) {
+    const auto it = std::find_if(markers_.begin(), markers_.end(), [markerId](const TimelineMarker& marker) {
+        return marker.id == markerId;
+    });
+    if (it == markers_.end()) return false;
+    pushUndoSnapshot(captureSnapshot());
+    markers_.erase(it);
+    emit markersChanged();
+    emit timelineChanged();
+    return true;
+}
+
+void TimelineModel::clearMarkers() {
+    if (markers_.empty()) return;
+    pushUndoSnapshot(captureSnapshot());
+    markers_.clear();
+    nextMarkerId_ = 1;
+    emit markersChanged();
+    emit timelineChanged();
+}
+
+qint64 TimelineModel::nextMarkerMs(qint64 fromMs, int direction) const {
+    if (direction < 0) {
+        qint64 best = -1;
+        for (const auto& marker : markers_) {
+            if (marker.timeMs < fromMs && (best < 0 || marker.timeMs > best)) best = marker.timeMs;
+        }
+        return best;
+    }
+    if (direction > 0) {
+        qint64 best = -1;
+        for (const auto& marker : markers_) {
+            if (marker.timeMs > fromMs && (best < 0 || marker.timeMs < best)) best = marker.timeMs;
+        }
+        return best;
+    }
+    return -1;
+}
+
+bool TimelineModel::hasMarkerNear(qint64 timeMs, qint64 toleranceMs) const {
+    const qint64 tol = std::max<qint64>(0, toleranceMs);
+    for (const auto& marker : markers_) {
+        if (std::abs(marker.timeMs - timeMs) <= tol) return true;
+    }
+    return false;
+}
+
+void TimelineModel::setMarkers(std::vector<TimelineMarker> markers) {
+    markers_ = std::move(markers);
+    std::sort(markers_.begin(), markers_.end(), [](const TimelineMarker& a, const TimelineMarker& b) {
+        if (a.timeMs != b.timeMs) return a.timeMs < b.timeMs;
+        return a.id < b.id;
+    });
+    int maxId = 0;
+    for (const auto& marker : markers_) maxId = std::max(maxId, marker.id);
+    nextMarkerId_ = maxId + 1;
+    emit markersChanged();
 }
 
 bool TimelineModel::toggleKeyframe(int clipId, const QString& propName, qint64 timelineMs) {
@@ -2768,9 +3402,10 @@ QVariantMap TimelineModel::snapStartMs(
     }
 
     std::vector<qint64> anchors;
-    anchors.reserve(clips_.size() * 2 + 2);
+    anchors.reserve(clips_.size() * 2 + markers_.size() + 2);
     anchors.push_back(0);
     if (positionMs_ > 0) anchors.push_back(positionMs_);
+    for (const auto& marker : markers_) anchors.push_back(marker.timeMs);
     for (const auto& c : clips_) {
         if (c.id == ignoreClipId) continue;
         anchors.push_back(c.startMs);
@@ -2814,11 +3449,23 @@ bool TimelineModel::removeClipById(int clipId) {
     const int partnerRow = removed.linkGroupId > 0 ? partnerIndexOfClip(clipId) : -1;
     std::vector<int> removeRows{ row };
     if (partnerRow >= 0) removeRows.push_back(partnerRow);
+    std::vector<int> removedIds{ removed.id };
+    if (partnerRow >= 0) removedIds.push_back(clips_[static_cast<size_t>(partnerRow)].id);
     std::sort(removeRows.begin(), removeRows.end(), std::greater<int>());
     for (const int r : removeRows) {
         beginRemoveRows(QModelIndex(), r, r);
         clips_.erase(clips_.begin() + r);
         endRemoveRows();
+    }
+
+    for (size_t i = 0; i < clips_.size(); ++i) {
+        for (const int removedId : removedIds) {
+            if (clips_[i].parentClipId == removedId) {
+                clips_[i].parentClipId = -1;
+                emit dataChanged(index(static_cast<int>(i)), index(static_cast<int>(i)), {ParentClipIdRole});
+                break;
+            }
+        }
     }
 
     recomputeTotalDuration();
@@ -2828,7 +3475,8 @@ bool TimelineModel::removeClipById(int clipId) {
     } else if (!clipById(selectedClipId_)) {
         setSelectedClipId(clips_[static_cast<size_t>(std::min(row, static_cast<int>(clips_.size()) - 1))].id);
     }
-
+    pruneSelectedClipIds();
+    emit selectedClipIdChanged();
     emit countChanged();
     emit totalDurationChanged();
     setPositionMs(positionMs_);
@@ -2852,26 +3500,39 @@ int TimelineModel::removeClipsBySourcePath(const QString& sourcePath) {
 
     pushUndoSnapshot(captureSnapshot());
     int removed = 0;
+    std::vector<int> removedIds;
     for (int i = static_cast<int>(clips_.size()) - 1; i >= 0; --i) {
         if (clips_[static_cast<size_t>(i)].isText || clips_[static_cast<size_t>(i)].isShape) continue;
         if (normalizePathKey(clips_[static_cast<size_t>(i)].sourcePath) == key) {
             const int clipId = clips_[static_cast<size_t>(i)].id;
+            removedIds.push_back(clipId);
             beginRemoveRows(QModelIndex(), i, i);
             clips_.erase(clips_.begin() + i);
             endRemoveRows();
-            if (selectedClipId_ == clipId) selectedClipId_ = -1;
             ++removed;
         }
     }
 
+    for (size_t i = 0; i < clips_.size(); ++i) {
+        for (const int removedId : removedIds) {
+            if (clips_[i].parentClipId == removedId) {
+                clips_[i].parentClipId = -1;
+                emit dataChanged(index(static_cast<int>(i)), index(static_cast<int>(i)), {ParentClipIdRole});
+                break;
+            }
+        }
+    }
+
     recomputeTotalDuration();
+    pruneSelectedClipIds();
     if (clips_.empty()) {
         setPlaying(false);
-        emit selectedClipIdChanged();
+        setSelectedClipId(-1);
     } else if (selectedClipId_ < 0) {
         setSelectedClipId(clips_.front().id);
     }
 
+    emit selectedClipIdChanged();
     emit countChanged();
     emit totalDurationChanged();
     setPositionMs(positionMs_);
@@ -2880,27 +3541,35 @@ int TimelineModel::removeClipsBySourcePath(const QString& sourcePath) {
 }
 
 void TimelineModel::clear() {
-    if (clips_.empty() && totalDurationMs_ == 0 && positionMs_ == 0 && selectedClipId_ == -1) {
+    if (clips_.empty() && totalDurationMs_ == 0 && positionMs_ == 0 && selectedClipId_ == -1 &&
+        selectedClipIds_.empty() && markers_.empty()) {
         setPlaying(false);
         return;
     }
+    const bool hadMarkers = !markers_.empty();
     pushUndoSnapshot(captureSnapshot());
     beginResetModel();
     clips_.clear();
     totalDurationMs_ = 0;
     endResetModel();
 
+    markers_.clear();
+    nextMarkerId_ = 1;
+    nextGroupId_ = 1;
     setPlaying(false);
     setSelectedClipId(-1);
     setPositionMs(0);
+    if (hadMarkers) emit markersChanged();
     emit countChanged();
     emit totalDurationChanged();
     emit timelineChanged();
 }
 
 void TimelineModel::setSelectedClipId(int clipId) {
-    if (selectedClipId_ == clipId) return;
+    const std::vector<int> next = clipId >= 0 ? std::vector<int>{ clipId } : std::vector<int>{};
+    if (selectedClipId_ == clipId && selectedClipIds_ == next) return;
     selectedClipId_ = clipId;
+    selectedClipIds_ = next;
     emit selectedClipIdChanged();
 }
 
@@ -2976,7 +3645,11 @@ void TimelineModel::loadProjectState(
     }
     nextClipId_ = std::max(nextClipId, maxId + 1);
     nextLinkGroupId_ = std::max(1, maxLinkGroupId + 1);
+    int maxGroupId = 0;
+    for (const auto& c : clips_) maxGroupId = std::max(maxGroupId, c.groupId);
+    nextGroupId_ = std::max(1, maxGroupId + 1);
     selectedClipId_ = -1;
+    selectedClipIds_.clear();
     isPlaying_ = false;
     undoStack_.clear();
     redoStack_.clear();
@@ -3075,7 +3748,7 @@ std::vector<ActiveClipLookup> TimelineModel::clipStackAtPosition(qint64 posMs) c
     }
 
     for (const auto& clip : clips_) {
-        if (clip.isAudio) continue;
+        if (clip.isAudio || clip.isNull || clip.isCamera) continue;
         if (clip.missing || !clip.layerVisible || !isTrackVisible(clip.trackIndex)) continue;
         if (probeMs >= clip.startMs && probeMs < clip.startMs + clip.durationMs) {
             const TimelineClip eval = evaluateClipAt(clip, probeMs);
@@ -3110,6 +3783,9 @@ std::vector<ActiveClipLookup> TimelineModel::clipStackAtPosition(qint64 posMs) c
             entry.flipH = eval.flipH;
             entry.flipV = eval.flipV;
             entry.blendMode = eval.blendMode;
+            entry.maskMode = eval.maskMode;
+            entry.groupId = clip.groupId;
+            entry.groupMask = clip.groupMask;
             stack.push_back(std::move(entry));
         }
     }
@@ -3120,6 +3796,21 @@ std::vector<ActiveClipLookup> TimelineModel::clipStackAtPosition(qint64 posMs) c
         return a.clipId < b.clipId;
     });
     return stack;
+}
+
+std::optional<TimelineClip> TimelineModel::activeCameraAtPosition(qint64 posMs) const {
+    if (clips_.empty() || totalDurationMs_ <= 0) return std::nullopt;
+    qint64 probeMs = std::clamp<qint64>(posMs, 0, totalDurationMs_);
+    if (probeMs >= totalDurationMs_) {
+        probeMs = std::max<qint64>(0, totalDurationMs_ - 1);
+    }
+    std::optional<TimelineClip> best;
+    for (const auto& clip : clips_) {
+        if (!clip.isCamera || !clip.layerVisible || !isTrackVisible(clip.trackIndex)) continue;
+        if (probeMs < clip.startMs || probeMs >= clip.startMs + clip.durationMs) continue;
+        if (!best || clip.layerOrder > best->layerOrder) best = clip;
+    }
+    return best;
 }
 
 const TimelineClip* TimelineModel::clipById(int clipId) const {

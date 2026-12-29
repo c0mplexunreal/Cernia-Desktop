@@ -104,6 +104,8 @@ class AppController final : public QObject {
 
     Q_PROPERTY(QString activePane READ activePane NOTIFY focusChanged)
     Q_PROPERTY(QString previewMode READ previewMode NOTIFY previewModeChanged)
+    Q_PROPERTY(QString previewQuality READ previewQuality WRITE setPreviewQuality NOTIFY previewQualityChanged)
+    Q_PROPERTY(double previewScale READ previewScale NOTIFY previewQualityChanged)
     Q_PROPERTY(QString previewErrorText READ previewErrorText NOTIFY previewStatusChanged)
     Q_PROPERTY(QString editTool READ editTool NOTIFY editToolChanged)
 
@@ -171,6 +173,12 @@ class AppController final : public QObject {
     Q_PROPERTY(double selectedClipShadowOffsetX READ selectedClipShadowOffsetX NOTIFY selectedClipInfoChanged)
     Q_PROPERTY(double selectedClipShadowOffsetY READ selectedClipShadowOffsetY NOTIFY selectedClipInfoChanged)
     Q_PROPERTY(QString selectedClipBlendMode READ selectedClipBlendMode NOTIFY selectedClipInfoChanged)
+    Q_PROPERTY(bool selectedClipIsNull READ selectedClipIsNull NOTIFY selectedClipInfoChanged)
+    Q_PROPERTY(bool selectedClipIsCamera READ selectedClipIsCamera NOTIFY selectedClipInfoChanged)
+    Q_PROPERTY(int selectedClipParentId READ selectedClipParentId NOTIFY selectedClipInfoChanged)
+    Q_PROPERTY(QString selectedClipMaskMode READ selectedClipMaskMode NOTIFY selectedClipInfoChanged)
+    Q_PROPERTY(int selectedClipGroupId READ selectedClipGroupId NOTIFY selectedClipInfoChanged)
+    Q_PROPERTY(QVariantList parentCandidateLayers READ parentCandidateLayers NOTIFY selectedClipInfoChanged)
     Q_PROPERTY(QVariantList selectedClipEffects READ selectedClipEffects NOTIFY selectedClipInfoChanged)
     Q_PROPERTY(bool selectedClipLayerVisible READ selectedClipLayerVisible NOTIFY selectedClipInfoChanged)
     Q_PROPERTY(bool selectedClipLayerLocked READ selectedClipLayerLocked NOTIFY selectedClipInfoChanged)
@@ -178,7 +186,12 @@ class AppController final : public QObject {
     Q_PROPERTY(int selectedClipNativeWidth READ selectedClipNativeWidth NOTIFY selectedClipInfoChanged)
     Q_PROPERTY(int selectedClipNativeHeight READ selectedClipNativeHeight NOTIFY selectedClipInfoChanged)
     Q_PROPERTY(QVariantList orderedLayerIds READ orderedLayerIds NOTIFY selectedClipInfoChanged)
+    Q_PROPERTY(QVariantMap selectedClipWorldTransform READ selectedClipWorldTransform NOTIFY selectedClipOverlayChanged)
+    Q_PROPERTY(QString selectedClipTypeName READ selectedClipTypeName NOTIFY selectedClipInfoChanged)
+    Q_PROPERTY(int selectedClipLayerNumber READ selectedClipLayerNumber NOTIFY selectedClipInfoChanged)
     Q_PROPERTY(bool hasCopiedEasing READ hasCopiedEasing NOTIFY selectedClipInfoChanged)
+    Q_PROPERTY(bool hasCopiedEffects READ hasCopiedEffects NOTIFY selectedClipInfoChanged)
+    Q_PROPERTY(bool hasCopiedStyle READ hasCopiedStyle NOTIFY selectedClipInfoChanged)
     Q_PROPERTY(int waveformRevision READ waveformRevision NOTIFY waveformRevisionChanged)
 
     Q_PROPERTY(qint64 positionMs READ positionMs NOTIFY playbackChanged)
@@ -245,6 +258,8 @@ public:
 
     QString activePane() const { return activePane_; }
     QString previewMode() const { return previewMode_; }
+    QString previewQuality() const { return previewQuality_; }
+    double previewScale() const;
     QString previewErrorText() const { return previewErrorText_; }
     QString editTool() const { return editTool_; }
 
@@ -312,6 +327,12 @@ public:
     double selectedClipShadowOffsetX() const;
     double selectedClipShadowOffsetY() const;
     QString selectedClipBlendMode() const;
+    bool selectedClipIsNull() const;
+    bool selectedClipIsCamera() const;
+    int selectedClipParentId() const;
+    QString selectedClipMaskMode() const;
+    int selectedClipGroupId() const;
+    QVariantList parentCandidateLayers() const;
     QVariantList selectedClipEffects() const;
     bool selectedClipLayerVisible() const;
     bool selectedClipLayerLocked() const;
@@ -319,8 +340,13 @@ public:
     int selectedClipNativeWidth();
     int selectedClipNativeHeight();
     QVariantList orderedLayerIds() const;
+    QVariantMap selectedClipWorldTransform() const;
+    QString selectedClipTypeName() const;
+    int selectedClipLayerNumber() const;
     int waveformRevision() const { return waveformRevision_; }
     bool hasCopiedEasing() const { return !copiedEasing_.isEmpty(); }
+    bool hasCopiedEffects() const { return !copiedEffects_.empty(); }
+    bool hasCopiedStyle() const { return copiedLayerStyle_.has_value(); }
 
     qint64 positionMs() const;
     QString positionText() const;
@@ -370,6 +396,7 @@ public:
 
     Q_INVOKABLE void setActivePane(const QString& pane);
     Q_INVOKABLE void setPreviewMode(const QString& mode);
+    Q_INVOKABLE void setPreviewQuality(const QString& quality);
     Q_INVOKABLE void setEditTool(const QString& tool);
     Q_INVOKABLE void deleteActiveSelection();
     Q_INVOKABLE void rippleDeleteSelected();
@@ -378,6 +405,7 @@ public:
     Q_INVOKABLE void copySelectedClip();
     Q_INVOKABLE void pasteAtPlayhead();
     Q_INVOKABLE void duplicateSelectedClip();
+    Q_INVOKABLE void selectTimelineLayer(int clipId, bool ctrlHeld, bool shiftHeld);
 
     Q_INVOKABLE void openFileUrl(const QUrl& fileUrl);
     Q_INVOKABLE void openFilePath(const QString& localPath);
@@ -404,6 +432,12 @@ public:
     Q_INVOKABLE int addTextClipAtPlayhead(const QString& initialText = QStringLiteral("Title"));
     Q_INVOKABLE void setSelectedClipText(const QString& textContent, const QString& fontFamily, int fontSize, bool fontBold, const QString& textColor, const QString& outlineColor, int outlineWidth, const QString& bgColor, int textAlign, bool recordUndo = true);
     Q_INVOKABLE int addShapeClipAtPlayhead(const QString& shapeType = QStringLiteral("roundedRect"));
+    Q_INVOKABLE int addNullLayerAtPlayhead();
+    Q_INVOKABLE int addCameraLayerAtPlayhead();
+    Q_INVOKABLE bool setSelectedLayerParent(int parentClipId);
+    Q_INVOKABLE bool setSelectedLayerMaskMode(const QString& maskMode);
+    Q_INVOKABLE int groupSelectedLayers(bool asMaskGroup = false);
+    Q_INVOKABLE bool ungroupSelectedLayers();
     Q_INVOKABLE bool moveLayerOrder(int clipId, int delta);
     Q_INVOKABLE bool setLayerOrderTo(int clipId, int targetVisualIndex);
     Q_INVOKABLE bool setLayerVisible(int clipId, bool visible);
@@ -457,6 +491,14 @@ public:
     Q_INVOKABLE bool copyKeyframeEasing(const QString& propName);
     Q_INVOKABLE bool pasteKeyframeEasing(const QString& propName);
     Q_INVOKABLE bool pasteKeyframeEasingToAll(const QString& propName);
+    Q_INVOKABLE bool copySelectedEffects();
+    Q_INVOKABLE bool pasteEffectsToSelected();
+    Q_INVOKABLE bool copySelectedLayerStyle();
+    Q_INVOKABLE bool pasteLayerStyleToSelected();
+    Q_INVOKABLE bool toggleMarkerAtPlayhead();
+    Q_INVOKABLE bool removeMarkerById(int markerId);
+    Q_INVOKABLE void jumpToPrevMarker();
+    Q_INVOKABLE void jumpToNextMarker();
     Q_INVOKABLE QVariantList evalEasingPreview(
         const QString& easeType,
         double x1,
@@ -505,6 +547,7 @@ signals:
     void filmstripRevisionChanged();
     void focusChanged();
     void previewModeChanged();
+    void previewQualityChanged();
     void previewStatusChanged();
     void editToolChanged();
     void mediaBinChanged();
@@ -535,11 +578,13 @@ private:
         std::vector<cernia::media::LayerEffect> effects;
         cernia::media::LayerStyleSpec style;
         double styleScaleFactor = 1.0;
+        double previewScale = 1.0;
         QImage image;
         uint64_t outFrameId = 0;
     };
 
     cernia::media::FrameDecoder& ensureClipDecoder(int key);
+    QImage cachedStaticImage(const QString& sourcePath);
     const CachedTextFrame& ensureVectorFrame(const TimelineClip& clip);
     std::optional<TimelineClip> evaluatedSelectedClip() const;
     int ensureBinEntry(const QString& localPath, bool selectAdded);
@@ -602,11 +647,15 @@ private:
 
     QString activePane_ = QStringLiteral("mediaBin");
     QString previewMode_ = QStringLiteral("source");
+    QString previewQuality_ = QStringLiteral("full");
     QString previewErrorText_;
     QString editTool_ = QStringLiteral("select");
 
     std::vector<MediaBinEntry> mediaBin_;
     QVariantMap copiedEasing_;
+    std::vector<cernia::media::LayerEffect> copiedEffects_;
+    std::unordered_map<std::string, std::vector<cernia::timeline::Keyframe>> copiedEffectKeyframes_;
+    std::optional<TimelineClip> copiedLayerStyle_;
     int nextThumbId_ = 1;
     int selectedBinIndex_ = -1;
     ThumbnailImageProvider* thumbnailProvider_ = nullptr; // non-owning; owned by QQmlEngine
@@ -625,6 +674,7 @@ private:
     std::unordered_map<int, CachedTrackFrame> cachedClipFrames_;
     std::unordered_map<int, CachedTextFrame> cachedTextFrames_;
     std::unordered_map<int, CachedEffectFrame> cachedEffectFrames_;
+    std::unordered_map<QString, QImage> cachedStaticImages_;
     std::unique_ptr<cernia::exporter::ExportCompositor> previewBlendCompositor_;
     int previewBlendSeqWidth_ = 0;
     int previewBlendSeqHeight_ = 0;

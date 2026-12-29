@@ -35,6 +35,7 @@ add_library(cernia_core STATIC
     src/media/WaveformWorker.cpp
     src/media/TextRenderer.h
     src/media/TextRenderer.cpp
+    src/media/ParallelRows.h
     src/media/LayerEffectProcessor.h
     src/media/LayerEffectProcessor.cpp
     src/project/ProjectStore.h
@@ -81,6 +82,8 @@ qt_add_executable(cernia WIN32
     src/app/main.cpp
     src/app/AppController.h
     src/app/AppController.cpp
+    src/app/AppControllerProject.cpp
+    src/app/AppControllerInspector.cpp
     src/app/ExportController.h
     src/app/ExportController.cpp
     src/render/VideoPreviewItem.h
@@ -117,6 +120,13 @@ qt_add_qml_module(cernia
         qml/components/EasingCurvePopover.qml
         qml/components/RotationDial.qml
         qml/components/EffectBrowserDialog.qml
+        qml/components/inspector/FillTab.qml
+        qml/components/inspector/BorderTab.qml
+        qml/components/inspector/BlendTab.qml
+        qml/components/inspector/MoveTab.qml
+        qml/components/inspector/EditTab.qml
+        qml/components/inspector/EffectsTab.qml
+        qml/components/inspector/SpeedTab.qml
     RESOURCES
         qml/theme/qmldir
         resources/icons/cernia_logo.svg
@@ -146,6 +156,7 @@ qt_add_qml_module(cernia
         resources/icons/ic_help.svg
         resources/icons/ic_reset.svg
         resources/icons/ic_magnet.svg
+        resources/icons/ic_bookmark.svg
         resources/icons/ic_media.svg
         resources/icons/ic_sliders.svg
         resources/icons/ic_settings.svg
@@ -173,6 +184,9 @@ qt_add_qml_module(cernia
         resources/icons/ic_steps.svg
         resources/icons/ic_text.svg
         resources/icons/ic_video.svg
+        resources/icons/ic_link.svg
+        resources/icons/ic_null.svg
+        resources/icons/ic_camera.svg
         resources/icons/ic_rotate.svg
         resources/icons/ic_scale.svg
         resources/icons/ic_pivot.svg

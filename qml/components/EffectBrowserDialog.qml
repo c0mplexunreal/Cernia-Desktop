@@ -180,19 +180,31 @@ Popup {
             color: Theme.borderSubtle
         }
 
-        ScrollView {
+        Flickable {
             id: effectScroll
             Layout.fillWidth: true
             Layout.fillHeight: true
             Layout.topMargin: 12
             clip: true
-            contentWidth: availableWidth
-            ScrollBar.vertical.policy: ScrollBar.AsNeeded
+            contentWidth: width
+            contentHeight: effectContent.implicitHeight + 24
+            boundsBehavior: Flickable.StopAtBounds
+
+            ScrollBar.vertical: ScrollBar {
+                policy: ScrollBar.AsNeeded
+                width: 6
+                contentItem: Rectangle {
+                    radius: 3
+                    color: parent.pressed || parent.hovered ? Theme.scrollThumbHover : Theme.scrollThumb
+                }
+                background: Item {}
+            }
 
             ColumnLayout {
                 id: effectContent
                 x: 16
-                width: effectScroll.availableWidth - 32
+                y: 4
+                width: Math.max(160, effectScroll.width - 32)
                 spacing: 12
 
                 GridLayout {

@@ -1,5 +1,7 @@
 #include "media/LayerEffectProcessor.h"
 
+#include "media/ParallelRows.h"
+
 #include <QBrush>
 #include <QColor>
 #include <QLinearGradient>
@@ -21,48 +23,56 @@ void blurHorizontal(const QImage& src, QImage& dst, int radius) {
     const int width = src.width();
     const int height = src.height();
     const int window = radius * 2 + 1;
-    for (int y = 0; y < height; ++y) {
-        const uchar* in = src.constScanLine(y);
-        uchar* out = dst.scanLine(y);
-        int sum[4] = { 0, 0, 0, 0 };
-        for (int dx = -radius; dx <= radius; ++dx) {
-            const int x = std::clamp(dx, 0, width - 1);
-            for (int c = 0; c < 4; ++c) sum[c] += in[x * 4 + c];
-        }
-        for (int x = 0; x < width; ++x) {
-            for (int c = 0; c < 4; ++c) {
-                out[x * 4 + c] = static_cast<uchar>(sum[c] / window);
-                const int addX = std::clamp(x + radius + 1, 0, width - 1);
-                const int removeX = std::clamp(x - radius, 0, width - 1);
-                sum[c] += static_cast<int>(in[addX * 4 + c]) - static_cast<int>(in[removeX * 4 + c]);
+    uchar* dstBits = dst.bits();
+    const int dstBpl = dst.bytesPerLine();
+    parallelForRows(height, [&](int y0, int y1) {
+        for (int y = y0; y < y1; ++y) {
+            const uchar* in = src.constScanLine(y);
+            uchar* out = dstBits + static_cast<size_t>(y) * dstBpl;
+            int sum[4] = { 0, 0, 0, 0 };
+            for (int dx = -radius; dx <= radius; ++dx) {
+                const int x = std::clamp(dx, 0, width - 1);
+                for (int c = 0; c < 4; ++c) sum[c] += in[x * 4 + c];
+            }
+            for (int x = 0; x < width; ++x) {
+                for (int c = 0; c < 4; ++c) {
+                    out[x * 4 + c] = static_cast<uchar>(sum[c] / window);
+                    const int addX = std::clamp(x + radius + 1, 0, width - 1);
+                    const int removeX = std::clamp(x - radius, 0, width - 1);
+                    sum[c] += static_cast<int>(in[addX * 4 + c]) - static_cast<int>(in[removeX * 4 + c]);
+                }
             }
         }
-    }
+    });
 }
 
 void blurVertical(const QImage& src, QImage& dst, int radius) {
     const int width = src.width();
     const int height = src.height();
     const int window = radius * 2 + 1;
-    for (int x = 0; x < width; ++x) {
-        int sum[4] = { 0, 0, 0, 0 };
-        for (int dy = -radius; dy <= radius; ++dy) {
-            const int y = std::clamp(dy, 0, height - 1);
-            const uchar* in = src.constScanLine(y);
-            for (int c = 0; c < 4; ++c) sum[c] += in[x * 4 + c];
-        }
-        for (int y = 0; y < height; ++y) {
-            const int addY = std::clamp(y + radius + 1, 0, height - 1);
-            const int removeY = std::clamp(y - radius, 0, height - 1);
-            const uchar* addRow = src.constScanLine(addY);
-            const uchar* removeRow = src.constScanLine(removeY);
-            uchar* out = dst.scanLine(y);
-            for (int c = 0; c < 4; ++c) {
-                out[x * 4 + c] = static_cast<uchar>(sum[c] / window);
-                sum[c] += static_cast<int>(addRow[x * 4 + c]) - static_cast<int>(removeRow[x * 4 + c]);
+    uchar* dstBits = dst.bits();
+    const int dstBpl = dst.bytesPerLine();
+    parallelForRows(width, [&](int x0, int x1) {
+        for (int x = x0; x < x1; ++x) {
+            int sum[4] = { 0, 0, 0, 0 };
+            for (int dy = -radius; dy <= radius; ++dy) {
+                const int y = std::clamp(dy, 0, height - 1);
+                const uchar* in = src.constScanLine(y);
+                for (int c = 0; c < 4; ++c) sum[c] += in[x * 4 + c];
+            }
+            for (int y = 0; y < height; ++y) {
+                const int addY = std::clamp(y + radius + 1, 0, height - 1);
+                const int removeY = std::clamp(y - radius, 0, height - 1);
+                const uchar* addRow = src.constScanLine(addY);
+                const uchar* removeRow = src.constScanLine(removeY);
+                uchar* out = dstBits + static_cast<size_t>(y) * dstBpl;
+                for (int c = 0; c < 4; ++c) {
+                    out[x * 4 + c] = static_cast<uchar>(sum[c] / window);
+                    sum[c] += static_cast<int>(addRow[x * 4 + c]) - static_cast<int>(removeRow[x * 4 + c]);
+                }
             }
         }
-    }
+    });
 }
 
 void gaussianBlur(QImage& image, int radius) {
@@ -81,15 +91,20 @@ void brightnessContrast(QImage& image, double brightness, double contrast) {
         const double value = std::clamp((normalized - 0.5) * factor + 0.5 + brightness, 0.0, 1.0);
         lut[i] = static_cast<uchar>(std::lround(value * 255.0));
     }
-    for (int y = 0; y < image.height(); ++y) {
-        uchar* pixels = image.scanLine(y);
-        for (int x = 0; x < image.width(); ++x) {
-            uchar* pixel = pixels + x * 4;
-            pixel[0] = lut[pixel[0]];
-            pixel[1] = lut[pixel[1]];
-            pixel[2] = lut[pixel[2]];
+    uchar* bits = image.bits();
+    const int bpl = image.bytesPerLine();
+    const int width = image.width();
+    parallelForRows(image.height(), [&](int y0, int y1) {
+        for (int y = y0; y < y1; ++y) {
+            uchar* pixels = bits + static_cast<size_t>(y) * bpl;
+            for (int x = 0; x < width; ++x) {
+                uchar* pixel = pixels + x * 4;
+                pixel[0] = lut[pixel[0]];
+                pixel[1] = lut[pixel[1]];
+                pixel[2] = lut[pixel[2]];
+            }
         }
-    }
+    });
 }
 
 void rgbToHsv(double r, double g, double b, double& h, double& s, double& v) {
@@ -128,21 +143,26 @@ void hsvToRgb(double h, double s, double v, uchar& r, uchar& g, uchar& b) {
 }
 
 void hueSaturation(QImage& image, double hueDeg, double satDelta) {
-    for (int y = 0; y < image.height(); ++y) {
-        uchar* pixels = image.scanLine(y);
-        for (int x = 0; x < image.width(); ++x) {
-            uchar* pixel = pixels + x * 4;
-            if (pixel[3] == 0) continue;
-            double h = 0.0;
-            double s = 0.0;
-            double v = 0.0;
-            rgbToHsv(pixel[0] / 255.0, pixel[1] / 255.0, pixel[2] / 255.0, h, s, v);
-            h = std::fmod(h + hueDeg, 360.0);
-            if (h < 0.0) h += 360.0;
-            s = std::clamp(s * (1.0 + satDelta), 0.0, 1.0);
-            hsvToRgb(h, s, v, pixel[0], pixel[1], pixel[2]);
+    uchar* bits = image.bits();
+    const int bpl = image.bytesPerLine();
+    const int width = image.width();
+    parallelForRows(image.height(), [&](int y0, int y1) {
+        for (int y = y0; y < y1; ++y) {
+            uchar* pixels = bits + static_cast<size_t>(y) * bpl;
+            for (int x = 0; x < width; ++x) {
+                uchar* pixel = pixels + x * 4;
+                if (pixel[3] == 0) continue;
+                double h = 0.0;
+                double s = 0.0;
+                double v = 0.0;
+                rgbToHsv(pixel[0] / 255.0, pixel[1] / 255.0, pixel[2] / 255.0, h, s, v);
+                h = std::fmod(h + hueDeg, 360.0);
+                if (h < 0.0) h += 360.0;
+                s = std::clamp(s * (1.0 + satDelta), 0.0, 1.0);
+                hsvToRgb(h, s, v, pixel[0], pixel[1], pixel[2]);
+            }
         }
-    }
+    });
 }
 
 void vignette(QImage& image, double size, double strength) {
@@ -150,22 +170,26 @@ void vignette(QImage& image, double size, double strength) {
     const int height = image.height();
     const double cx = std::max(0.5, (width - 1) * 0.5);
     const double cy = std::max(0.5, (height - 1) * 0.5);
-    for (int y = 0; y < height; ++y) {
-        const double dy = (y - cy) / cy;
-        uchar* pixels = image.scanLine(y);
-        for (int x = 0; x < width; ++x) {
-            const double dx = (x - cx) / cx;
-            const double distance = std::hypot(dx, dy);
-            if (distance <= size) continue;
-            const double t = std::clamp((distance - size) / (std::sqrt(2.0) - size), 0.0, 1.0);
-            const double falloff = t * t * (3.0 - 2.0 * t);
-            const double factor = 1.0 - strength * falloff;
-            uchar* pixel = pixels + x * 4;
-            for (int c = 0; c < 3; ++c) {
-                pixel[c] = static_cast<uchar>(std::lround(pixel[c] * factor));
+    uchar* bits = image.bits();
+    const int bpl = image.bytesPerLine();
+    parallelForRows(height, [&](int y0, int y1) {
+        for (int y = y0; y < y1; ++y) {
+            const double dy = (y - cy) / cy;
+            uchar* pixels = bits + static_cast<size_t>(y) * bpl;
+            for (int x = 0; x < width; ++x) {
+                const double dx = (x - cx) / cx;
+                const double distance = std::hypot(dx, dy);
+                if (distance <= size) continue;
+                const double t = std::clamp((distance - size) / (std::sqrt(2.0) - size), 0.0, 1.0);
+                const double falloff = t * t * (3.0 - 2.0 * t);
+                const double factor = 1.0 - strength * falloff;
+                uchar* pixel = pixels + x * 4;
+                for (int c = 0; c < 3; ++c) {
+                    pixel[c] = static_cast<uchar>(std::lround(pixel[c] * factor));
+                }
             }
         }
-    }
+    });
 }
 
 long long floorDiv(long long value, long long divisor) {
@@ -196,18 +220,22 @@ void tiles(QImage& image, double crop, bool mirror) {
         sourceY[static_cast<size_t>(y)] = rem;
     }
     QImage out(image.size(), image.format());
-    for (int y = 0; y < height; ++y) {
-        const uchar* src = image.constScanLine(sourceY[static_cast<size_t>(y)]);
-        uchar* dst = out.scanLine(y);
-        for (int x = 0; x < width; ++x) {
-            const uchar* pixel = src + sourceX[static_cast<size_t>(x)] * 4;
-            uchar* target = dst + x * 4;
-            target[0] = pixel[0];
-            target[1] = pixel[1];
-            target[2] = pixel[2];
-            target[3] = pixel[3];
+    uchar* outBits = out.bits();
+    const int outBpl = out.bytesPerLine();
+    parallelForRows(height, [&](int y0, int y1) {
+        for (int y = y0; y < y1; ++y) {
+            const uchar* src = image.constScanLine(sourceY[static_cast<size_t>(y)]);
+            uchar* dst = outBits + static_cast<size_t>(y) * outBpl;
+            for (int x = 0; x < width; ++x) {
+                const uchar* pixel = src + sourceX[static_cast<size_t>(x)] * 4;
+                uchar* target = dst + x * 4;
+                target[0] = pixel[0];
+                target[1] = pixel[1];
+                target[2] = pixel[2];
+                target[3] = pixel[3];
+            }
         }
-    }
+    });
     image = std::move(out);
 }
 
@@ -219,43 +247,53 @@ void exposureGamma(QImage& image, double exposure, double gamma) {
         const double linear = std::clamp(static_cast<double>(i) / 255.0 * gain, 0.0, 1.0);
         lut[i] = static_cast<uchar>(std::lround(std::pow(linear, invGamma) * 255.0));
     }
-    for (int y = 0; y < image.height(); ++y) {
-        uchar* pixels = image.scanLine(y);
-        for (int x = 0; x < image.width(); ++x) {
-            uchar* p = pixels + x * 4;
-            p[0] = lut[p[0]];
-            p[1] = lut[p[1]];
-            p[2] = lut[p[2]];
+    uchar* bits = image.bits();
+    const int bpl = image.bytesPerLine();
+    const int width = image.width();
+    parallelForRows(image.height(), [&](int y0, int y1) {
+        for (int y = y0; y < y1; ++y) {
+            uchar* pixels = bits + static_cast<size_t>(y) * bpl;
+            for (int x = 0; x < width; ++x) {
+                uchar* p = pixels + x * 4;
+                p[0] = lut[p[0]];
+                p[1] = lut[p[1]];
+                p[2] = lut[p[2]];
+            }
         }
-    }
+    });
 }
 
 void invertColor(QImage& image, double strength, bool preserveLuma) {
     const double alpha = std::clamp(strength, 0.0, 1.0);
-    for (int y = 0; y < image.height(); ++y) {
-        uchar* pixels = image.scanLine(y);
-        for (int x = 0; x < image.width(); ++x) {
-            uchar* p = pixels + x * 4;
-            if (p[3] == 0) continue;
-            const double r = p[0] / 255.0;
-            const double g = p[1] / 255.0;
-            const double b = p[2] / 255.0;
-            double ir = 1.0 - r;
-            double ig = 1.0 - g;
-            double ib = 1.0 - b;
-            if (preserveLuma) {
-                const double luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-                const double invLuma = 0.2126 * ir + 0.7152 * ig + 0.0722 * ib;
-                const double shift = luma - invLuma;
-                ir = std::clamp(ir + shift, 0.0, 1.0);
-                ig = std::clamp(ig + shift, 0.0, 1.0);
-                ib = std::clamp(ib + shift, 0.0, 1.0);
+    uchar* bits = image.bits();
+    const int bpl = image.bytesPerLine();
+    const int width = image.width();
+    parallelForRows(image.height(), [&](int y0, int y1) {
+        for (int y = y0; y < y1; ++y) {
+            uchar* pixels = bits + static_cast<size_t>(y) * bpl;
+            for (int x = 0; x < width; ++x) {
+                uchar* p = pixels + x * 4;
+                if (p[3] == 0) continue;
+                const double r = p[0] / 255.0;
+                const double g = p[1] / 255.0;
+                const double b = p[2] / 255.0;
+                double ir = 1.0 - r;
+                double ig = 1.0 - g;
+                double ib = 1.0 - b;
+                if (preserveLuma) {
+                    const double luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+                    const double invLuma = 0.2126 * ir + 0.7152 * ig + 0.0722 * ib;
+                    const double shift = luma - invLuma;
+                    ir = std::clamp(ir + shift, 0.0, 1.0);
+                    ig = std::clamp(ig + shift, 0.0, 1.0);
+                    ib = std::clamp(ib + shift, 0.0, 1.0);
+                }
+                p[0] = static_cast<uchar>(std::lround(std::clamp(r + (ir - r) * alpha, 0.0, 1.0) * 255.0));
+                p[1] = static_cast<uchar>(std::lround(std::clamp(g + (ig - g) * alpha, 0.0, 1.0) * 255.0));
+                p[2] = static_cast<uchar>(std::lround(std::clamp(b + (ib - b) * alpha, 0.0, 1.0) * 255.0));
             }
-            p[0] = static_cast<uchar>(std::lround(std::clamp(r + (ir - r) * alpha, 0.0, 1.0) * 255.0));
-            p[1] = static_cast<uchar>(std::lround(std::clamp(g + (ig - g) * alpha, 0.0, 1.0) * 255.0));
-            p[2] = static_cast<uchar>(std::lround(std::clamp(b + (ib - b) * alpha, 0.0, 1.0) * 255.0));
         }
-    }
+    });
 }
 
 void edgeGlow(QImage& image, double strength, double threshold) {
@@ -276,23 +314,27 @@ void edgeGlow(QImage& image, double strength, double threshold) {
                     std::clamp(x, 0, width - 1)];
     };
     const double thresh = std::clamp(threshold, 0.0, 1.0);
-    for (int y = 0; y < height; ++y) {
-        uchar* pixels = image.scanLine(y);
-        for (int x = 0; x < width; ++x) {
-            const double gx = -sample(x - 1, y - 1) - 2.0 * sample(x - 1, y) - sample(x - 1, y + 1)
-                + sample(x + 1, y - 1) + 2.0 * sample(x + 1, y) + sample(x + 1, y + 1);
-            const double gy = -sample(x - 1, y - 1) - 2.0 * sample(x, y - 1) - sample(x + 1, y - 1)
-                + sample(x - 1, y + 1) + 2.0 * sample(x, y + 1) + sample(x + 1, y + 1);
-            const double magnitude = std::hypot(gx, gy) / 4.0;
-            if (magnitude <= thresh) continue;
-            const double amount = std::clamp(
-                (magnitude - thresh) / std::max(0.05, 1.0 - thresh) * strength, 0.0, 1.0);
-            uchar* p = pixels + x * 4;
-            for (int c = 0; c < 3; ++c) {
-                p[c] = static_cast<uchar>(std::lround(p[c] + (255 - p[c]) * amount));
+    uchar* bits = image.bits();
+    const int bpl = image.bytesPerLine();
+    parallelForRows(height, [&](int y0, int y1) {
+        for (int y = y0; y < y1; ++y) {
+            uchar* pixels = bits + static_cast<size_t>(y) * bpl;
+            for (int x = 0; x < width; ++x) {
+                const double gx = -sample(x - 1, y - 1) - 2.0 * sample(x - 1, y) - sample(x - 1, y + 1)
+                    + sample(x + 1, y - 1) + 2.0 * sample(x + 1, y) + sample(x + 1, y + 1);
+                const double gy = -sample(x - 1, y - 1) - 2.0 * sample(x, y - 1) - sample(x + 1, y - 1)
+                    + sample(x - 1, y + 1) + 2.0 * sample(x, y + 1) + sample(x + 1, y + 1);
+                const double magnitude = std::hypot(gx, gy) / 4.0;
+                if (magnitude <= thresh) continue;
+                const double amount = std::clamp(
+                    (magnitude - thresh) / std::max(0.05, 1.0 - thresh) * strength, 0.0, 1.0);
+                uchar* p = pixels + x * 4;
+                for (int c = 0; c < 3; ++c) {
+                    p[c] = static_cast<uchar>(std::lround(p[c] + (255 - p[c]) * amount));
+                }
             }
         }
-    }
+    });
 }
 
 void directionalBlur(QImage& image, double length, double angleDeg, double scale) {
@@ -303,21 +345,25 @@ void directionalBlur(QImage& image, double length, double angleDeg, double scale
     const int width = image.width();
     const int height = image.height();
     QImage out(image.size(), image.format());
-    for (int y = 0; y < height; ++y) {
-        uchar* dst = out.scanLine(y);
-        for (int x = 0; x < width; ++x) {
-            int sum[4] = { 0, 0, 0, 0 };
-            for (int tap = 0; tap < 9; ++tap) {
-                const double t = (tap - 4) / 4.0;
-                const int sx = std::clamp(static_cast<int>(std::lround(x + dx * t)), 0, width - 1);
-                const int sy = std::clamp(static_cast<int>(std::lround(y + dy * t)), 0, height - 1);
-                const uchar* src = image.constScanLine(sy) + sx * 4;
-                for (int c = 0; c < 4; ++c) sum[c] += src[c];
+    uchar* outBits = out.bits();
+    const int outBpl = out.bytesPerLine();
+    parallelForRows(height, [&](int y0, int y1) {
+        for (int y = y0; y < y1; ++y) {
+            uchar* dst = outBits + static_cast<size_t>(y) * outBpl;
+            for (int x = 0; x < width; ++x) {
+                int sum[4] = { 0, 0, 0, 0 };
+                for (int tap = 0; tap < 9; ++tap) {
+                    const double t = (tap - 4) / 4.0;
+                    const int sx = std::clamp(static_cast<int>(std::lround(x + dx * t)), 0, width - 1);
+                    const int sy = std::clamp(static_cast<int>(std::lround(y + dy * t)), 0, height - 1);
+                    const uchar* src = image.constScanLine(sy) + sx * 4;
+                    for (int c = 0; c < 4; ++c) sum[c] += src[c];
+                }
+                uchar* p = dst + x * 4;
+                for (int c = 0; c < 4; ++c) p[c] = static_cast<uchar>(sum[c] / 9);
             }
-            uchar* p = dst + x * 4;
-            for (int c = 0; c < 4; ++c) p[c] = static_cast<uchar>(sum[c] / 9);
         }
-    }
+    });
     image = std::move(out);
 }
 
@@ -327,16 +373,20 @@ void waveWarp(QImage& image, double amplitude, double frequency, double scale) {
     const double amp = std::clamp(amplitude, 0.0, 60.0) * scale;
     const double freq = std::clamp(frequency, 0.0, 24.0);
     QImage out(image.size(), image.format());
-    for (int y = 0; y < height; ++y) {
-        const double dx = amp * std::sin(2.0 * 3.14159265358979323846 * freq * static_cast<double>(y) / std::max(1, height));
-        uchar* dst = out.scanLine(y);
-        for (int x = 0; x < width; ++x) {
-            const int sx = std::clamp(static_cast<int>(std::lround(x + dx)), 0, width - 1);
-            const uchar* src = image.constScanLine(y) + sx * 4;
-            uchar* p = dst + x * 4;
-            for (int c = 0; c < 4; ++c) p[c] = src[c];
+    uchar* outBits = out.bits();
+    const int outBpl = out.bytesPerLine();
+    parallelForRows(height, [&](int y0, int y1) {
+        for (int y = y0; y < y1; ++y) {
+            const double dx = amp * std::sin(2.0 * 3.14159265358979323846 * freq * static_cast<double>(y) / std::max(1, height));
+            uchar* dst = outBits + static_cast<size_t>(y) * outBpl;
+            for (int x = 0; x < width; ++x) {
+                const int sx = std::clamp(static_cast<int>(std::lround(x + dx)), 0, width - 1);
+                const uchar* src = image.constScanLine(y) + sx * 4;
+                uchar* p = dst + x * 4;
+                for (int c = 0; c < 4; ++c) p[c] = src[c];
+            }
         }
-    }
+    });
     image = std::move(out);
 }
 
@@ -348,27 +398,31 @@ void pinchBulge(QImage& image, double strength, double radius) {
     const double maxR = std::max(1.0, 0.5 * std::min(width, height));
     const double radiusPx = maxR * std::clamp(radius, 0.05, 1.0);
     QImage out(image.size(), image.format());
-    for (int y = 0; y < height; ++y) {
-        uchar* dst = out.scanLine(y);
-        for (int x = 0; x < width; ++x) {
-            const double ox = x - cx;
-            const double oy = y - cy;
-            const double dist = std::hypot(ox, oy);
-            double sx = x;
-            double sy = y;
-            if (dist < radiusPx && dist > 0.0) {
-                const double t = dist / radiusPx;
-                const double warp = 1.0 - strength * (1.0 - t * t);
-                sx = cx + ox * warp;
-                sy = cy + oy * warp;
+    uchar* outBits = out.bits();
+    const int outBpl = out.bytesPerLine();
+    parallelForRows(height, [&](int y0, int y1) {
+        for (int y = y0; y < y1; ++y) {
+            uchar* dst = outBits + static_cast<size_t>(y) * outBpl;
+            for (int x = 0; x < width; ++x) {
+                const double ox = x - cx;
+                const double oy = y - cy;
+                const double dist = std::hypot(ox, oy);
+                double sx = x;
+                double sy = y;
+                if (dist < radiusPx && dist > 0.0) {
+                    const double t = dist / radiusPx;
+                    const double warp = 1.0 - strength * (1.0 - t * t);
+                    sx = cx + ox * warp;
+                    sy = cy + oy * warp;
+                }
+                const int px = std::clamp(static_cast<int>(std::lround(sx)), 0, width - 1);
+                const int py = std::clamp(static_cast<int>(std::lround(sy)), 0, height - 1);
+                const uchar* src = image.constScanLine(py) + px * 4;
+                uchar* p = dst + x * 4;
+                for (int c = 0; c < 4; ++c) p[c] = src[c];
             }
-            const int px = std::clamp(static_cast<int>(std::lround(sx)), 0, width - 1);
-            const int py = std::clamp(static_cast<int>(std::lround(sy)), 0, height - 1);
-            const uchar* src = image.constScanLine(py) + px * 4;
-            uchar* p = dst + x * 4;
-            for (int c = 0; c < 4; ++c) p[c] = src[c];
         }
-    }
+    });
     image = std::move(out);
 }
 
@@ -381,24 +435,29 @@ uint32_t grainHash(uint32_t x, uint32_t y, uint32_t seed) {
 void noiseGrain(QImage& image, double amount, bool monochrome) {
     const double amp = std::clamp(amount, 0.0, 1.0) * 255.0;
     if (amp <= 0.0) return;
-    for (int y = 0; y < image.height(); ++y) {
-        uchar* pixels = image.scanLine(y);
-        for (int x = 0; x < image.width(); ++x) {
-            uchar* p = pixels + x * 4;
-            if (p[3] == 0) continue;
-            if (monochrome) {
-                const double n = ((grainHash(static_cast<uint32_t>(x), static_cast<uint32_t>(y), 1) & 0xffffu) / 65535.0 * 2.0 - 1.0) * amp;
-                for (int c = 0; c < 3; ++c) {
-                    p[c] = static_cast<uchar>(std::clamp(std::lround(p[c] + n), 0L, 255L));
-                }
-            } else {
-                for (int c = 0; c < 3; ++c) {
-                    const double n = ((grainHash(static_cast<uint32_t>(x), static_cast<uint32_t>(y), static_cast<uint32_t>(c + 2)) & 0xffffu) / 65535.0 * 2.0 - 1.0) * amp;
-                    p[c] = static_cast<uchar>(std::clamp(std::lround(p[c] + n), 0L, 255L));
+    uchar* bits = image.bits();
+    const int bpl = image.bytesPerLine();
+    const int width = image.width();
+    parallelForRows(image.height(), [&](int y0, int y1) {
+        for (int y = y0; y < y1; ++y) {
+            uchar* pixels = bits + static_cast<size_t>(y) * bpl;
+            for (int x = 0; x < width; ++x) {
+                uchar* p = pixels + x * 4;
+                if (p[3] == 0) continue;
+                if (monochrome) {
+                    const double n = ((grainHash(static_cast<uint32_t>(x), static_cast<uint32_t>(y), 1) & 0xffffu) / 65535.0 * 2.0 - 1.0) * amp;
+                    for (int c = 0; c < 3; ++c) {
+                        p[c] = static_cast<uchar>(std::clamp(std::lround(p[c] + n), 0L, 255L));
+                    }
+                } else {
+                    for (int c = 0; c < 3; ++c) {
+                        const double n = ((grainHash(static_cast<uint32_t>(x), static_cast<uint32_t>(y), static_cast<uint32_t>(c + 2)) & 0xffffu) / 65535.0 * 2.0 - 1.0) * amp;
+                        p[c] = static_cast<uchar>(std::clamp(std::lround(p[c] + n), 0L, 255L));
+                    }
                 }
             }
         }
-    }
+    });
 }
 
 void perspectiveTilt(QImage& image, double tiltX, double tiltY) {
@@ -406,44 +465,52 @@ void perspectiveTilt(QImage& image, double tiltX, double tiltY) {
     const int height = image.height();
     QImage out(image.size(), image.format());
     out.fill(Qt::transparent);
-    for (int y = 0; y < height; ++y) {
-        const double v = (y + 0.5) / height * 2.0 - 1.0;
-        uchar* dst = out.scanLine(y);
-        for (int x = 0; x < width; ++x) {
-            const double u = (x + 0.5) / width * 2.0 - 1.0;
-            const double denomX = 1.0 + tiltX * v;
-            const double denomY = 1.0 + tiltY * u;
-            if (std::abs(denomX) < 0.15 || std::abs(denomY) < 0.15) continue;
-            const double sx = (u / denomX + 1.0) * 0.5 * width - 0.5;
-            const double sy = (v / denomY + 1.0) * 0.5 * height - 0.5;
-            if (sx < 0.0 || sy < 0.0 || sx >= width - 0.5 || sy >= height - 0.5) continue;
-            const int px = std::clamp(static_cast<int>(std::lround(sx)), 0, width - 1);
-            const int py = std::clamp(static_cast<int>(std::lround(sy)), 0, height - 1);
-            const uchar* src = image.constScanLine(py) + px * 4;
-            uchar* p = dst + x * 4;
-            for (int c = 0; c < 4; ++c) p[c] = src[c];
+    uchar* outBits = out.bits();
+    const int outBpl = out.bytesPerLine();
+    parallelForRows(height, [&](int y0, int y1) {
+        for (int y = y0; y < y1; ++y) {
+            const double v = (y + 0.5) / height * 2.0 - 1.0;
+            uchar* dst = outBits + static_cast<size_t>(y) * outBpl;
+            for (int x = 0; x < width; ++x) {
+                const double u = (x + 0.5) / width * 2.0 - 1.0;
+                const double denomX = 1.0 + tiltX * v;
+                const double denomY = 1.0 + tiltY * u;
+                if (std::abs(denomX) < 0.15 || std::abs(denomY) < 0.15) continue;
+                const double sx = (u / denomX + 1.0) * 0.5 * width - 0.5;
+                const double sy = (v / denomY + 1.0) * 0.5 * height - 0.5;
+                if (sx < 0.0 || sy < 0.0 || sx >= width - 0.5 || sy >= height - 0.5) continue;
+                const int px = std::clamp(static_cast<int>(std::lround(sx)), 0, width - 1);
+                const int py = std::clamp(static_cast<int>(std::lround(sy)), 0, height - 1);
+                const uchar* src = image.constScanLine(py) + px * 4;
+                uchar* p = dst + x * 4;
+                for (int c = 0; c < 4; ++c) p[c] = src[c];
+            }
         }
-    }
+    });
     image = std::move(out);
 }
 
-void oscillateShift(QImage& image, double shiftX, double shiftY) {
+void oscillateShift(QImage& image, double shiftX, double shiftY, double scale) {
     const int width = image.width();
     const int height = image.height();
-    const int dx = static_cast<int>(std::lround(shiftX));
-    const int dy = static_cast<int>(std::lround(shiftY));
+    const int dx = static_cast<int>(std::lround(shiftX * scale));
+    const int dy = static_cast<int>(std::lround(shiftY * scale));
     QImage out(image.size(), image.format());
-    for (int y = 0; y < height; ++y) {
-        const int sy = ((y - dy) % height + height) % height;
-        const uchar* src = image.constScanLine(sy);
-        uchar* dst = out.scanLine(y);
-        for (int x = 0; x < width; ++x) {
-            const int sx = ((x - dx) % width + width) % width;
-            const uchar* p = src + sx * 4;
-            uchar* t = dst + x * 4;
-            for (int c = 0; c < 4; ++c) t[c] = p[c];
+    uchar* outBits = out.bits();
+    const int outBpl = out.bytesPerLine();
+    parallelForRows(height, [&](int y0, int y1) {
+        for (int y = y0; y < y1; ++y) {
+            const int sy = ((y - dy) % height + height) % height;
+            const uchar* src = image.constScanLine(sy);
+            uchar* dst = outBits + static_cast<size_t>(y) * outBpl;
+            for (int x = 0; x < width; ++x) {
+                const int sx = ((x - dx) % width + width) % width;
+                const uchar* p = src + sx * 4;
+                uchar* t = dst + x * 4;
+                for (int c = 0; c < 4; ++c) t[c] = p[c];
+            }
         }
-    }
+    });
     image = std::move(out);
 }
 
@@ -452,17 +519,21 @@ void mirrorRepeat(QImage& image, bool mirrorH, bool mirrorV) {
     const int height = image.height();
     if (!mirrorH && !mirrorV) return;
     QImage out(image.size(), image.format());
-    for (int y = 0; y < height; ++y) {
-        const int sy = (mirrorV && y >= height / 2) ? height - 1 - y : y;
-        const uchar* src = image.constScanLine(sy);
-        uchar* dst = out.scanLine(y);
-        for (int x = 0; x < width; ++x) {
-            const int sx = (mirrorH && x >= width / 2) ? width - 1 - x : x;
-            const uchar* p = src + sx * 4;
-            uchar* t = dst + x * 4;
-            for (int c = 0; c < 4; ++c) t[c] = p[c];
+    uchar* outBits = out.bits();
+    const int outBpl = out.bytesPerLine();
+    parallelForRows(height, [&](int y0, int y1) {
+        for (int y = y0; y < y1; ++y) {
+            const int sy = (mirrorV && y >= height / 2) ? height - 1 - y : y;
+            const uchar* src = image.constScanLine(sy);
+            uchar* dst = outBits + static_cast<size_t>(y) * outBpl;
+            for (int x = 0; x < width; ++x) {
+                const int sx = (mirrorH && x >= width / 2) ? width - 1 - x : x;
+                const uchar* p = src + sx * 4;
+                uchar* t = dst + x * 4;
+                for (int c = 0; c < 4; ++c) t[c] = p[c];
+            }
         }
-    }
+    });
     image = std::move(out);
 }
 
@@ -470,38 +541,48 @@ void chromaKey(QImage& image, double targetHue, double tolerance) {
     const double tol = std::clamp(tolerance, 0.0, 1.0);
     if (tol <= 0.0) return;
     const double inner = tol * 0.65;
-    for (int y = 0; y < image.height(); ++y) {
-        uchar* pixels = image.scanLine(y);
-        for (int x = 0; x < image.width(); ++x) {
-            uchar* p = pixels + x * 4;
-            if (p[3] == 0) continue;
-            double h = 0.0;
-            double s = 0.0;
-            double v = 0.0;
-            rgbToHsv(p[0] / 255.0, p[1] / 255.0, p[2] / 255.0, h, s, v);
-            if (s < 0.08) continue;
-            double hueDist = std::abs(h - targetHue);
-            if (hueDist > 180.0) hueDist = 360.0 - hueDist;
-            const double d = hueDist / 360.0;
-            if (d >= tol) continue;
-            const double factor = d <= inner ? 0.0 : std::clamp((d - inner) / (tol - inner), 0.0, 1.0);
-            p[3] = static_cast<uchar>(std::lround(p[3] * factor));
+    uchar* bits = image.bits();
+    const int bpl = image.bytesPerLine();
+    const int width = image.width();
+    parallelForRows(image.height(), [&](int y0, int y1) {
+        for (int y = y0; y < y1; ++y) {
+            uchar* pixels = bits + static_cast<size_t>(y) * bpl;
+            for (int x = 0; x < width; ++x) {
+                uchar* p = pixels + x * 4;
+                if (p[3] == 0) continue;
+                double h = 0.0;
+                double s = 0.0;
+                double v = 0.0;
+                rgbToHsv(p[0] / 255.0, p[1] / 255.0, p[2] / 255.0, h, s, v);
+                if (s < 0.08) continue;
+                double hueDist = std::abs(h - targetHue);
+                if (hueDist > 180.0) hueDist = 360.0 - hueDist;
+                const double d = hueDist / 360.0;
+                if (d >= tol) continue;
+                const double factor = d <= inner ? 0.0 : std::clamp((d - inner) / (tol - inner), 0.0, 1.0);
+                p[3] = static_cast<uchar>(std::lround(p[3] * factor));
+            }
         }
-    }
+    });
 }
 
 void alphaFade(QImage& image, double opacity, double lumaKey) {
     const double op = std::clamp(opacity, 0.0, 1.0);
     const double key = std::clamp(lumaKey, 0.0, 1.0);
-    for (int y = 0; y < image.height(); ++y) {
-        uchar* pixels = image.scanLine(y);
-        for (int x = 0; x < image.width(); ++x) {
-            uchar* p = pixels + x * 4;
-            const double luma = (0.2126 * p[0] + 0.7152 * p[1] + 0.0722 * p[2]) / 255.0;
-            const double factor = op * (1.0 - key * luma);
-            p[3] = static_cast<uchar>(std::lround(std::clamp(p[3] * factor, 0.0, 255.0)));
+    uchar* bits = image.bits();
+    const int bpl = image.bytesPerLine();
+    const int width = image.width();
+    parallelForRows(image.height(), [&](int y0, int y1) {
+        for (int y = y0; y < y1; ++y) {
+            uchar* pixels = bits + static_cast<size_t>(y) * bpl;
+            for (int x = 0; x < width; ++x) {
+                uchar* p = pixels + x * 4;
+                const double luma = (0.2126 * p[0] + 0.7152 * p[1] + 0.0722 * p[2]) / 255.0;
+                const double factor = op * (1.0 - key * luma);
+                p[3] = static_cast<uchar>(std::lround(std::clamp(p[3] * factor, 0.0, 255.0)));
+            }
         }
-    }
+    });
 }
 
 void outlineHighlight(QImage& image, double strength, double width, double scale) {
@@ -514,30 +595,34 @@ void outlineHighlight(QImage& image, double strength, double width, double scale
         if (x < 0 || y < 0 || x >= w || y >= h) return 0;
         return source.constScanLine(y)[x * 4 + 3];
     };
-    for (int y = 0; y < h; ++y) {
-        uchar* pixels = image.scanLine(y);
-        for (int x = 0; x < w; ++x) {
-            const int a = alphaAt(x, y);
-            const bool opaqueEdge = a > 128 && (
-                alphaAt(x - radius, y) < 128 || alphaAt(x + radius, y) < 128 ||
-                alphaAt(x, y - radius) < 128 || alphaAt(x, y + radius) < 128);
-            const bool transparentEdge = a <= 128 && (
-                alphaAt(x - radius, y) > 128 || alphaAt(x + radius, y) > 128 ||
-                alphaAt(x, y - radius) > 128 || alphaAt(x, y + radius) > 128);
-            if (!opaqueEdge && !transparentEdge) continue;
-            uchar* p = pixels + x * 4;
-            if (opaqueEdge) {
-                for (int c = 0; c < 3; ++c) {
-                    p[c] = static_cast<uchar>(std::lround(p[c] + (255 - p[c]) * alpha));
+    uchar* bits = image.bits();
+    const int bpl = image.bytesPerLine();
+    parallelForRows(h, [&](int y0, int y1) {
+        for (int y = y0; y < y1; ++y) {
+            uchar* pixels = bits + static_cast<size_t>(y) * bpl;
+            for (int x = 0; x < w; ++x) {
+                const int a = alphaAt(x, y);
+                const bool opaqueEdge = a > 128 && (
+                    alphaAt(x - radius, y) < 128 || alphaAt(x + radius, y) < 128 ||
+                    alphaAt(x, y - radius) < 128 || alphaAt(x, y + radius) < 128);
+                const bool transparentEdge = a <= 128 && (
+                    alphaAt(x - radius, y) > 128 || alphaAt(x + radius, y) > 128 ||
+                    alphaAt(x, y - radius) > 128 || alphaAt(x, y + radius) > 128);
+                if (!opaqueEdge && !transparentEdge) continue;
+                uchar* p = pixels + x * 4;
+                if (opaqueEdge) {
+                    for (int c = 0; c < 3; ++c) {
+                        p[c] = static_cast<uchar>(std::lround(p[c] + (255 - p[c]) * alpha));
+                    }
+                } else {
+                    p[0] = 255;
+                    p[1] = 255;
+                    p[2] = 255;
+                    p[3] = static_cast<uchar>(std::max(a, static_cast<int>(std::lround(alpha * 255.0))));
                 }
-            } else {
-                p[0] = 255;
-                p[1] = 255;
-                p[2] = 255;
-                p[3] = static_cast<uchar>(std::max(a, static_cast<int>(std::lround(alpha * 255.0))));
             }
         }
-    }
+    });
 }
 
 void pixelate(QImage& image, double blockSize, double mix, double scale) {
@@ -546,41 +631,55 @@ void pixelate(QImage& image, double blockSize, double mix, double scale) {
     const int block = std::max(1, static_cast<int>(std::lround(std::clamp(blockSize, 1.0, 128.0) * scale)));
     const double blend = std::clamp(mix, 0.0, 1.0);
     if (blend <= 0.0) return;
-    QImage out = image;
-    for (int by = 0; by < height; by += block) {
-        const int yEnd = std::min(height, by + block);
-        for (int bx = 0; bx < width; bx += block) {
-            const int xEnd = std::min(width, bx + block);
-            long long sum[4] = { 0, 0, 0, 0 };
-            int count = 0;
-            for (int y = by; y < yEnd; ++y) {
-                const uchar* src = image.constScanLine(y);
-                for (int x = bx; x < xEnd; ++x) {
-                    const uchar* p = src + x * 4;
-                    for (int c = 0; c < 4; ++c) sum[c] += p[c];
-                    ++count;
+    const int blockCols = (width + block - 1) / block;
+    const int blockRows = (height + block - 1) / block;
+    std::vector<double> averages(static_cast<size_t>(blockRows) * static_cast<size_t>(blockCols) * 4, 0.0);
+    parallelForRows(blockRows, [&](int br0, int br1) {
+        for (int br = br0; br < br1; ++br) {
+            const int by = br * block;
+            const int yEnd = std::min(height, by + block);
+            for (int bc = 0; bc < blockCols; ++bc) {
+                const int bx = bc * block;
+                const int xEnd = std::min(width, bx + block);
+                long long sum[4] = { 0, 0, 0, 0 };
+                int count = 0;
+                for (int y = by; y < yEnd; ++y) {
+                    const uchar* src = image.constScanLine(y);
+                    for (int x = bx; x < xEnd; ++x) {
+                        const uchar* p = src + x * 4;
+                        for (int c = 0; c < 4; ++c) sum[c] += p[c];
+                        ++count;
+                    }
                 }
-            }
-            if (count == 0) continue;
-            const double avg[4] = {
-                static_cast<double>(sum[0]) / count,
-                static_cast<double>(sum[1]) / count,
-                static_cast<double>(sum[2]) / count,
-                static_cast<double>(sum[3]) / count
-            };
-            for (int y = by; y < yEnd; ++y) {
-                const uchar* src = image.constScanLine(y);
-                uchar* dst = out.scanLine(y);
-                for (int x = bx; x < xEnd; ++x) {
-                    const uchar* p = src + x * 4;
-                    uchar* t = dst + x * 4;
+                const size_t base = (static_cast<size_t>(br) * static_cast<size_t>(blockCols) + static_cast<size_t>(bc)) * 4;
+                if (count > 0) {
                     for (int c = 0; c < 4; ++c) {
-                        t[c] = static_cast<uchar>(std::lround(p[c] + (avg[c] - p[c]) * blend));
+                        averages[base + static_cast<size_t>(c)] = static_cast<double>(sum[c]) / count;
                     }
                 }
             }
         }
-    }
+    });
+    QImage out = image;
+    uchar* outBits = out.bits();
+    const int outBpl = out.bytesPerLine();
+    parallelForRows(height, [&](int y0, int y1) {
+        for (int y = y0; y < y1; ++y) {
+            const int br = y / block;
+            const uchar* src = image.constScanLine(y);
+            uchar* dst = outBits + static_cast<size_t>(y) * outBpl;
+            for (int x = 0; x < width; ++x) {
+                const int bc = x / block;
+                const size_t base = (static_cast<size_t>(br) * static_cast<size_t>(blockCols) + static_cast<size_t>(bc)) * 4;
+                const uchar* p = src + x * 4;
+                uchar* t = dst + x * 4;
+                for (int c = 0; c < 4; ++c) {
+                    const double avg = averages[base + static_cast<size_t>(c)];
+                    t[c] = static_cast<uchar>(std::lround(p[c] + (avg - p[c]) * blend));
+                }
+            }
+        }
+    });
     image = std::move(out);
 }
 
@@ -593,21 +692,25 @@ void rgbSplit(QImage& image, double shift, double angleDeg, double scale) {
     const int width = image.width();
     const int height = image.height();
     QImage out(image.size(), image.format());
+    uchar* outBits = out.bits();
+    const int outBpl = out.bytesPerLine();
     const auto sample = [&](int x, int y, int channel) -> uchar {
         x = std::clamp(x, 0, width - 1);
         y = std::clamp(y, 0, height - 1);
         return image.constScanLine(y)[x * 4 + channel];
     };
-    for (int y = 0; y < height; ++y) {
-        uchar* dst = out.scanLine(y);
-        for (int x = 0; x < width; ++x) {
-            uchar* p = dst + x * 4;
-            p[0] = sample(x - dx, y - dy, 0);
-            p[1] = sample(x, y, 1);
-            p[2] = sample(x + dx, y + dy, 2);
-            p[3] = sample(x, y, 3);
+    parallelForRows(height, [&](int y0, int y1) {
+        for (int y = y0; y < y1; ++y) {
+            uchar* dst = outBits + static_cast<size_t>(y) * outBpl;
+            for (int x = 0; x < width; ++x) {
+                uchar* p = dst + x * 4;
+                p[0] = sample(x - dx, y - dy, 0);
+                p[1] = sample(x, y, 1);
+                p[2] = sample(x + dx, y + dy, 2);
+                p[3] = sample(x, y, 3);
+            }
         }
-    }
+    });
     image = std::move(out);
 }
 
@@ -620,14 +723,76 @@ void posterize(QImage& image, double levels, double mix) {
         const double q = std::round(static_cast<double>(i) / 255.0 * steps) / steps * 255.0;
         lut[i] = static_cast<uchar>(std::lround(std::clamp(q, 0.0, 255.0)));
     }
-    for (int y = 0; y < image.height(); ++y) {
-        uchar* pixels = image.scanLine(y);
-        for (int x = 0; x < image.width(); ++x) {
-            uchar* p = pixels + x * 4;
-            for (int c = 0; c < 3; ++c) {
-                const double q = lut[p[c]];
-                p[c] = static_cast<uchar>(std::lround(p[c] + (q - p[c]) * blend));
+    uchar* bits = image.bits();
+    const int bpl = image.bytesPerLine();
+    const int width = image.width();
+    parallelForRows(image.height(), [&](int y0, int y1) {
+        for (int y = y0; y < y1; ++y) {
+            uchar* pixels = bits + static_cast<size_t>(y) * bpl;
+            for (int x = 0; x < width; ++x) {
+                uchar* p = pixels + x * 4;
+                for (int c = 0; c < 3; ++c) {
+                    const double q = lut[p[c]];
+                    p[c] = static_cast<uchar>(std::lround(p[c] + (q - p[c]) * blend));
+                }
             }
+        }
+    });
+}
+
+void runEffectStack(QImage& image, const std::vector<LayerEffect>& effects, double scale) {
+    for (const LayerEffect& effect : effects) {
+        if (!effect.enabled) continue;
+        if (effect.type == QStringLiteral("gaussian_blur")) {
+            const int radius = std::clamp(static_cast<int>(std::lround(effect.param1 * scale)), 0, 40);
+            if (radius > 0) gaussianBlur(image, radius);
+        } else if (effect.type == QStringLiteral("brightness_contrast")) {
+            const double brightness = std::clamp(effect.param1, -1.0, 1.0);
+            const double contrast = std::clamp(effect.param2, -1.0, 1.0);
+            brightnessContrast(image, brightness, contrast);
+        } else if (effect.type == QStringLiteral("hue_saturation")) {
+            const double hueDeg = std::clamp(effect.param1, -180.0, 180.0);
+            const double satDelta = std::clamp(effect.param2, -1.0, 1.0);
+            hueSaturation(image, hueDeg, satDelta);
+        } else if (effect.type == QStringLiteral("vignette")) {
+            const double size = std::clamp(effect.param1, 0.1, 1.0);
+            const double strength = std::clamp(effect.param2, 0.0, 1.0);
+            vignette(image, size, strength);
+        } else if (effect.type == QStringLiteral("tiles")) {
+            const double crop = std::clamp(effect.param1, 1.0, 4.0);
+            tiles(image, crop, effect.param2 >= 0.5);
+        } else if (effect.type == QStringLiteral("exposure_gamma")) {
+            exposureGamma(image, std::clamp(effect.param1, -2.0, 2.0), std::clamp(effect.param2, 0.2, 3.0));
+        } else if (effect.type == QStringLiteral("invert_color")) {
+            invertColor(image, std::clamp(effect.param1, 0.0, 1.0), effect.param2 >= 0.5);
+        } else if (effect.type == QStringLiteral("edge_glow")) {
+            edgeGlow(image, std::clamp(effect.param1, 0.0, 2.0), std::clamp(effect.param2, 0.0, 1.0));
+        } else if (effect.type == QStringLiteral("directional_blur")) {
+            directionalBlur(image, std::clamp(effect.param1, 0.0, 40.0), effect.param2, scale);
+        } else if (effect.type == QStringLiteral("wave_warp")) {
+            waveWarp(image, std::clamp(effect.param1, 0.0, 60.0), std::clamp(effect.param2, 1.0, 20.0), scale);
+        } else if (effect.type == QStringLiteral("pinch_bulge")) {
+            pinchBulge(image, std::clamp(effect.param1, -1.0, 1.0), std::clamp(effect.param2, 0.1, 1.0));
+        } else if (effect.type == QStringLiteral("noise_grain")) {
+            noiseGrain(image, std::clamp(effect.param1, 0.0, 1.0), effect.param2 >= 0.5);
+        } else if (effect.type == QStringLiteral("perspective_tilt")) {
+            perspectiveTilt(image, std::clamp(effect.param1, -1.0, 1.0), std::clamp(effect.param2, -1.0, 1.0));
+        } else if (effect.type == QStringLiteral("oscillate_shift")) {
+            oscillateShift(image, std::clamp(effect.param1, -200.0, 200.0), std::clamp(effect.param2, -200.0, 200.0), scale);
+        } else if (effect.type == QStringLiteral("mirror_repeat")) {
+            mirrorRepeat(image, effect.param1 >= 0.5, effect.param2 >= 0.5);
+        } else if (effect.type == QStringLiteral("chroma_key")) {
+            chromaKey(image, effect.param1, std::clamp(effect.param2, 0.05, 0.6));
+        } else if (effect.type == QStringLiteral("alpha_fade")) {
+            alphaFade(image, std::clamp(effect.param1, 0.0, 1.0), std::clamp(effect.param2, 0.0, 1.0));
+        } else if (effect.type == QStringLiteral("outline_highlight")) {
+            outlineHighlight(image, std::clamp(effect.param1, 0.0, 1.0), std::clamp(effect.param2, 1.0, 10.0), scale);
+        } else if (effect.type == QStringLiteral("pixelate")) {
+            pixelate(image, std::clamp(effect.param1, 2.0, 64.0), std::clamp(effect.param2, 0.0, 1.0), scale);
+        } else if (effect.type == QStringLiteral("rgb_split")) {
+            rgbSplit(image, std::clamp(effect.param1, 0.0, 40.0), effect.param2, scale);
+        } else if (effect.type == QStringLiteral("posterize")) {
+            posterize(image, effect.param1, std::clamp(effect.param2, 0.0, 1.0));
         }
     }
 }
@@ -717,6 +882,10 @@ const std::vector<EffectMeta>& allEffectCatalog() {
           QStringLiteral("blur"), QStringLiteral("Streak blur along a chosen angle"),
           p(QStringLiteral("Length"), 0.0, 40.0, 12.0, 0.0, 1.0, 0, QStringLiteral("px")),
           true, p(QStringLiteral("Angle"), 0.0, 360.0, 0.0, 0.0, 1.0, 0, QStringLiteral("\u00B0")) },
+        { QStringLiteral("motion_blur"), QStringLiteral("Motion Blur"),
+          QStringLiteral("blur"), QStringLiteral("Velocity-based shutter blur from keyframe motion"),
+          p(QStringLiteral("Tune"), 0.0, 4.0, 1.0, 0.05, 1.0, 2, QStringLiteral("x")),
+          true, p(QStringLiteral("Samples"), 4.0, 16.0, 8.0, 2.0, 1.0, 0) },
         { QStringLiteral("tiles"), QStringLiteral("Tiles / Mirror"),
           QStringLiteral("distortion"), QStringLiteral("Tile and mirror the frame crop"),
           p(QStringLiteral("Crop"), 1.0, 4.0, 1.5, 0.0, 1.0, 2, QStringLiteral("x")),
@@ -818,61 +987,112 @@ QImage applyLayerEffects(const QImage& input, const std::vector<LayerEffect>& ef
             static_cast<double>(image.height()) / originalHeight);
     }
 
-    for (const LayerEffect& effect : effects) {
-        if (!effect.enabled) continue;
-        if (effect.type == QStringLiteral("gaussian_blur")) {
-            const int radius = std::clamp(static_cast<int>(std::lround(effect.param1 * scale)), 0, 40);
-            if (radius > 0) gaussianBlur(image, radius);
-        } else if (effect.type == QStringLiteral("brightness_contrast")) {
-            const double brightness = std::clamp(effect.param1, -1.0, 1.0);
-            const double contrast = std::clamp(effect.param2, -1.0, 1.0);
-            brightnessContrast(image, brightness, contrast);
-        } else if (effect.type == QStringLiteral("hue_saturation")) {
-            const double hueDeg = std::clamp(effect.param1, -180.0, 180.0);
-            const double satDelta = std::clamp(effect.param2, -1.0, 1.0);
-            hueSaturation(image, hueDeg, satDelta);
-        } else if (effect.type == QStringLiteral("vignette")) {
-            const double size = std::clamp(effect.param1, 0.1, 1.0);
-            const double strength = std::clamp(effect.param2, 0.0, 1.0);
-            vignette(image, size, strength);
-        } else if (effect.type == QStringLiteral("tiles")) {
-            const double crop = std::clamp(effect.param1, 1.0, 4.0);
-            tiles(image, crop, effect.param2 >= 0.5);
-        } else if (effect.type == QStringLiteral("exposure_gamma")) {
-            exposureGamma(image, std::clamp(effect.param1, -2.0, 2.0), std::clamp(effect.param2, 0.2, 3.0));
-        } else if (effect.type == QStringLiteral("invert_color")) {
-            invertColor(image, std::clamp(effect.param1, 0.0, 1.0), effect.param2 >= 0.5);
-        } else if (effect.type == QStringLiteral("edge_glow")) {
-            edgeGlow(image, std::clamp(effect.param1, 0.0, 2.0), std::clamp(effect.param2, 0.0, 1.0));
-        } else if (effect.type == QStringLiteral("directional_blur")) {
-            directionalBlur(image, std::clamp(effect.param1, 0.0, 40.0), effect.param2, scale);
-        } else if (effect.type == QStringLiteral("wave_warp")) {
-            waveWarp(image, std::clamp(effect.param1, 0.0, 60.0), std::clamp(effect.param2, 1.0, 20.0), scale);
-        } else if (effect.type == QStringLiteral("pinch_bulge")) {
-            pinchBulge(image, std::clamp(effect.param1, -1.0, 1.0), std::clamp(effect.param2, 0.1, 1.0));
-        } else if (effect.type == QStringLiteral("noise_grain")) {
-            noiseGrain(image, std::clamp(effect.param1, 0.0, 1.0), effect.param2 >= 0.5);
-        } else if (effect.type == QStringLiteral("perspective_tilt")) {
-            perspectiveTilt(image, std::clamp(effect.param1, -1.0, 1.0), std::clamp(effect.param2, -1.0, 1.0));
-        } else if (effect.type == QStringLiteral("oscillate_shift")) {
-            oscillateShift(image, std::clamp(effect.param1, -200.0, 200.0), std::clamp(effect.param2, -200.0, 200.0));
-        } else if (effect.type == QStringLiteral("mirror_repeat")) {
-            mirrorRepeat(image, effect.param1 >= 0.5, effect.param2 >= 0.5);
-        } else if (effect.type == QStringLiteral("chroma_key")) {
-            chromaKey(image, effect.param1, std::clamp(effect.param2, 0.05, 0.6));
-        } else if (effect.type == QStringLiteral("alpha_fade")) {
-            alphaFade(image, std::clamp(effect.param1, 0.0, 1.0), std::clamp(effect.param2, 0.0, 1.0));
-        } else if (effect.type == QStringLiteral("outline_highlight")) {
-            outlineHighlight(image, std::clamp(effect.param1, 0.0, 1.0), std::clamp(effect.param2, 1.0, 10.0), scale);
-        } else if (effect.type == QStringLiteral("pixelate")) {
-            pixelate(image, std::clamp(effect.param1, 2.0, 64.0), std::clamp(effect.param2, 0.0, 1.0), scale);
-        } else if (effect.type == QStringLiteral("rgb_split")) {
-            rgbSplit(image, std::clamp(effect.param1, 0.0, 40.0), effect.param2, scale);
-        } else if (effect.type == QStringLiteral("posterize")) {
-            posterize(image, effect.param1, std::clamp(effect.param2, 0.0, 1.0));
-        }
-    }
+    runEffectStack(image, effects, scale);
     return image;
+}
+
+QImage applyLayerEffectsScaled(const QImage& input, const std::vector<LayerEffect>& effects, double previewScale) {
+    if (input.isNull() || !hasEnabledEffects(effects)) return input;
+
+    QImage image = input.convertToFormat(QImage::Format_RGBA8888);
+    double scale = 1.0;
+    if (previewScale > 0.0 && previewScale < 0.99) {
+        const int targetW = std::max(16, static_cast<int>(std::lround(image.width() * previewScale)));
+        const int targetH = std::max(16, static_cast<int>(std::lround(image.height() * previewScale)));
+        const Qt::TransformationMode mode = previewScale <= 0.3
+            ? Qt::FastTransformation
+            : Qt::SmoothTransformation;
+        image = image.scaled(targetW, targetH, Qt::IgnoreAspectRatio, mode);
+        scale = previewScale;
+    }
+
+    runEffectStack(image, effects, scale);
+    return image;
+}
+
+QImage applyMotionBlurVelocity(
+    const QImage& input,
+    double tune,
+    int samples,
+    const MotionBlurVelocity& velocity) {
+    if (input.isNull()) return input;
+    const double strength = std::clamp(tune, 0.0, 4.0);
+    if (strength <= 0.001) return input;
+
+    const double dx = std::clamp(velocity.dx * strength, -120.0, 120.0);
+    const double dy = std::clamp(velocity.dy * strength, -120.0, 120.0);
+    const double dRotRad = qDegreesToRadians(std::clamp(velocity.dRotDeg * strength, -45.0, 45.0));
+    const double dScale = std::clamp(velocity.dScale * strength, -0.5, 0.5);
+    const double motionMag = std::hypot(dx, dy) + std::abs(dRotRad) * std::max(input.width(), input.height()) * 0.25 +
+        std::abs(dScale) * std::max(input.width(), input.height()) * 0.25;
+    if (motionMag < 0.5) return input;
+
+    const QImage src = input.convertToFormat(QImage::Format_RGBA8888);
+    const int width = src.width();
+    const int height = src.height();
+    const int count = std::clamp(samples, 4, 16);
+    const double cx = (width - 1) * 0.5;
+    const double cy = (height - 1) * 0.5;
+
+    struct SampleStep {
+        double cosA;
+        double sinA;
+        double invScale;
+        double shiftX;
+        double shiftY;
+    };
+    std::vector<SampleStep> steps;
+    steps.reserve(static_cast<size_t>(count));
+    for (int i = 0; i < count; ++i) {
+        const double u = count > 1 ? (static_cast<double>(i) / (count - 1) - 0.5) : 0.0;
+        const double a = -dRotRad * u;
+        const double sc = std::clamp(1.0 + dScale * u, 0.5, 2.0);
+        steps.push_back(SampleStep{
+            std::cos(a),
+            std::sin(a),
+            1.0 / sc,
+            -dx * u,
+            -dy * u
+        });
+    }
+
+    QImage out(width, height, QImage::Format_RGBA8888);
+    const uchar* srcBits = src.constBits();
+    const int srcBpl = src.bytesPerLine();
+    uchar* outBits = out.bits();
+    const int outBpl = out.bytesPerLine();
+    const double invCount = 1.0 / static_cast<double>(count);
+
+    parallelForRows(height, [&](int y0, int y1) {
+        for (int y = y0; y < y1; ++y) {
+            uchar* dstRow = outBits + static_cast<size_t>(y) * outBpl;
+            const double ry = y - cy;
+            for (int x = 0; x < width; ++x) {
+                const double rx = x - cx;
+                double accR = 0.0;
+                double accG = 0.0;
+                double accB = 0.0;
+                double accA = 0.0;
+                for (const auto& s : steps) {
+                    const double sx = cx + (rx * s.cosA - ry * s.sinA) * s.invScale + s.shiftX;
+                    const double sy = cy + (rx * s.sinA + ry * s.cosA) * s.invScale + s.shiftY;
+                    const int ix = std::clamp(static_cast<int>(std::lround(sx)), 0, width - 1);
+                    const int iy = std::clamp(static_cast<int>(std::lround(sy)), 0, height - 1);
+                    const uchar* p = srcBits + static_cast<size_t>(iy) * srcBpl + ix * 4;
+                    accR += p[0];
+                    accG += p[1];
+                    accB += p[2];
+                    accA += p[3];
+                }
+                uchar* dp = dstRow + x * 4;
+                dp[0] = static_cast<uchar>(std::clamp(static_cast<int>(std::lround(accR * invCount)), 0, 255));
+                dp[1] = static_cast<uchar>(std::clamp(static_cast<int>(std::lround(accG * invCount)), 0, 255));
+                dp[2] = static_cast<uchar>(std::clamp(static_cast<int>(std::lround(accB * invCount)), 0, 255));
+                dp[3] = static_cast<uchar>(std::clamp(static_cast<int>(std::lround(accA * invCount)), 0, 255));
+            }
+        }
+    });
+    return out;
 }
 
 namespace {
@@ -978,16 +1198,20 @@ StyledImageResult applyRasterLayerStyle(const QImage& input, const LayerStyleSpe
 
     if (style.shadowEnabled && style.shadowAlpha > 0.001) {
         QImage mask(base.size(), QImage::Format_RGBA8888);
-        for (int y = 0; y < inH; ++y) {
-            const uchar* src = base.constScanLine(y);
-            uchar* dst = mask.scanLine(y);
-            for (int x = 0; x < inW; ++x) {
-                dst[x * 4 + 0] = 255;
-                dst[x * 4 + 1] = 255;
-                dst[x * 4 + 2] = 255;
-                dst[x * 4 + 3] = src[x * 4 + 3];
+        uchar* maskBits = mask.bits();
+        const int maskBpl = mask.bytesPerLine();
+        parallelForRows(inH, [&](int y0, int y1) {
+            for (int y = y0; y < y1; ++y) {
+                const uchar* src = base.constScanLine(y);
+                uchar* dst = maskBits + static_cast<size_t>(y) * maskBpl;
+                for (int x = 0; x < inW; ++x) {
+                    dst[x * 4 + 0] = 255;
+                    dst[x * 4 + 1] = 255;
+                    dst[x * 4 + 2] = 255;
+                    dst[x * 4 + 3] = src[x * 4 + 3];
+                }
             }
-        }
+        });
         const int radius = std::clamp(style.shadowBlur, 0, 32);
         if (radius > 0) gaussianBlur(mask, radius);
         const QColor shadowColor(style.shadowColor);
@@ -998,17 +1222,21 @@ StyledImageResult applyRasterLayerStyle(const QImage& input, const LayerStyleSpe
             255);
         QImage shadow(inW, inH, QImage::Format_RGBA8888_Premultiplied);
         shadow.fill(Qt::transparent);
-        for (int y = 0; y < inH; ++y) {
-            const uchar* maskLine = mask.constScanLine(y);
-            uchar* dst = shadow.scanLine(y);
-            for (int x = 0; x < inW; ++x) {
-                const int a = (maskLine[x * 4 + 3] * effectiveAlpha) / 255;
-                dst[x * 4 + 0] = static_cast<uchar>((shadowColor.red() * a) / 255);
-                dst[x * 4 + 1] = static_cast<uchar>((shadowColor.green() * a) / 255);
-                dst[x * 4 + 2] = static_cast<uchar>((shadowColor.blue() * a) / 255);
-                dst[x * 4 + 3] = static_cast<uchar>(a);
+        uchar* shadowBits = shadow.bits();
+        const int shadowBpl = shadow.bytesPerLine();
+        parallelForRows(inH, [&](int y0, int y1) {
+            for (int y = y0; y < y1; ++y) {
+                const uchar* maskLine = mask.constScanLine(y);
+                uchar* dst = shadowBits + static_cast<size_t>(y) * shadowBpl;
+                for (int x = 0; x < inW; ++x) {
+                    const int a = (maskLine[x * 4 + 3] * effectiveAlpha) / 255;
+                    dst[x * 4 + 0] = static_cast<uchar>((shadowColor.red() * a) / 255);
+                    dst[x * 4 + 1] = static_cast<uchar>((shadowColor.green() * a) / 255);
+                    dst[x * 4 + 2] = static_cast<uchar>((shadowColor.blue() * a) / 255);
+                    dst[x * 4 + 3] = static_cast<uchar>(a);
+                }
             }
-        }
+        });
         painter.drawImage(
             QPointF(padX + style.shadowOffsetX, padY + style.shadowOffsetY),
             shadow);

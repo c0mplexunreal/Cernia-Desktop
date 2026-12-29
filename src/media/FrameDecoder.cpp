@@ -16,7 +16,6 @@ extern "C" {
 namespace cernia::media {
 namespace {
 
-constexpr int kMaxPreviewEdge = 1920;
 constexpr size_t kMaxPlaybackQueue = 24;
 
 struct AvFormatDeleter {
@@ -543,6 +542,10 @@ void FrameDecoder::clear() {
     reqCv_.notify_one();
 }
 
+void FrameDecoder::setMaxPreviewEdge(int maxEdge) {
+    maxPreviewEdge_.store(std::clamp(maxEdge, 320, 3840), std::memory_order_relaxed);
+}
+
 void FrameDecoder::stop() {
     activeScrubGen_.fetch_add(1, std::memory_order_relaxed);
     activePlaybackGen_.fetch_add(1, std::memory_order_relaxed);
@@ -622,7 +625,8 @@ void FrameDecoder::workerLoop() {
                     ? (alreadyNearStart ? std::max<int64_t>(0, seg.sourceInMs - 60) : seg.sourceInMs)
                     : 0;
                 const int status = session.decodeSequentialNext(
-                    frame, kMaxPreviewEdge, minPtsMs, minScaleIntervalMs, eofFlushed, err);
+                    frame, maxPreviewEdge_.load(std::memory_order_relaxed),
+                    minPtsMs, minScaleIntervalMs, eofFlushed, err);
                 if (status <= 0) {
                     break;
                 }
@@ -712,7 +716,9 @@ void FrameDecoder::workerLoop() {
         }
 
         DecodedFrame frame;
-        if (scrubSession.decodeAt(scrubReq->targetMs, kMaxPreviewEdge, isCancelled, frame, error)) {
+        if (scrubSession.decodeAt(
+                scrubReq->targetMs, maxPreviewEdge_.load(std::memory_order_relaxed),
+                isCancelled, frame, error)) {
             if (!isCancelled() && onScrubFrame_) {
                 frame.generation = scrubReq->generation;
                 frame.frameId = nextFrameId();

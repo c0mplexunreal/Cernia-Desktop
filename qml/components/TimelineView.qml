@@ -84,6 +84,14 @@ Rectangle {
             text: "Shape: Star"
             onTriggered: root.handleAddLayer("shape", "star")
         }
+        MenuItem {
+            text: "Add Null Object"
+            onTriggered: root.handleAddLayer("null", "")
+        }
+        MenuItem {
+            text: "Add Camera"
+            onTriggered: root.handleAddLayer("camera", "")
+        }
     }
 
     property real pixelsPerSecond: 32.0
@@ -173,6 +181,21 @@ Rectangle {
         filmstripDebounce.restart()
     }
 
+    function layerAccentColor(isAudio, isNull, isCamera, isText, isShape, sourcePath, maskMode) {
+        if (maskMode && maskMode !== "none") return Theme.layerColorMask
+        if (isCamera) return Theme.layerColorCamera
+        if (isNull) return Theme.layerColorNull
+        if (isAudio) return Theme.layerColorAudio
+        if (isText) return Theme.layerColorText
+        if (isShape) return Theme.layerColorShape
+        const path = (sourcePath || "").toLowerCase()
+        if (path.endsWith(".png") || path.endsWith(".jpg") || path.endsWith(".jpeg") ||
+            path.endsWith(".webp") || path.endsWith(".bmp")) {
+            return Theme.layerColorImage
+        }
+        return Theme.layerColorVideo
+    }
+
     function quantizeSourceMs(sourceMs, sourceDurationMs) {
         const bucket = root.filmstripBucketMs
         const q = Math.floor(Math.max(0, sourceMs) / bucket) * bucket
@@ -253,9 +276,11 @@ Rectangle {
             root.addMediaRequested()
             return
         }
-        const newId = kind === "text"
-            ? appController.addTextClipAtPlayhead()
-            : appController.addShapeClipAtPlayhead(shapeType)
+        let newId = -1
+        if (kind === "text") newId = appController.addTextClipAtPlayhead()
+        else if (kind === "null") newId = appController.addNullLayerAtPlayhead()
+        else if (kind === "camera") newId = appController.addCameraLayerAtPlayhead()
+        else newId = appController.addShapeClipAtPlayhead(shapeType)
         if (newId > 0) root.textClipAdded()
     }
 
@@ -304,6 +329,14 @@ Rectangle {
                 font.family: Theme.fontMono
                 font.pixelSize: Theme.fontSizeXs
                 color: Theme.textDisabled
+            }
+
+            Text {
+                visible: appController.timelineModel.selectedClipCount > 1
+                text: appController.timelineModel.selectedClipCount + " selected"
+                font.family: Theme.fontMono
+                font.pixelSize: Theme.fontSizeXs
+                color: Theme.accentText
             }
 
             Rectangle {
@@ -400,6 +433,20 @@ Rectangle {
             }
 
             AppButton {
+                implicitWidth: 30
+                implicitHeight: 30
+                iconSource: "qrc:/qt/qml/Cernia/resources/icons/ic_bookmark.svg"
+                iconSize: 16
+                variant: "ghost"
+                activeTone: (appController.timelineModel.markers.length >= 0 && appController.timelineModel.hasMarkerNear(root.positionMs, 80)) ? "danger" : ""
+                tooltipText: "Toggle Beat Marker (B)"
+                onClicked: {
+                    appController.setActivePane("timeline")
+                    appController.toggleMarkerAtPlayhead()
+                }
+            }
+
+            AppButton {
                 id: addLayerButton
                 Layout.leftMargin: 2
                 implicitHeight: 28
@@ -413,6 +460,40 @@ Rectangle {
                 onClicked: addLayerMenu.popup(addLayerButton, 0, addLayerButton.height + 4)
             }
 
+            AppButton {
+                visible: appController.timelineModel.selectedClipCount >= 2
+                implicitHeight: 26
+                leftPadding: 8
+                rightPadding: 8
+                text: "Group"
+                variant: "secondary"
+                tooltipText: "Group Selected Layers (Ctrl+G)"
+                onClicked: appController.groupSelectedLayers(false)
+            }
+
+            AppButton {
+                visible: appController.timelineModel.selectedClipCount >= 2
+                implicitHeight: 26
+                leftPadding: 8
+                rightPadding: 8
+                text: "Mask Group"
+                variant: "secondary"
+                activeTone: "accent"
+                tooltipText: "Group & Mask Selected Layers (top layer clips group)"
+                onClicked: appController.groupSelectedLayers(true)
+            }
+
+            AppButton {
+                visible: appController.selectedClipGroupId > 0
+                implicitHeight: 26
+                leftPadding: 8
+                rightPadding: 8
+                text: "Ungroup"
+                variant: "ghost"
+                tooltipText: "Ungroup Layers (Ctrl+Shift+G)"
+                onClicked: appController.ungroupSelectedLayers()
+            }
+
             Item { Layout.fillWidth: true }
 
             AppButton {
@@ -423,6 +504,26 @@ Rectangle {
                 variant: "ghost"
                 tooltipText: "Fit Timeline (\\)"
                 onClicked: root.fitZoom()
+            }
+
+            AppButton {
+                implicitWidth: 28
+                implicitHeight: 28
+                iconSource: "qrc:/qt/qml/Cernia/resources/icons/ic_minus.svg"
+                iconSize: 13
+                variant: "ghost"
+                tooltipText: "Zoom Out Timeline"
+                onClicked: root.zoomByFactor(1.0 / 1.35, timelineFlick.width * 0.5)
+            }
+
+            AppButton {
+                implicitWidth: 28
+                implicitHeight: 28
+                iconSource: "qrc:/qt/qml/Cernia/resources/icons/ic_plus.svg"
+                iconSize: 13
+                variant: "ghost"
+                tooltipText: "Zoom In Timeline"
+                onClicked: root.zoomByFactor(1.35, timelineFlick.width * 0.5)
             }
 
             Rectangle {
@@ -499,6 +600,7 @@ Rectangle {
         readonly property bool ctxMuted: appController.selectedClipLayerMuted
         readonly property bool ctxLocked: appController.selectedClipLayerLocked
         readonly property bool ctxLinked: appController.selectedClipLinked
+        readonly property bool ctxVisualLayer: !ctxIsAudio && !appController.selectedClipIsNull && !appController.selectedClipIsCamera
         padding: 4
         background: Rectangle {
             implicitWidth: 196
@@ -553,6 +655,58 @@ Rectangle {
         MenuItem {
             text: "Split at Playhead"
             onTriggered: appController.splitClipByIdAt(clipContextMenu.targetClipId, appController.positionMs)
+        }
+        MenuSeparator {
+            padding: 3
+            contentItem: Rectangle { implicitHeight: 1; color: Theme.borderSubtle }
+        }
+        MenuItem {
+            text: "Copy Effects"
+            visible: clipContextMenu.ctxVisualLayer
+            height: visible ? 28 : 0
+            onTriggered: appController.copySelectedEffects()
+        }
+        MenuItem {
+            text: "Paste Effects"
+            visible: clipContextMenu.ctxVisualLayer
+            height: visible ? 28 : 0
+            enabled: appController.hasCopiedEffects
+            onTriggered: appController.pasteEffectsToSelected()
+        }
+        MenuItem {
+            text: "Copy Layer Style"
+            visible: clipContextMenu.ctxVisualLayer
+            height: visible ? 28 : 0
+            onTriggered: appController.copySelectedLayerStyle()
+        }
+        MenuItem {
+            text: "Paste Layer Style"
+            visible: clipContextMenu.ctxVisualLayer
+            height: visible ? 28 : 0
+            enabled: appController.hasCopiedStyle
+            onTriggered: appController.pasteLayerStyleToSelected()
+        }
+        MenuSeparator {
+            padding: 3
+            contentItem: Rectangle { implicitHeight: 1; color: Theme.borderSubtle }
+        }
+        MenuItem {
+            text: "Group Selected (Ctrl+G)"
+            visible: appController.timelineModel.selectedClipCount >= 2
+            height: visible ? 28 : 0
+            onTriggered: appController.groupSelectedLayers(false)
+        }
+        MenuItem {
+            text: "Group & Mask Selected"
+            visible: appController.timelineModel.selectedClipCount >= 2
+            height: visible ? 28 : 0
+            onTriggered: appController.groupSelectedLayers(true)
+        }
+        MenuItem {
+            text: "Ungroup (Ctrl+Shift+G)"
+            visible: appController.selectedClipGroupId > 0
+            height: visible ? 28 : 0
+            onTriggered: appController.ungroupSelectedLayers()
         }
         MenuSeparator {
             padding: 3
@@ -681,32 +835,43 @@ Rectangle {
                         Rectangle {
                             id: gutterRow
                             required property int clipId
+                            required property string sourcePath
                             required property string fileName
                             required property bool isAudio
                             required property bool isText
                             required property bool isShape
+                            required property bool isNull
+                            required property bool isCamera
+                            required property int parentClipId
+                            required property string maskMode
+                            required property int groupId
+                            required property bool groupMask
                             required property bool layerVisible
                             required property bool layerLocked
                             required property bool layerMuted
 
                             readonly property int visualRow: Math.max(0, root.layerOrderIds.indexOf(clipId))
-                            readonly property color typeAccent: isAudio
-                                ? "#5eead4"
-                                : (isText ? "#a78bfa" : (isShape ? "#f59e0b" : "#a1a1aa"))
+                            readonly property color typeAccent: root.layerAccentColor(isAudio, isNull, isCamera, isText, isShape, sourcePath, maskMode)
                             readonly property bool rowDimmed: isAudio ? layerMuted : !layerVisible
+                            readonly property bool isSelected: appController.timelineModel.selectedClipIds.indexOf(clipId) >= 0
 
                             y: visualRow * root.layerRowH
                             width: leftGutter.width
                             height: root.layerRowH
-                            color: visualRow % 2 === 1 ? Theme.layerRowAlt : Theme.layerRowBg
+                            color: gutterRow.isSelected
+                                ? Theme.bgSurfaceHover
+                                : (visualRow % 2 === 1 ? Theme.layerRowAlt : Theme.layerRowBg)
 
                             MouseArea {
                                 anchors.fill: parent
                                 acceptedButtons: Qt.LeftButton
                                 hoverEnabled: true
                                 cursorShape: Qt.PointingHandCursor
-                                onClicked: {
-                                    appController.timelineModel.setSelectedClipId(gutterRow.clipId)
+                                onClicked: (mouse) => {
+                                    appController.selectTimelineLayer(
+                                        gutterRow.clipId,
+                                        (mouse.modifiers & Qt.ControlModifier) !== 0,
+                                        (mouse.modifiers & Qt.ShiftModifier) !== 0)
                                     root.layerSelected()
                                 }
                             }
@@ -774,14 +939,77 @@ Rectangle {
                                     Layout.preferredHeight: 12
                                     source: gutterRow.isAudio
                                         ? "qrc:/qt/qml/Cernia/resources/icons/ic_volume.svg"
-                                        : (gutterRow.isText
-                                            ? "qrc:/qt/qml/Cernia/resources/icons/ic_text.svg"
-                                            : (gutterRow.isShape
-                                                ? "qrc:/qt/qml/Cernia/resources/icons/ic_shape.svg"
-                                                : "qrc:/qt/qml/Cernia/resources/icons/ic_video.svg"))
+                                        : (gutterRow.isNull
+                                            ? "qrc:/qt/qml/Cernia/resources/icons/ic_null.svg"
+                                            : (gutterRow.isCamera
+                                                ? "qrc:/qt/qml/Cernia/resources/icons/ic_camera.svg"
+                                                : (gutterRow.isText
+                                                    ? "qrc:/qt/qml/Cernia/resources/icons/ic_text.svg"
+                                                    : (gutterRow.isShape
+                                                        ? "qrc:/qt/qml/Cernia/resources/icons/ic_shape.svg"
+                                                        : "qrc:/qt/qml/Cernia/resources/icons/ic_video.svg"))))
                                     sourceSize.width: 24
                                     sourceSize.height: 24
                                     opacity: gutterRow.rowDimmed ? 0.45 : 1.0
+                                }
+
+                                Rectangle {
+                                    visible: gutterRow.parentClipId >= 0
+                                    Layout.preferredWidth: 16
+                                    Layout.preferredHeight: 16
+                                    radius: 3
+                                    color: Theme.accentSoft
+                                    border.width: 1
+                                    border.color: Theme.borderSubtle
+
+                                    Text {
+                                        anchors.centerIn: parent
+                                        text: "P"
+                                        font.family: Theme.fontMono
+                                        font.pixelSize: 9
+                                        font.weight: Font.Bold
+                                        color: Theme.accentText
+                                    }
+                                }
+
+                                Rectangle {
+                                    visible: gutterRow.groupId > 0
+                                    Layout.preferredWidth: gutterRow.groupMask ? 24 : 20
+                                    Layout.preferredHeight: 16
+                                    Layout.rightMargin: 2
+                                    radius: 3
+                                    color: Theme.okSoft
+                                    border.width: 1
+                                    border.color: Theme.okBorder
+
+                                    Text {
+                                        anchors.centerIn: parent
+                                        text: gutterRow.groupMask ? "GM" : ("G" + gutterRow.groupId)
+                                        font.family: Theme.fontMono
+                                        font.pixelSize: 9
+                                        font.weight: Font.Bold
+                                        color: Theme.okText
+                                    }
+                                }
+
+                                Rectangle {
+                                    visible: gutterRow.maskMode !== "none"
+                                    Layout.preferredWidth: 16
+                                    Layout.preferredHeight: 16
+                                    Layout.rightMargin: 3
+                                    radius: 3
+                                    color: Theme.warnSoft
+                                    border.width: 1
+                                    border.color: Theme.warnBorder
+
+                                    Text {
+                                        anchors.centerIn: parent
+                                        text: "M"
+                                        font.family: Theme.fontMono
+                                        font.pixelSize: 9
+                                        font.weight: Font.Bold
+                                        color: Theme.warnText
+                                    }
                                 }
 
                                 Text {
@@ -794,7 +1022,7 @@ Rectangle {
                                     font.weight: Font.Medium
                                     color: gutterRow.rowDimmed
                                         ? Theme.textDisabled
-                                        : (gutterRow.clipId === root.selectedClipId ? Theme.textPrimary : Theme.textSecondary)
+                                        : (gutterRow.isSelected ? Theme.textPrimary : Theme.textSecondary)
                                 }
 
                                 AppButton {
@@ -963,6 +1191,51 @@ Rectangle {
                 ToolTip.visible: pressed && root.clipCount > 0
                 ToolTip.text: appController.formatTimecode(root.positionMs)
             }
+
+            Repeater {
+                model: appController.timelineModel.markers
+
+                Item {
+                    id: rulerMarker
+                    required property var modelData
+                    readonly property int markerId: modelData.id
+                    readonly property real markerMs: modelData.timeMs
+                    visible: x + width >= 0 && x <= rulerViewport.width
+                    x: (markerMs / 1000.0) * root.pixelsPerSecond - timelineFlick.contentX
+                    y: root.rulerHeight - 10
+                    width: 8
+                    height: 10
+                    z: 6
+
+                    Rectangle {
+                        anchors.fill: parent
+                        radius: 1
+                        color: rulerMarker.modelData.color && rulerMarker.modelData.color.length > 0
+                            ? rulerMarker.modelData.color
+                            : "#ef4444"
+                        border.width: 1
+                        border.color: "#b91c1c"
+                    }
+
+                    MouseArea {
+                        anchors.fill: parent
+                        acceptedButtons: Qt.LeftButton | Qt.RightButton
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: (mouse) => {
+                            if (mouse.button === Qt.RightButton) {
+                                appController.removeMarkerById(rulerMarker.markerId)
+                            } else {
+                                appController.seekToMs(Math.round(rulerMarker.markerMs))
+                            }
+                        }
+                        ToolTip.visible: containsMouse
+                        ToolTip.text: rulerMarker.modelData.label && rulerMarker.modelData.label.length > 0
+                            ? rulerMarker.modelData.label
+                            : ("Beat Marker " + appController.formatTimecode(rulerMarker.markerMs))
+                    }
+                }
+            }
         }
 
         Flickable {
@@ -1068,6 +1341,8 @@ Rectangle {
                         required property bool isAudio
                         required property bool isText
                         required property bool isShape
+                        required property bool isNull
+                        required property bool isCamera
                         required property string shapeType
                         required property int layerOrder
                         required property bool layerVisible
@@ -1080,11 +1355,14 @@ Rectangle {
                         required property double fadeOutMs
                         required property var keyframeTimes
                         required property var keyframeEntries
+                        required property string maskMode
 
-                        readonly property bool isSelected: clipId === root.selectedClipId
-                        readonly property color tAccent: missing ? Theme.warn : Theme.trackAccent(trackIndex)
+                        readonly property bool isSelected: appController.timelineModel.selectedClipIds.indexOf(clipId) >= 0
+                        readonly property color tAccent: missing
+                            ? Theme.warn
+                            : root.layerAccentColor(isAudio, isNull, isCamera, isText, isShape, sourcePath, maskMode)
                         readonly property int srcId: appController.sourceIdForPath(sourcePath)
-                        readonly property bool showFilmstrip: !isAudio && !isText && !isShape && !missing && width >= 28 && srcId > 0
+                        readonly property bool showFilmstrip: !isAudio && !isText && !isShape && !isNull && !isCamera && !missing && width >= 28 && srcId > 0
                         readonly property bool isLinkedToSelected: {
                             const _sel = root.selectedClipId
                             return linkGroupId > 0 && linkGroupId === appController.timelineModel.selectedLinkGroupId()
@@ -1246,11 +1524,15 @@ Rectangle {
                                     Layout.preferredHeight: 10
                                     source: clipBlock.isAudio
                                         ? "qrc:/qt/qml/Cernia/resources/icons/ic_volume.svg"
-                                        : (clipBlock.isText
-                                            ? "qrc:/qt/qml/Cernia/resources/icons/ic_text.svg"
-                                            : (clipBlock.isShape
-                                                ? "qrc:/qt/qml/Cernia/resources/icons/ic_shape.svg"
-                                                : "qrc:/qt/qml/Cernia/resources/icons/ic_video.svg"))
+                                        : (clipBlock.isNull
+                                            ? "qrc:/qt/qml/Cernia/resources/icons/ic_null.svg"
+                                            : (clipBlock.isCamera
+                                                ? "qrc:/qt/qml/Cernia/resources/icons/ic_camera.svg"
+                                                : (clipBlock.isText
+                                                    ? "qrc:/qt/qml/Cernia/resources/icons/ic_text.svg"
+                                                    : (clipBlock.isShape
+                                                        ? "qrc:/qt/qml/Cernia/resources/icons/ic_shape.svg"
+                                                        : "qrc:/qt/qml/Cernia/resources/icons/ic_video.svg"))))
                                     sourceSize.width: 20
                                     sourceSize.height: 20
                                 }
@@ -1496,7 +1778,10 @@ Rectangle {
                                     appController.splitClipByIdAt(clipBlock.clipId, cutMs)
                                     return
                                 }
-                                appController.timelineModel.setSelectedClipId(clipBlock.clipId)
+                                appController.selectTimelineLayer(
+                                    clipBlock.clipId,
+                                    (mouse.modifiers & Qt.ControlModifier) !== 0,
+                                    (mouse.modifiers & Qt.ShiftModifier) !== 0)
                                 root.layerSelected()
                                 const scenePt = clipMouse.mapToItem(lanesArea, mouse.x, mouse.y)
                                 pressSceneX = scenePt.x
@@ -1648,6 +1933,20 @@ Rectangle {
                             ToolTip.visible: pressed
                             ToolTip.text: appController.formatTimecode(clipBlock.durationMs)
                         }
+                    }
+                }
+
+                Repeater {
+                    model: appController.timelineModel.markers
+
+                    Rectangle {
+                        required property var modelData
+                        x: (modelData.timeMs / 1000.0) * root.pixelsPerSecond
+                        y: 0
+                        width: 1
+                        height: lanesArea.height
+                        color: "#44ef4444"
+                        z: 22
                     }
                 }
 
@@ -1808,10 +2107,10 @@ Rectangle {
         Canvas {
             id: playheadCap
             visible: root.clipCount > 0 && root.totalDurationMs > 0
-            x: leftGutter.width + (root.positionMs / 1000.0) * root.pixelsPerSecond - timelineFlick.contentX - 6
-            y: 0
-            width: 13
-            height: 11
+            x: leftGutter.width + (root.positionMs / 1000.0) * root.pixelsPerSecond - timelineFlick.contentX - 5.5
+            y: root.rulerHeight - 9
+            width: 11
+            height: 9
             z: 30
             onPaint: {
                 const ctx = getContext("2d")
@@ -1819,10 +2118,8 @@ Rectangle {
                 ctx.fillStyle = Theme.playheadColor
                 ctx.beginPath()
                 ctx.moveTo(0, 0)
-                ctx.lineTo(13, 0)
-                ctx.lineTo(13, 6)
-                ctx.lineTo(6.5, 11)
-                ctx.lineTo(0, 6)
+                ctx.lineTo(11, 0)
+                ctx.lineTo(5.5, 9)
                 ctx.closePath()
                 ctx.fill()
             }

@@ -3,7 +3,13 @@ import "../theme"
 
 Item {
     id: root
-    visible: appController.previewMode === "program" && appController.selectedClipVisibleAtPlayhead && !appController.isPlaying
+    property bool overlayEnabled: true
+    visible: overlayEnabled &&
+             appController.previewMode === "program" &&
+             appController.selectedClipVisibleAtPlayhead &&
+             !appController.isPlaying &&
+             !appController.selectedClipIsCamera &&
+             !appController.selectedClipIsAudio
 
     property bool snapCenterX: false
     property bool snapCenterY: false
@@ -16,6 +22,18 @@ Item {
     property real dragStartDist: 1.0
     property real dragStartAngle: 0
     property real dragOrigRotation: 0
+
+    readonly property var worldXform: appController.selectedClipWorldTransform
+    readonly property real worldZScale: 1000.0 / Math.max(80.0, Math.min(4000.0, 1000.0 - (worldXform.offsetZ || 0)))
+    readonly property real worldScale: (worldXform.scale || 1.0) * worldZScale
+    readonly property real worldScaleY: (worldXform.scaleY || 1.0) * worldZScale
+    readonly property real worldOffsetX: worldXform.offsetX || 0
+    readonly property real worldOffsetY: worldXform.offsetY || 0
+    readonly property real worldRotation: worldXform.rotationDeg || 0
+    readonly property real worldSkewX: worldXform.skewX || 0
+    readonly property real worldSkewY: worldXform.skewY || 0
+    readonly property bool isNullLayer: appController.selectedClipIsNull
+    readonly property real localZFactor: Math.max(0.1, worldZScale)
 
     readonly property real seqW: Math.max(1, appController.sequenceWidth)
     readonly property real seqH: Math.max(1, appController.sequenceHeight)
@@ -38,10 +56,70 @@ Item {
     readonly property real fitW: nativeW > 0 && nativeH > 0 ? nativeW * mapX : Math.min(width, height * clipAspect)
     readonly property real fitH: nativeW > 0 && nativeH > 0 ? nativeH * mapY : Math.min(height, width / clipAspect)
 
-    readonly property real boxW: fitW * clipScale
-    readonly property real boxH: fitH * clipScaleY
-    readonly property real boxCenterX: width * 0.5 + clipOffsetX * mapX
-    readonly property real boxCenterY: height * 0.5 + clipOffsetY * mapY
+    readonly property real boxW: Math.max(1, fitW * worldScale)
+    readonly property real boxH: Math.max(1, fitH * worldScaleY)
+    readonly property real boxCenterX: width * 0.5 + worldOffsetX * mapX
+    readonly property real boxCenterY: height * 0.5 + worldOffsetY * mapY
+    readonly property var skewMatrix: Qt.matrix4x4(
+        1, Math.tan(worldSkewY * Math.PI / 180.0), 0, 0,
+        Math.tan(worldSkewX * Math.PI / 180.0), 1, 0, 0,
+        0, 0, 1, 0,
+        0, 0, 0, 1)
+
+    function beginMove(mouseArea, mouse) {
+        appController.timelineModel.beginUndoGroup()
+        const pt = mouseArea.mapToItem(root, mouse.x, mouse.y)
+        root.dragStartX = pt.x
+        root.dragStartY = pt.y
+        root.dragOrigOffsetX = root.clipOffsetX
+        root.dragOrigOffsetY = root.clipOffsetY
+        root.snapCenterX = false
+        root.snapCenterY = false
+        root.activeDragMode = "move"
+    }
+
+    function updateMove(mouseArea, mouse) {
+        if (!mouseArea.pressed || root.activeDragMode !== "move") return
+        const pt = mouseArea.mapToItem(root, mouse.x, mouse.y)
+        const dx = pt.x - root.dragStartX
+        const dy = pt.y - root.dragStartY
+        const zf = root.localZFactor
+        let rawX = root.dragOrigOffsetX + dx / Math.max(0.0001, root.mapX * zf)
+        let rawY = root.dragOrigOffsetY + dy / Math.max(0.0001, root.mapY * zf)
+        if (Math.abs(rawX * root.mapX * zf) <= 8) {
+            rawX = 0
+            root.snapCenterX = true
+        } else {
+            root.snapCenterX = false
+        }
+        if (Math.abs(rawY * root.mapY * zf) <= 8) {
+            rawY = 0
+            root.snapCenterY = true
+        } else {
+            root.snapCenterY = false
+        }
+        rawX = Math.max(-1920, Math.min(1920, rawX))
+        rawY = Math.max(-1080, Math.min(1080, rawY))
+        appController.setSelectedLayerTransform(
+            root.clipScale,
+            root.clipScaleY,
+            root.clipScaleLinked,
+            rawX,
+            rawY,
+            root.clipRotation,
+            root.clipPivotX,
+            root.clipPivotY,
+            root.clipOpacity,
+            root.clipBlendMode,
+            false)
+    }
+
+    function endMove() {
+        root.snapCenterX = false
+        root.snapCenterY = false
+        root.activeDragMode = ""
+        appController.timelineModel.endUndoGroup()
+    }
 
     Rectangle {
         x: Math.round(root.width * 0.5)
@@ -65,6 +143,7 @@ Item {
 
     Rectangle {
         id: transformBox
+        visible: !root.isNullLayer
         x: root.boxCenterX - root.boxW * 0.5
         y: root.boxCenterY - root.boxH * 0.5
         width: root.boxW
@@ -72,11 +151,16 @@ Item {
         color: "transparent"
         border.width: 1.5
         border.color: Theme.accent
-        transform: Rotation {
-            origin.x: root.boxW * 0.5 + root.clipPivotX * root.mapX
-            origin.y: root.boxH * 0.5 + root.clipPivotY * root.mapY
-            angle: root.clipRotation
-        }
+        transform: [
+            Rotation {
+                origin.x: root.boxW * 0.5 + root.clipPivotX * root.mapX
+                origin.y: root.boxH * 0.5 + root.clipPivotY * root.mapY
+                angle: root.worldRotation
+            },
+            Matrix4x4 {
+                matrix: root.skewMatrix
+            }
+        ]
 
         MouseArea {
             id: moveArea
@@ -85,63 +169,10 @@ Item {
             preventStealing: true
             cursorShape: pressed ? Qt.ClosedHandCursor : Qt.OpenHandCursor
 
-            onPressed: (mouse) => {
-                appController.timelineModel.beginUndoGroup()
-                const pt = moveArea.mapToItem(root, mouse.x, mouse.y)
-                root.dragStartX = pt.x
-                root.dragStartY = pt.y
-                root.dragOrigOffsetX = root.clipOffsetX
-                root.dragOrigOffsetY = root.clipOffsetY
-                root.snapCenterX = false
-                root.snapCenterY = false
-                root.activeDragMode = "move"
-            }
-            onPositionChanged: (mouse) => {
-                if (!pressed || root.activeDragMode !== "move") return
-                const pt = moveArea.mapToItem(root, mouse.x, mouse.y)
-                const dx = pt.x - root.dragStartX
-                const dy = pt.y - root.dragStartY
-                let rawX = root.dragOrigOffsetX + dx / Math.max(0.0001, root.mapX)
-                let rawY = root.dragOrigOffsetY + dy / Math.max(0.0001, root.mapY)
-                if (Math.abs(rawX * root.mapX) <= 8) {
-                    rawX = 0
-                    root.snapCenterX = true
-                } else {
-                    root.snapCenterX = false
-                }
-                if (Math.abs(rawY * root.mapY) <= 8) {
-                    rawY = 0
-                    root.snapCenterY = true
-                } else {
-                    root.snapCenterY = false
-                }
-                rawX = Math.max(-1920, Math.min(1920, rawX))
-                rawY = Math.max(-1080, Math.min(1080, rawY))
-                appController.setSelectedLayerTransform(
-                    root.clipScale,
-                    root.clipScaleY,
-                    root.clipScaleLinked,
-                    rawX,
-                    rawY,
-                    root.clipRotation,
-                    root.clipPivotX,
-                    root.clipPivotY,
-                    root.clipOpacity,
-                    root.clipBlendMode,
-                    false)
-            }
-            onReleased: {
-                root.snapCenterX = false
-                root.snapCenterY = false
-                root.activeDragMode = ""
-                appController.timelineModel.endUndoGroup()
-            }
-            onCanceled: {
-                root.snapCenterX = false
-                root.snapCenterY = false
-                root.activeDragMode = ""
-                appController.timelineModel.endUndoGroup()
-            }
+            onPressed: (mouse) => root.beginMove(moveArea, mouse)
+            onPositionChanged: (mouse) => root.updateMove(moveArea, mouse)
+            onReleased: root.endMove()
+            onCanceled: root.endMove()
             onDoubleClicked: {
                 appController.setSelectedLayerTransform(
                     1.0,
@@ -496,6 +527,70 @@ Item {
                     root.activeDragMode = ""
                     appController.timelineModel.endUndoGroup()
                 }
+            }
+        }
+    }
+
+    Item {
+        id: nullMarker
+        visible: root.isNullLayer
+        width: 36
+        height: 36
+        x: root.boxCenterX - width * 0.5
+        y: root.boxCenterY - height * 0.5
+        z: 5
+
+        Canvas {
+            anchors.fill: parent
+            onPaint: {
+                const ctx = getContext("2d")
+                ctx.clearRect(0, 0, width, height)
+                const cx = width * 0.5
+                const cy = height * 0.5
+                ctx.strokeStyle = Theme.accentText
+                ctx.lineWidth = 1.5
+                ctx.beginPath()
+                ctx.moveTo(cx, cy - 13)
+                ctx.lineTo(cx, cy + 13)
+                ctx.moveTo(cx - 13, cy)
+                ctx.lineTo(cx + 13, cy)
+                ctx.stroke()
+                ctx.fillStyle = "rgba(0, 0, 0, 0.28)"
+                ctx.beginPath()
+                ctx.moveTo(cx, cy - 10)
+                ctx.lineTo(cx + 10, cy)
+                ctx.lineTo(cx, cy + 10)
+                ctx.lineTo(cx - 10, cy)
+                ctx.closePath()
+                ctx.fill()
+                ctx.stroke()
+            }
+        }
+
+        MouseArea {
+            id: nullMoveArea
+            anchors.fill: parent
+            hoverEnabled: true
+            preventStealing: true
+            cursorShape: pressed ? Qt.ClosedHandCursor : Qt.OpenHandCursor
+
+            onPressed: (mouse) => root.beginMove(nullMoveArea, mouse)
+            onPositionChanged: (mouse) => root.updateMove(nullMoveArea, mouse)
+            onReleased: root.endMove()
+            onCanceled: root.endMove()
+            onDoubleClicked: {
+                appController.setSelectedLayerTransform(
+                    root.clipScale,
+                    root.clipScaleY,
+                    root.clipScaleLinked,
+                    0.0,
+                    0.0,
+                    root.clipRotation,
+                    root.clipPivotX,
+                    root.clipPivotY,
+                    root.clipOpacity,
+                    root.clipBlendMode,
+                    true)
             }
         }
     }

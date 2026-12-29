@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <cmath>
 #include <memory>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -448,9 +449,23 @@ ExportResult runExportJob(
                 const int64_t tMs = frameIndexToTimelineMs(fIdx, fpsNum, fpsDen);
 
                 layers.clear();
+                std::optional<TimelineClip> evalCam;
+                int camLayerOrder = -1;
+                for (const auto& c : spec.clips) {
+                    if (!c.isCamera || !c.layerVisible) continue;
+                    if (c.trackIndex >= 0 && c.trackIndex < static_cast<int>(trackCount) &&
+                        !spec.tracks[static_cast<size_t>(c.trackIndex)].visible) {
+                        continue;
+                    }
+                    if (tMs < c.startMs || tMs >= c.startMs + c.durationMs) continue;
+                    if (c.layerOrder >= camLayerOrder) {
+                        camLayerOrder = c.layerOrder;
+                        evalCam = evaluateClipAt(c, tMs);
+                    }
+                }
                 std::vector<const TimelineClip*> activeClips;
                 for (const auto& c : spec.clips) {
-                    if (c.isAudio || !c.layerVisible) continue;
+                    if (c.isAudio || c.isNull || c.isCamera || !c.layerVisible) continue;
                     if (c.trackIndex >= 0 && c.trackIndex < static_cast<int>(trackCount) &&
                         !spec.tracks[static_cast<size_t>(c.trackIndex)].visible) {
                         continue;
@@ -466,9 +481,31 @@ ExportResult runExportJob(
                 });
                 for (const TimelineClip* active : activeClips) {
                     const TimelineClip eval = evaluateClipAt(*active, tMs);
-                    const auto applyEffects = [&eval](QImage& image) {
+                    TimelineClip world = resolveLayerWorldTransform(spec.clips, eval, tMs);
+                    if (evalCam) applyCameraTransform(world, *evalCam);
+                    const auto applyEffects = [&eval, &spec, active, tMs, frameStepMs, &world](QImage& image, bool nativeCoords) {
                         if (eval.hasActiveEffects()) {
                             image = cernia::media::applyLayerEffects(image, eval.effects, false);
+                            for (const auto& ef : eval.effects) {
+                                if (ef.enabled && ef.type == QStringLiteral("motion_blur")) {
+                                    const int64_t dt = std::max<int64_t>(8, frameStepMs / 2);
+                                    const int64_t tPrev = std::max<int64_t>(0, tMs - dt);
+                                    const int64_t tNext = tMs + dt;
+                                    TimelineClip wPrev = resolveLayerWorldTransform(spec.clips, evaluateClipAt(*active, tPrev), tPrev);
+                                    TimelineClip wNext = resolveLayerWorldTransform(spec.clips, evaluateClipAt(*active, tNext), tNext);
+                                    const double scaleRatio = (!nativeCoords && image.width() > 0 && spec.sequenceWidth > 0)
+                                        ? static_cast<double>(image.width()) / static_cast<double>(spec.sequenceWidth)
+                                        : 1.0;
+                                    cernia::media::MotionBlurVelocity vel{
+                                        (wNext.offsetX - wPrev.offsetX) * scaleRatio,
+                                        (wNext.offsetY - wPrev.offsetY) * scaleRatio,
+                                        wNext.rotationDeg - wPrev.rotationDeg,
+                                        (wNext.scale - wPrev.scale) / std::max(0.1, world.scale)
+                                    };
+                                    image = cernia::media::applyMotionBlurVelocity(
+                                        image, ef.param1, static_cast<int>(std::lround(ef.param2)), vel);
+                                }
+                            }
                         }
                     };
                     const double opacity = eval.opacity * computeFadeFactor(
@@ -476,27 +513,30 @@ ExportResult runExportJob(
                     if (active->isText || active->isShape) {
                         CompositeLayer layer;
                         layer.trackIndex = active->trackIndex;
-                        layer.scale = eval.scale;
-                        layer.scaleY = eval.scaleY;
-                        layer.offsetX = eval.offsetX;
-                        layer.offsetY = eval.offsetY;
+                        layer.scale = world.scale;
+                        layer.scaleY = world.scaleY;
+                        layer.offsetX = world.offsetX;
+                        layer.offsetY = world.offsetY;
                         layer.opacity = opacity;
                         layer.layerOrder = active->layerOrder;
-                        layer.rotationDeg = eval.rotationDeg;
-                        layer.pivotX = eval.pivotX;
-                        layer.pivotY = eval.pivotY;
-                        layer.offsetZ = eval.offsetZ;
-                        layer.skewX = eval.skewX;
-                        layer.skewY = eval.skewY;
-                        layer.flipH = eval.flipH;
-                        layer.flipV = eval.flipV;
+                        layer.rotationDeg = world.rotationDeg;
+                        layer.pivotX = world.pivotX;
+                        layer.pivotY = world.pivotY;
+                        layer.offsetZ = world.offsetZ;
+                        layer.skewX = world.skewX;
+                        layer.skewY = world.skewY;
+                        layer.flipH = world.flipH;
+                        layer.flipV = world.flipV;
                         layer.blendMode = eval.blendMode;
+                        layer.maskMode = eval.maskMode;
+                        layer.groupId = eval.groupId;
+                        layer.groupMask = eval.groupMask;
                         if (active->isShape && active->hasVectorStyleKeyframes()) {
                             const auto rendered = cernia::media::renderVectorLayerTight(
                                 cernia::media::textSpecFromClip(eval, spec.sequenceWidth, spec.sequenceHeight));
                             if (!rendered.image.isNull()) {
                                 layer.image = rendered.image;
-                                applyEffects(layer.image);
+                                applyEffects(layer.image, true);
                                 layer.useNativeSize = true;
                                 layer.centerShiftX = rendered.centerShiftX;
                                 layer.centerShiftY = rendered.centerShiftY;
@@ -511,7 +551,7 @@ ExportResult runExportJob(
                                 const auto& frameLayer = framesIt->second[static_cast<size_t>(fIdx)];
                                 if (!frameLayer.image.isNull()) {
                                     layer.image = frameLayer.image;
-                                    applyEffects(layer.image);
+                                    applyEffects(layer.image, true);
                                     layer.useNativeSize = true;
                                     layer.centerShiftX = frameLayer.centerShiftX;
                                     layer.centerShiftY = frameLayer.centerShiftY;
@@ -523,7 +563,7 @@ ExportResult runExportJob(
                         const auto vecIt = spec.vectorLayers.find(active->id);
                         if (vecIt != spec.vectorLayers.end() && !vecIt->second.image.isNull()) {
                             layer.image = vecIt->second.image;
-                            applyEffects(layer.image);
+                            applyEffects(layer.image, true);
                             layer.useNativeSize = true;
                             layer.centerShiftX = vecIt->second.centerShiftX;
                             layer.centerShiftY = vecIt->second.centerShiftY;
@@ -533,7 +573,7 @@ ExportResult runExportJob(
                         const auto textIt = spec.textImages.find(active->id);
                         if (textIt != spec.textImages.end() && !textIt->second.isNull()) {
                             layer.image = textIt->second;
-                            applyEffects(layer.image);
+                            applyEffects(layer.image, true);
                             layers.push_back(std::move(layer));
                         }
                         continue;
@@ -561,21 +601,24 @@ ExportResult runExportJob(
                     CompositeLayer layer;
                     layer.trackIndex = active->trackIndex;
                     layer.image = std::move(img);
-                    layer.scale = eval.scale;
-                    layer.scaleY = eval.scaleY;
-                    layer.offsetX = eval.offsetX;
-                    layer.offsetY = eval.offsetY;
+                    layer.scale = world.scale;
+                    layer.scaleY = world.scaleY;
+                    layer.offsetX = world.offsetX;
+                    layer.offsetY = world.offsetY;
                     layer.opacity = opacity;
                     layer.layerOrder = active->layerOrder;
-                    layer.rotationDeg = eval.rotationDeg;
-                    layer.pivotX = eval.pivotX;
-                    layer.pivotY = eval.pivotY;
-                    layer.offsetZ = eval.offsetZ;
-                    layer.skewX = eval.skewX;
-                    layer.skewY = eval.skewY;
-                    layer.flipH = eval.flipH;
-                    layer.flipV = eval.flipV;
+                    layer.rotationDeg = world.rotationDeg;
+                    layer.pivotX = world.pivotX;
+                    layer.pivotY = world.pivotY;
+                    layer.offsetZ = world.offsetZ;
+                    layer.skewX = world.skewX;
+                    layer.skewY = world.skewY;
+                    layer.flipH = world.flipH;
+                    layer.flipV = world.flipV;
                     layer.blendMode = eval.blendMode;
+                    layer.maskMode = eval.maskMode;
+                    layer.groupId = eval.groupId;
+                    layer.groupMask = eval.groupMask;
                     const auto style = makeRasterStyleSpec(eval);
                     if (cernia::media::hasActiveRasterStyle(style)) {
                         auto styled = cernia::media::applyRasterLayerStyle(layer.image, style);
@@ -583,7 +626,7 @@ ExportResult runExportJob(
                         layer.scale *= styled.scaleFactor;
                         layer.scaleY *= styled.scaleFactor;
                     }
-                    applyEffects(layer.image);
+                    applyEffects(layer.image, false);
                     layers.push_back(std::move(layer));
                 }
 

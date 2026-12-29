@@ -78,9 +78,18 @@ struct StyledImageResult {
     double scaleFactor = 1.0;
 };
 
+struct MotionBlurVelocity {
+    double dx = 0.0;
+    double dy = 0.0;
+    double dRotDeg = 0.0;
+    double dScale = 0.0;
+};
+
 LayerEffect makeDefaultLayerEffect(int id, const QString& type);
 bool hasEnabledEffects(const std::vector<LayerEffect>& effects);
 QImage applyLayerEffects(const QImage& input, const std::vector<LayerEffect>& effects, bool previewDownscale = false);
+QImage applyLayerEffectsScaled(const QImage& input, const std::vector<LayerEffect>& effects, double previewScale);
+QImage applyMotionBlurVelocity(const QImage& input, double tune, int samples, const MotionBlurVelocity& velocity);
 bool hasActiveRasterStyle(const LayerStyleSpec& style);
 StyledImageResult applyRasterLayerStyle(const QImage& input, const LayerStyleSpec& style);
 
