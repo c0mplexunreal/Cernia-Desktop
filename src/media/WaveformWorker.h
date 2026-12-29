@@ -11,7 +11,7 @@
 
 namespace cernia::media {
 
-constexpr int kWaveformPeakStepMs = 20; // 50 peaks per second
+constexpr int kWaveformPeakStepMs = 20;
 
 bool extractWaveformPeaksSync(
     const std::string& utf8Path,

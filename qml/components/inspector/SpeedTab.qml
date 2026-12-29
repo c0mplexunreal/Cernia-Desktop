@@ -22,68 +22,25 @@ ColumnLayout {
         }
     }
 
-    RowLayout {
+    AppSlider {
         Layout.fillWidth: true
-        spacing: 6
-
-        Image {
-            id: turtleIcon
-            Layout.preferredWidth: 18
-            Layout.preferredHeight: 18
-            source: "qrc:/qt/qml/Cernia/resources/icons/ic_turtle.svg"
-            sourceSize.width: 36
-            sourceSize.height: 36
-            fillMode: Image.PreserveAspectFit
-
-            MouseArea {
-                id: turtleHover
-                anchors.fill: parent
-                hoverEnabled: true
-                acceptedButtons: Qt.NoButton
-            }
-
-            ToolTip.visible: turtleHover.containsMouse
-            ToolTip.text: "0.05x Slowest"
-            ToolTip.delay: 250
-        }
-
-        AppSlider {
-            Layout.fillWidth: true
-            label: ""
-            labelWidth: 0
-            keyframeProp: "speed"
-            from: 0.05
-            to: 4.0
-            stepSize: 0.05
-            decimals: 2
-            suffix: "x"
-            defaultValue: 1.0
-            value: appController.selectedClipSpeed
-            onEditStarted: appController.timelineModel.beginUndoGroup()
-            onEditFinished: appController.timelineModel.endUndoGroup()
-            onValueEdited: (v, commit) => appController.setSelectedClipSpeed(v, commit)
-        }
-
-        Image {
-            id: rabbitIcon
-            Layout.preferredWidth: 18
-            Layout.preferredHeight: 18
-            source: "qrc:/qt/qml/Cernia/resources/icons/ic_rabbit.svg"
-            sourceSize.width: 36
-            sourceSize.height: 36
-            fillMode: Image.PreserveAspectFit
-
-            MouseArea {
-                id: rabbitHover
-                anchors.fill: parent
-                hoverEnabled: true
-                acceptedButtons: Qt.NoButton
-            }
-
-            ToolTip.visible: rabbitHover.containsMouse
-            ToolTip.text: "4.00x Fastest"
-            ToolTip.delay: 250
-        }
+        label: ""
+        labelWidth: 0
+        leadingIcon: "qrc:/qt/qml/Cernia/resources/icons/ic_turtle.svg"
+        leadingTooltip: "0.05x Slowest"
+        trailingIcon: "qrc:/qt/qml/Cernia/resources/icons/ic_rabbit.svg"
+        trailingTooltip: "4.00x Fastest"
+        keyframeProp: "speed"
+        from: 0.05
+        to: 4.0
+        stepSize: 0.05
+        decimals: 2
+        suffix: "x"
+        defaultValue: 1.0
+        value: appController.selectedClipSpeed
+        onEditStarted: appController.timelineModel.beginUndoGroup()
+        onEditFinished: appController.timelineModel.endUndoGroup()
+        onValueEdited: (v, commit) => appController.setSelectedClipSpeed(v, commit)
     }
 
     GridLayout {

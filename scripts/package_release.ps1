@@ -23,13 +23,11 @@ if (Test-Path $StageDir) { Remove-Item $StageDir -Recurse -Force }
 if (Test-Path $ZipPath) { Remove-Item $ZipPath -Force }
 New-Item -ItemType Directory -Path $StageDir -Force | Out-Null
 
-# 1. Copy executable and runtime DLLs deployed by CMake/windeployqt
 Copy-Item $ExePath $StageDir
 Get-ChildItem -Path $AbsBuild -Filter "*.dll" | ForEach-Object {
     Copy-Item $_.FullName $StageDir
 }
 
-# 2. Bundle app-local MSVC x64 C++ Runtime DLLs so fresh Windows PCs run without extra VC++ Redist install
 $CrtDlls = @(
     "vcruntime140.dll",
     "vcruntime140_1.dll",
@@ -73,7 +71,6 @@ foreach ($dll in $CrtDlls) {
 }
 Write-Host "Bundled MSVC CRT DLLs: $($copiedCrt -join ', ')"
 
-# 3. Copy Qt plugin and QML runtime directories deployed by windeployqt
 $QtDirs = @(
     "generic", "iconengines", "imageformats", "networkinformation",
     "platforms", "qml", "qmltooling", "styles", "tls", "translations"
@@ -85,18 +82,15 @@ foreach ($dir in $QtDirs) {
     }
 }
 
-# 4. Copy license and documentation
 foreach ($doc in @("LICENSE", "README.md")) {
     $src = Join-Path $RepoRoot $doc
     if (Test-Path $src) { Copy-Item $src $StageDir }
 }
 
-# 5. Build Portable ZIP
 Compress-Archive -Path $StageDir -DestinationPath $ZipPath -CompressionLevel Optimal
 $zipSizeMb = [Math]::Round((Get-Item $ZipPath).Length / 1MB, 2)
 Write-Host "Packaged portable ZIP: $ZipPath ($zipSizeMb MB)"
 
-# 6. Build Inno Setup x64 Installer (.exe) if ISCC.exe is installed
 if (-not $SkipInstaller) {
     $IsccCandidates = @(
         "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe",

@@ -1,5 +1,6 @@
 #include "app/AppController.h"
 #include "app/ExportController.h"
+#include "render/EffectPreviewImageProvider.h"
 #include "render/FilmstripImageProvider.h"
 #include "render/ThumbnailImageProvider.h"
 #include "render/VideoPreviewItem.h"
@@ -15,6 +16,7 @@
 #include <QQuickWindow>
 #include <QSGRendererInterface>
 #include <QStringList>
+#include <QSurfaceFormat>
 #include <QTimer>
 
 #include <dwmapi.h>
@@ -45,6 +47,9 @@ void applyWindowsDarkTitleBar(QQuickWindow* window) {
 
 int main(int argc, char* argv[]) {
     QQuickWindow::setGraphicsApi(QSGRendererInterface::Direct3D11);
+    QSurfaceFormat surfaceFormat = QSurfaceFormat::defaultFormat();
+    surfaceFormat.setSamples(4);
+    QSurfaceFormat::setDefaultFormat(surfaceFormat);
     QQuickStyle::setStyle(QStringLiteral("Basic"));
 
     QGuiApplication app(argc, argv);
@@ -67,9 +72,9 @@ int main(int argc, char* argv[]) {
     QObject::connect(&app, &QCoreApplication::aboutToQuit, &exportController, &ExportController::cancelExport);
 
     QQmlApplicationEngine engine;
-    // QQmlEngine takes ownership of both image providers.
     engine.addImageProvider(QStringLiteral("thumbs"), thumbProvider);
     engine.addImageProvider(QStringLiteral("filmstrip"), filmstripProvider);
+    engine.addImageProvider(QStringLiteral("fxpreview"), new EffectPreviewImageProvider());
     engine.rootContext()->setContextProperty(QStringLiteral("appController"), &controller);
     engine.rootContext()->setContextProperty(QStringLiteral("exportController"), &exportController);
 

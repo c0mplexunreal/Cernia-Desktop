@@ -802,7 +802,6 @@ ApplicationWindow {
                         currentIndex: window.leftTabIndex === 0 ? 0 : 1
                         clip: true
 
-                        // Tab 0: Media Bin
                         Item {
                             id: mediaBinPage
                             clip: true
@@ -1293,7 +1292,6 @@ ApplicationWindow {
                             }
                         }
 
-                        // Tab 1: Layer Inspector
                         Flickable {
                             id: layerInspectorFlick
                             clip: true

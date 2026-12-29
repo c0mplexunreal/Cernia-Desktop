@@ -290,7 +290,7 @@ void WasapiAudioOutput::renderLoop() {
     wfx.nBlockAlign = (wfx.nChannels * wfx.wBitsPerSample) / 8;
     wfx.nAvgBytesPerSec = wfx.nSamplesPerSec * wfx.nBlockAlign;
 
-    constexpr REFERENCE_TIME kBufferDuration = 200000; // 20ms target for fast live mute response
+    constexpr REFERENCE_TIME kBufferDuration = 200000;
     const DWORD streamFlags =
         AUDCLNT_STREAMFLAGS_EVENTCALLBACK |
         AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM |
@@ -313,7 +313,6 @@ void WasapiAudioOutput::renderLoop() {
         return;
     }
 
-    // Keep ring threshold strictly above actual hardware buffer to avoid underruns on wireless devices.
     maxBufferedFrames_.store(
         std::max(kMinLookaheadFrames, static_cast<size_t>(bufferFrames) + static_cast<size_t>(kSampleRate / 50)),
         std::memory_order_release);

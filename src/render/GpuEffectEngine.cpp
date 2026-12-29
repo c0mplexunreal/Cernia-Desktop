@@ -141,19 +141,15 @@ void CS_ColorOps(uint3 tid : SV_DispatchThreadID) {
     float4 px = SrcTex.Load(int3(x, y, 0));
 
     if (gMode == 0) {
-        // brightness_contrast: p0=brightness, p1=contrastFactor
         px.rgb = saturate((px.rgb - 0.5) * gP1 + 0.5 + gP0);
     } else if (gMode == 1) {
-        // exposure_gamma: p0=expMult, p1=invGamma
         px.rgb = pow(saturate(px.rgb * gP0), gP1);
     } else if (gMode == 2) {
-        // hue_saturation: p0=hueDeg, p1=satDelta
         float3 hsv = rgb2hsv(px.rgb);
         hsv.x += gP0;
         hsv.y = saturate(hsv.y + gP1);
         px.rgb = hsv2rgb(hsv);
     } else if (gMode == 3) {
-        // invert_color: p0=amount, intParam=keepLuma
         float3 inv = 1.0 - px.rgb;
         if (gIntParam != 0) {
             float lOrig = dot(px.rgb, float3(0.299, 0.587, 0.114));
@@ -162,7 +158,6 @@ void CS_ColorOps(uint3 tid : SV_DispatchThreadID) {
         }
         px.rgb = lerp(px.rgb, inv, gP0);
     } else if (gMode == 4) {
-        // vignette: p0=size, p1=strength
         float nx = (((float)x + 0.5) / (float)gWidth - 0.5) * 2.0;
         float ny = (((float)y + 0.5) / (float)gHeight - 0.5) * 2.0;
         float dist = sqrt(nx * nx + ny * ny);
@@ -171,13 +166,11 @@ void CS_ColorOps(uint3 tid : SV_DispatchThreadID) {
         float darken = 1.0 - gP1 * t * t;
         px.rgb *= darken;
     } else if (gMode == 5) {
-        // colorize: p0=amount, intParam=keepLuma, c0..c2=tintRGB
         float luma = dot(px.rgb, float3(0.299, 0.587, 0.114));
         float3 tint = float3(gC0, gC1, gC2);
         float3 target = gIntParam != 0 ? saturate(tint * (luma * 1.45 + 0.05)) : tint;
         px.rgb = lerp(px.rgb, target, gP0);
     } else if (gMode == 6) {
-        // chroma_key: p0=keyHueDeg, p1=tolerance
         float3 hsv = rgb2hsv(px.rgb);
         float dh = abs(hsv.x - gP0);
         dh = min(dh, 360.0 - dh) / 180.0;
@@ -186,7 +179,6 @@ void CS_ColorOps(uint3 tid : SV_DispatchThreadID) {
         float match = (1.0 - smoothstep(gP1 * 0.5, gP1, dh)) * satGate * valGate;
         px.a *= (1.0 - match);
     } else if (gMode == 7) {
-        // wipe: p0=progress(0..1), p1=cosA, p2=sinA, p3=feather, intParam=invert
         float nx = ((float)x + 0.5) / (float)gWidth - 0.5;
         float ny = ((float)y + 0.5) / (float)gHeight - 0.5;
         float proj = nx * gP1 + ny * gP2 + 0.5;
@@ -197,7 +189,6 @@ void CS_ColorOps(uint3 tid : SV_DispatchThreadID) {
         if (gIntParam != 0) alphaMul = 1.0 - alphaMul;
         px.a *= alphaMul;
     } else if (gMode == 8) {
-        // posterize: p0=levels, p1=mix
         float levels = max(2.0, gP0);
         float3 q = floor(px.rgb * (levels - 1.0) + 0.5) / (levels - 1.0);
         px.rgb = lerp(px.rgb, q, gP1);
@@ -264,7 +255,6 @@ void CS_SpatialFx(uint3 tid : SV_DispatchThreadID) {
     if (x >= gWidth || y >= gHeight) return;
 
     if (gMode == 0) {
-        // directional_blur: p0=stepX, p1=stepY, intParam=samples
         int count = clamp(gIntParam, 2, 24);
         float4 acc = float4(0.0, 0.0, 0.0, 0.0);
         for (int i = 0; i < count; ++i) {
@@ -273,7 +263,6 @@ void CS_SpatialFx(uint3 tid : SV_DispatchThreadID) {
         }
         DstTex[int2(x, y)] = acc / (float)count;
     } else if (gMode == 1) {
-        // zoom_blur: p0=strength, p1=centerX(0..1), p2=centerY(0..1), intParam=samples
         int count = clamp(gIntParam, 4, 24);
         float cx = gP1 * (float)(gWidth - 1);
         float cy = gP2 * (float)(gHeight - 1);
@@ -287,13 +276,11 @@ void CS_SpatialFx(uint3 tid : SV_DispatchThreadID) {
         }
         DstTex[int2(x, y)] = acc / (float)count;
     } else if (gMode == 2) {
-        // rgb_split: p0=dx, p1=dy
         float4 cR = sampleBilinear((float)x + gP0, (float)y + gP1);
         float4 cG = SrcTex.Load(int3(x, y, 0));
         float4 cB = sampleBilinear((float)x - gP0, (float)y - gP1);
         DstTex[int2(x, y)] = float4(cR.r, cG.g, cB.b, max(cG.a, max(cR.a, cB.a)));
     } else if (gMode == 3) {
-        // pixelate: p0=blockSize, p1=mix
         float b = max(2.0, gP0);
         int bx = min(gWidth - 1, (int)(floor((float)x / b) * b + b * 0.5));
         int by = min(gHeight - 1, (int)(floor((float)y / b) * b + b * 0.5));
@@ -301,7 +288,6 @@ void CS_SpatialFx(uint3 tid : SV_DispatchThreadID) {
         float4 pix = SrcTex.Load(int3(bx, by, 0));
         DstTex[int2(x, y)] = lerp(orig, pix, gP1);
     } else if (gMode == 4) {
-        // turbulent_displace: p0=strengthPx, p1=invScale, p2=phase, intParam=octaves
         int octaves = clamp(gIntParam, 1, 4);
         float nx = 0.0;
         float ny = 0.0;
@@ -396,7 +382,6 @@ public:
         if (w <= 0 || h <= 0 || w > 7680 || h > 4320) return false;
         if (!ensureTargetsLocked(w, h)) return false;
 
-        // Upload RGBA8888 once into ping-pong texture A (idx 0)
         context_->UpdateSubresource(
             tex_[0].Get(), 0, nullptr,
             rgbaImage.constBits(),
@@ -475,18 +460,14 @@ public:
                 const float threshold = static_cast<float>(std::clamp(fx.param3, 0.0, 0.98));
                 if (intensity > 0.001f) {
                     const QColor col(fx.colorParam.isEmpty() ? QStringLiteral("#ffffff") : fx.colorParam);
-                    // Preserve original image in texBase_
                     context_->CopyResource(texBase_.Get(), tex_[cur].Get());
-                    // Extract bright regions into 1-cur
                     EffectParamsCB cb{w, h, 0, 0, threshold, 0, 0, 0, 0, 0, 0, 0};
                     dispatchShader(csGlowExtract_.Get(), srv_[cur].Get(), nullptr, uav_[1 - cur].Get(), cb);
                     swapPingPong();
-                    // Separable Gaussian bloom blur
                     dispatchBlur1D(cur, 1 - cur, radius, 1.0f, 0.0f);
                     swapPingPong();
                     dispatchBlur1D(cur, 1 - cur, radius, 0.0f, 1.0f);
                     swapPingPong();
-                    // Composite bloom over texBase_
                     EffectParamsCB compCb{w, h, 0, 0, intensity, 0, 0, 0,
                         static_cast<float>(col.redF()), static_cast<float>(col.greenF()), static_cast<float>(col.blueF()), 1.0f};
                     dispatchShader(csGlowComposite_.Get(), srv_[cur].Get(), srvBase_.Get(), uav_[1 - cur].Get(), compCb);

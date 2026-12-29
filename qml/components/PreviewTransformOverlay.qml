@@ -144,6 +144,7 @@ Item {
     Rectangle {
         id: transformBox
         visible: !root.isNullLayer
+        antialiasing: true
         x: root.boxCenterX - root.boxW * 0.5
         y: root.boxCenterY - root.boxH * 0.5
         width: root.boxW

@@ -8,7 +8,19 @@ ColumnLayout {
     id: effectsTabColumn
     signal addEffectRequested()
     readonly property bool isNonVisual: appController.selectedClipIsAudio || appController.selectedClipIsNull || appController.selectedClipIsCamera
+    property var collapsedIds: ({})
     spacing: Theme.spaceSm
+
+    function isCardCollapsed(fxId) {
+        return collapsedIds[String(fxId)] === true
+    }
+
+    function toggleCardCollapsed(fxId) {
+        const next = Object.assign({}, collapsedIds)
+        const key = String(fxId)
+        next[key] = !next[key]
+        collapsedIds = next
+    }
 
     ColumnLayout {
         visible: !effectsTabColumn.isNonVisual
@@ -30,7 +42,7 @@ ColumnLayout {
             }
 
             AppButton {
-                implicitWidth: 26
+                implicitWidth: 28
                 implicitHeight: 28
                 iconSource: "qrc:/qt/qml/Cernia/resources/icons/ic_copy.svg"
                 iconSize: 13
@@ -41,11 +53,11 @@ ColumnLayout {
             }
 
             AppButton {
+                implicitWidth: 28
                 implicitHeight: 28
-                leftPadding: 8
-                rightPadding: 8
-                text: "Paste"
-                variant: "secondary"
+                iconSource: "qrc:/qt/qml/Cernia/resources/icons/ic_paste.svg"
+                iconSize: 13
+                variant: "ghost"
                 enabled: appController.hasCopiedEffects
                 tooltipText: "Paste Effects"
                 onClicked: appController.pasteEffectsToSelected()
@@ -75,6 +87,7 @@ ColumnLayout {
         Repeater {
             model: appController.selectedClipEffects.length
             delegate: Rectangle {
+                id: fxCard
                 required property int index
                 readonly property var fxItem: index < appController.selectedClipEffects.length
                     ? appController.selectedClipEffects[index]
@@ -96,6 +109,7 @@ ColumnLayout {
                         p4Decimals: 0, p4Suffix: "", p4Centered: false, p4Toggle: false,
                         hasColor: false, colorLabel: "Color"
                     })
+                readonly property bool collapsed: effectsTabColumn.isCardCollapsed(fxItem.id)
                 Layout.fillWidth: true
                 implicitHeight: fxCardCol.implicitHeight + 16
                 radius: Theme.radiusSm
@@ -111,15 +125,27 @@ ColumnLayout {
 
                     RowLayout {
                         Layout.fillWidth: true
-                        spacing: 4
+                        spacing: 3
 
                         AppButton {
-                            implicitWidth: 26
-                            implicitHeight: 26
+                            implicitWidth: 22
+                            implicitHeight: 24
+                            iconSource: "qrc:/qt/qml/Cernia/resources/icons/ic_chevron_down.svg"
+                            iconSize: 11
+                            variant: "ghost"
+                            rotation: fxCard.collapsed ? -90 : 0
+                            tooltipText: fxCard.collapsed ? "Expand Parameters" : "Collapse Parameters"
+                            Behavior on rotation { NumberAnimation { duration: Theme.animFast; easing.type: Theme.animEase } }
+                            onClicked: effectsTabColumn.toggleCardCollapsed(fxItem.id)
+                        }
+
+                        AppButton {
+                            implicitWidth: 24
+                            implicitHeight: 24
                             iconSource: fxItem.enabled
                                 ? "qrc:/qt/qml/Cernia/resources/icons/ic_eye.svg"
                                 : "qrc:/qt/qml/Cernia/resources/icons/ic_eye_off.svg"
-                            iconSize: 14
+                            iconSize: 13
                             variant: "ghost"
                             activeTone: fxItem.enabled ? "" : "warn"
                             tooltipText: "Toggle Effect"
@@ -134,12 +160,19 @@ ColumnLayout {
                             font.pixelSize: Theme.fontSizeSm
                             font.weight: Font.DemiBold
                             color: fxItem.enabled ? Theme.textPrimary : Theme.textDisabled
+
+                            MouseArea {
+                                anchors.fill: parent
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: effectsTabColumn.toggleCardCollapsed(fxItem.id)
+                            }
                         }
 
                         AppButton {
                             implicitWidth: 24
                             implicitHeight: 24
-                            text: "^"
+                            iconSource: "qrc:/qt/qml/Cernia/resources/icons/ic_chevron_up.svg"
+                            iconSize: 12
                             variant: "ghost"
                             enabled: index > 0
                             tooltipText: "Move Up"
@@ -149,7 +182,8 @@ ColumnLayout {
                         AppButton {
                             implicitWidth: 24
                             implicitHeight: 24
-                            text: "v"
+                            iconSource: "qrc:/qt/qml/Cernia/resources/icons/ic_chevron_down.svg"
+                            iconSize: 12
                             variant: "ghost"
                             enabled: index + 1 < appController.selectedClipEffects.length
                             tooltipText: "Move Down"
@@ -157,8 +191,8 @@ ColumnLayout {
                         }
 
                         AppButton {
-                            implicitWidth: 26
-                            implicitHeight: 26
+                            implicitWidth: 24
+                            implicitHeight: 24
                             iconSource: "qrc:/qt/qml/Cernia/resources/icons/ic_trash.svg"
                             iconSize: 13
                             variant: "ghost"
@@ -167,6 +201,11 @@ ColumnLayout {
                             onClicked: appController.removeSelectedLayerEffect(fxItem.id)
                         }
                     }
+
+                    ColumnLayout {
+                        visible: !fxCard.collapsed
+                        Layout.fillWidth: true
+                        spacing: Theme.spaceSm
 
                     AppButton {
                         visible: fxItem.p1Toggle
@@ -320,6 +359,7 @@ ColumnLayout {
                         onColorEdited: (hexColor, commit) => appController.setSelectedLayerEffectParamsEx(
                             fxItem.id, fxItem.param1, fxItem.param2, fxItem.param3, fxItem.param4, hexColor, commit)
                     }
+                    }
                 }
             }
         }
@@ -339,79 +379,6 @@ ColumnLayout {
         font.family: Theme.fontSans
         font.pixelSize: Theme.fontSizeXs
         color: Theme.textMuted
-    }
-
-    RowLayout {
-        Layout.fillWidth: true
-        spacing: 6
-
-        Text {
-            Layout.fillWidth: true
-            text: "FADE"
-            font.family: Theme.fontSans
-            font.pixelSize: Theme.fontSizeXs
-            font.weight: Font.DemiBold
-            font.letterSpacing: 0.6
-            color: Theme.accentText
-        }
-
-        AppButton {
-            implicitHeight: 22
-            text: "Reset"
-            variant: "ghost"
-            onClicked: appController.setSelectedClipFadePcts(0.0, 0.0, true)
-        }
-    }
-
-    AppSlider {
-        Layout.fillWidth: true
-        label: "Fade In"
-        from: 0.0
-        to: 1.0
-        stepSize: 0.01
-        displayMultiplier: 100.0
-        decimals: 0
-        suffix: "%"
-        value: appController.selectedClipFadeInPct
-        defaultValue: 0.0
-        onEditStarted: appController.timelineModel.beginUndoGroup()
-        onEditFinished: appController.timelineModel.endUndoGroup()
-        onValueEdited: (v, commit) => appController.setSelectedClipFadePcts(
-            v,
-            appController.selectedClipFadeOutPct,
-            commit)
-    }
-
-    AppSlider {
-        Layout.fillWidth: true
-        label: "Fade Out"
-        from: 0.0
-        to: 1.0
-        stepSize: 0.01
-        displayMultiplier: 100.0
-        decimals: 0
-        suffix: "%"
-        value: appController.selectedClipFadeOutPct
-        defaultValue: 0.0
-        onEditStarted: appController.timelineModel.beginUndoGroup()
-        onEditFinished: appController.timelineModel.endUndoGroup()
-        onValueEdited: (v, commit) => appController.setSelectedClipFadePcts(
-            appController.selectedClipFadeInPct,
-            v,
-            commit)
-    }
-
-    InfoRow {
-        Layout.fillWidth: true
-        label: "Length"
-        value: appController.selectedClipFadeSummaryText
-        labelWidth: 56
-    }
-
-    Rectangle {
-        Layout.fillWidth: true
-        Layout.preferredHeight: 1
-        color: Theme.borderSubtle
     }
 
     Text {

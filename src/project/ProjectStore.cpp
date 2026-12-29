@@ -731,7 +731,6 @@ bool isNewerReleaseTag(const QString& currentTag, const QString& candidateTag) {
         v.patch = parts.size() >= 3 ? parts[2].toInt() : 0;
         v.isPrerelease = !pre.isEmpty();
         if (v.isPrerelease) {
-            // Extract trailing prerelease counter (e.g. beta -> 1, beta.2 -> 2, rc.1 -> 101)
             int baseRank = 0;
             if (pre.startsWith(QStringLiteral("rc"))) baseRank = 100;
             else if (pre.startsWith(QStringLiteral("beta"))) baseRank = 50;
@@ -755,7 +754,6 @@ bool isNewerReleaseTag(const QString& currentTag, const QString& candidateTag) {
     if (cand.major != cur.major) return cand.major > cur.major;
     if (cand.minor != cur.minor) return cand.minor > cur.minor;
     if (cand.patch != cur.patch) return cand.patch > cur.patch;
-    // Stable release (isPrerelease == false) is newer than prerelease of same X.Y.Z
     if (cand.isPrerelease != cur.isPrerelease) return !cand.isPrerelease;
     if (cand.isPrerelease) return cand.preNum > cur.preNum;
     return false;
@@ -1150,7 +1148,6 @@ bool ProjectStore::deleteProject(const QString& projectId, bool deleteFiles, QSt
         return false;
     }
 
-    // Remove only known Cernia project files, then rmdir if the folder is now empty.
     QFile::remove(filePath);
     QFile::remove(QDir(dirPath).filePath(QStringLiteral("poster.jpg")));
     QFile::remove(QDir(dirPath).filePath(QStringLiteral("poster.png")));
@@ -1237,7 +1234,6 @@ bool ProjectStore::exportProjectPackage(
         c.sourcePath = mapAndCopy(c.sourcePath);
     }
 
-    // Copy custom .ttf/.otf fonts into fonts/ so Portable Bundles render identically on other PCs.
     QStringList fontCandidates = doc.bundledFonts;
     for (const QString& fp : extraFontPaths) {
         if (!fp.trimmed().isEmpty() && !fontCandidates.contains(fp)) fontCandidates.push_back(fp);

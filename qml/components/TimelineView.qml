@@ -1057,7 +1057,6 @@ Rectangle {
             }
         }
 
-        // Fixed viewport-sized ruler above tracks so dragging never pans the Flickable.
         Rectangle {
             id: rulerViewport
             anchors.left: leftGutter.right
@@ -1099,7 +1098,6 @@ Rectangle {
                     ctx.font = "10px 'Cascadia Mono', Consolas, monospace"
                     ctx.textBaseline = "top"
 
-                    // Frame ticks (detailed when zoomed in).
                     if (framePx >= 6) {
                         for (let s = startSec; s <= endSec; ++s) {
                             for (let f = 1; f < fps; ++f) {
@@ -1134,7 +1132,6 @@ Rectangle {
                         }
                     }
 
-                    // 1-second minor ticks.
                     if (pps >= 14) {
                         ctx.fillStyle = Theme.rulerTickMedium
                         for (let s = startSec; s <= endSec; ++s) {
@@ -1145,7 +1142,6 @@ Rectangle {
                         }
                     }
 
-                    // Major labeled ticks.
                     const firstMajor = Math.floor(startSec / stepSec) * stepSec
                     for (let s = Math.max(0, firstMajor); s <= endSec + stepSec; s += stepSec) {
                         const ms = Math.round(s * 1000)
@@ -1514,7 +1510,6 @@ Rectangle {
                         Behavior on color { enabled: !clipBlock.isDragging; ColorAnimation { duration: Theme.animFast; easing.type: Theme.animEase } }
                         Behavior on border.color { enabled: !clipBlock.isDragging; ColorAnimation { duration: Theme.animFast; easing.type: Theme.animEase } }
 
-                        // Filmstrip tile strip (viewport-culled, clean URL without query flicker).
                         Item {
                             id: filmstripArea
                             visible: clipBlock.showFilmstrip
@@ -1600,7 +1595,6 @@ Rectangle {
                             }
                         }
 
-                        // Compact header band above filmstrip.
                         Rectangle {
                             id: clipHeader
                             anchors.left: parent.left
@@ -1705,7 +1699,6 @@ Rectangle {
                             color: Theme.textSecondary
                         }
 
-                        // 3px track-colored left accent strip.
                         Rectangle {
                             anchors.left: parent.left
                             anchors.top: parent.top
@@ -1739,7 +1732,6 @@ Rectangle {
                             z: 2
                         }
 
-                        // 2px bright top bar on selected clip.
                         Rectangle {
                             visible: clipBlock.isSelected
                             anchors.left: parent.left
@@ -1853,7 +1845,6 @@ Rectangle {
                             }
                         }
 
-                        // Center click/drag/razor area.
                         MouseArea {
                             id: clipMouse
                             anchors.fill: parent
@@ -1960,7 +1951,6 @@ Rectangle {
                             }
                         }
 
-                        // Left edge trim handle (7px hit area).
                         MouseArea {
                             id: leftTrim
                             visible: root.editTool === "select" && !clipBlock.layerLocked
@@ -2000,7 +1990,6 @@ Rectangle {
                             ToolTip.text: appController.formatTimecode(clipBlock.durationMs)
                         }
 
-                        // Right edge trim handle (7px hit area).
                         MouseArea {
                             id: rightTrim
                             visible: root.editTool === "select" && !clipBlock.layerLocked
@@ -2179,7 +2168,6 @@ Rectangle {
                     }
                 }
 
-                // Translucent 1-frame highlight band beside playhead (Premiere style).
                 Rectangle {
                     visible: root.clipCount > 0 && root.totalDurationMs > 0 && root.framePx >= 3
                     x: Math.max(0, (root.positionMs / 1000.0) * root.pixelsPerSecond)
@@ -2203,7 +2191,6 @@ Rectangle {
             }
         }
 
-        // 1-frame band over the ruler.
         Rectangle {
             visible: root.clipCount > 0 && root.totalDurationMs > 0 && root.framePx >= 3
             x: leftGutter.width + (root.positionMs / 1000.0) * root.pixelsPerSecond - timelineFlick.contentX
@@ -2214,7 +2201,6 @@ Rectangle {
             z: 26
         }
 
-        // Enlarged flat playhead cap rendered on top of the fixed ruler viewport.
         Canvas {
             id: playheadCap
             visible: root.clipCount > 0 && root.totalDurationMs > 0

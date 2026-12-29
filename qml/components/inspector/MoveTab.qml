@@ -15,8 +15,8 @@ ColumnLayout {
 
         Repeater {
             model: [
-                { label: "Pos", icon: "qrc:/qt/qml/Cernia/resources/icons/ic_move.svg" },
-                { label: "Rot", icon: "qrc:/qt/qml/Cernia/resources/icons/ic_rotate.svg" },
+                { label: "Position", icon: "qrc:/qt/qml/Cernia/resources/icons/ic_move.svg" },
+                { label: "Rotation", icon: "qrc:/qt/qml/Cernia/resources/icons/ic_rotate.svg" },
                 { label: "Scale", icon: "qrc:/qt/qml/Cernia/resources/icons/ic_scale.svg" },
                 { label: "Pivot", icon: "qrc:/qt/qml/Cernia/resources/icons/ic_pivot.svg" },
                 { label: "Skew", icon: "qrc:/qt/qml/Cernia/resources/icons/ic_skew.svg" }
@@ -26,10 +26,10 @@ ColumnLayout {
                 required property int index
                 required property var modelData
                 Layout.fillWidth: true
-                Layout.preferredHeight: 26
+                Layout.preferredHeight: 28
                 iconSource: modelData.icon
-                iconSize: 12
-                text: modelData.label
+                iconSize: 14
+                tooltipText: modelData.label
                 activeTone: moveTab.transformSubTab === index ? "accent" : ""
                 onClicked: moveTab.transformSubTab = index
             }
@@ -115,10 +115,10 @@ ColumnLayout {
 
             AppButton {
                 Layout.fillWidth: true
-                Layout.preferredHeight: 26
+                Layout.preferredHeight: 28
                 iconSource: "qrc:/qt/qml/Cernia/resources/icons/ic_flip_h.svg"
-                iconSize: 12
-                text: "Flip H"
+                iconSize: 14
+                tooltipText: "Flip Horizontal"
                 activeTone: appController.selectedClipFlipH ? "accent" : ""
                 onClicked: appController.flipLayer(
                     appController.timelineModel.selectedClipId,
@@ -127,10 +127,10 @@ ColumnLayout {
 
             AppButton {
                 Layout.fillWidth: true
-                Layout.preferredHeight: 26
+                Layout.preferredHeight: 28
                 iconSource: "qrc:/qt/qml/Cernia/resources/icons/ic_flip_v.svg"
-                iconSize: 12
-                text: "Flip V"
+                iconSize: 14
+                tooltipText: "Flip Vertical"
                 activeTone: appController.selectedClipFlipV ? "accent" : ""
                 onClicked: appController.flipLayer(
                     appController.timelineModel.selectedClipId,
@@ -139,10 +139,10 @@ ColumnLayout {
 
             AppButton {
                 Layout.fillWidth: true
-                Layout.preferredHeight: 26
+                Layout.preferredHeight: 28
                 iconSource: "qrc:/qt/qml/Cernia/resources/icons/ic_fit.svg"
-                iconSize: 12
-                text: "Fill"
+                iconSize: 14
+                tooltipText: "Fill Canvas"
                 onClicked: appController.fillLayerToCanvas(
                     appController.timelineModel.selectedClipId,
                     false)
@@ -150,10 +150,10 @@ ColumnLayout {
 
             AppButton {
                 Layout.fillWidth: true
-                Layout.preferredHeight: 26
+                Layout.preferredHeight: 28
                 iconSource: "qrc:/qt/qml/Cernia/resources/icons/ic_expand.svg"
-                iconSize: 12
-                text: "Stretch"
+                iconSize: 14
+                tooltipText: "Stretch to Canvas"
                 onClicked: appController.fillLayerToCanvas(
                     appController.timelineModel.selectedClipId,
                     true)
@@ -390,10 +390,10 @@ ColumnLayout {
 
             AppButton {
                 Layout.fillWidth: true
-                Layout.preferredHeight: 26
+                Layout.preferredHeight: 28
                 iconSource: "qrc:/qt/qml/Cernia/resources/icons/ic_flip_h.svg"
-                iconSize: 12
-                text: "Flip H"
+                iconSize: 14
+                tooltipText: "Flip Horizontal"
                 activeTone: appController.selectedClipFlipH ? "accent" : ""
                 onClicked: appController.flipLayer(
                     appController.timelineModel.selectedClipId,
@@ -402,10 +402,10 @@ ColumnLayout {
 
             AppButton {
                 Layout.fillWidth: true
-                Layout.preferredHeight: 26
+                Layout.preferredHeight: 28
                 iconSource: "qrc:/qt/qml/Cernia/resources/icons/ic_flip_v.svg"
-                iconSize: 12
-                text: "Flip V"
+                iconSize: 14
+                tooltipText: "Flip Vertical"
                 activeTone: appController.selectedClipFlipV ? "accent" : ""
                 onClicked: appController.flipLayer(
                     appController.timelineModel.selectedClipId,
@@ -490,13 +490,15 @@ ColumnLayout {
                 elide: Text.ElideRight
             }
 
-            indicator: Text {
-                x: parentCombo.width - width - 6
+            indicator: Image {
+                x: parentCombo.width - width - 7
                 y: (parentCombo.height - height) / 2
-                text: "v"
-                color: Theme.textMuted
-                font.family: Theme.fontMono
-                font.pixelSize: 9
+                width: 12
+                height: 12
+                source: "qrc:/qt/qml/Cernia/resources/icons/ic_chevron_down.svg"
+                sourceSize.width: 24
+                sourceSize.height: 24
+                opacity: 0.7
             }
         }
     }

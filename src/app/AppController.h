@@ -735,8 +735,8 @@ private:
     int selectedBinIndex_ = -1;
     std::vector<int> selectedBinIndices_;
     int binSelectionAnchor_ = -1;
-    ThumbnailImageProvider* thumbnailProvider_ = nullptr; // non-owning; owned by QQmlEngine
-    FilmstripImageProvider* filmstripProvider_ = nullptr; // non-owning; owned by QQmlEngine
+    ThumbnailImageProvider* thumbnailProvider_ = nullptr;
+    FilmstripImageProvider* filmstripProvider_ = nullptr;
     int filmstripRevision_ = 0;
     uint64_t filmstripBatchGen_ = 0;
     QTimer filmstripNotifyTimer_;

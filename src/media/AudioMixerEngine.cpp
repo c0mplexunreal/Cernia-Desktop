@@ -21,7 +21,7 @@ namespace {
 
 constexpr int kOutRate = cernia::audio::WasapiAudioOutput::kSampleRate;
 constexpr int kOutChannels = cernia::audio::WasapiAudioOutput::kChannels;
-constexpr int kBlockFrames = (kOutRate * 20) / 1000; // 960 frames = 20ms
+constexpr int kBlockFrames = (kOutRate * 20) / 1000;
 
 struct AvFormatDeleter {
     void operator()(AVFormatContext* ctx) const noexcept { if (ctx) avformat_close_input(&ctx); }

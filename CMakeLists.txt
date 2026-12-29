@@ -36,6 +36,10 @@ add_library(cernia_core STATIC
     src/media/TextRenderer.h
     src/media/TextRenderer.cpp
     src/media/ParallelRows.h
+    src/media/EffectCatalogInternal.h
+    src/media/EffectCatalog.cpp
+    src/media/EffectKernelsA.cpp
+    src/media/EffectKernelsB.cpp
     src/media/LayerEffectProcessor.h
     src/media/LayerEffectProcessor.cpp
     src/project/ProjectStore.h
@@ -91,6 +95,8 @@ qt_add_executable(cernia WIN32
     src/app/ExportController.cpp
     src/render/VideoPreviewItem.h
     src/render/VideoPreviewItem.cpp
+    src/render/EffectPreviewImageProvider.h
+    src/render/EffectPreviewImageProvider.cpp
     src/render/WaveformItem.h
     src/render/WaveformItem.cpp
     src/render/ThumbnailImageProvider.h
@@ -171,6 +177,15 @@ qt_add_qml_module(cernia
         resources/icons/ic_search.svg
         resources/icons/ic_more.svg
         resources/icons/ic_copy.svg
+        resources/icons/ic_paste.svg
+        resources/icons/ic_arrow_left.svg
+        resources/icons/ic_chevron_up.svg
+        resources/icons/ic_chevron_down.svg
+        resources/icons/ic_shape_rect.svg
+        resources/icons/ic_shape_rounded.svg
+        resources/icons/ic_shape_circle.svg
+        resources/icons/ic_shape_triangle.svg
+        resources/icons/ic_shape_star.svg
         resources/icons/ic_edit.svg
         resources/icons/ic_alert.svg
         resources/icons/ic_fill.svg
@@ -269,6 +284,8 @@ add_executable(media_smoke_test
     src/render/ThumbnailImageProvider.cpp
     src/render/FilmstripImageProvider.h
     src/render/FilmstripImageProvider.cpp
+    src/render/EffectPreviewImageProvider.h
+    src/render/EffectPreviewImageProvider.cpp
 )
 target_compile_options(media_smoke_test PRIVATE /utf-8 /W4)
 target_link_libraries(media_smoke_test PRIVATE cernia_core Qt6::Gui Qt6::Quick)

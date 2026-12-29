@@ -63,7 +63,6 @@ Popup {
             }
         }
 
-        // Section 1: Hardware & Performance
         ColumnLayout {
             Layout.fillWidth: true
             spacing: Theme.spaceSm
@@ -191,7 +190,6 @@ Popup {
 
         Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.borderSubtle }
 
-        // Section 2: Projects & Auto-Save
         ColumnLayout {
             Layout.fillWidth: true
             spacing: Theme.spaceSm
@@ -275,7 +273,6 @@ Popup {
 
         Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.borderSubtle }
 
-        // Section 3: Updates & About
         ColumnLayout {
             Layout.fillWidth: true
             spacing: Theme.spaceSm

@@ -106,6 +106,21 @@ ColumnLayout {
         root.val = clamp01(1 - ny)
     }
 
+    function paintCheckerRounded(ctx, w, h, size, radius) {
+        ctx.save()
+        const r = Math.min(radius, w * 0.5, h * 0.5)
+        ctx.beginPath()
+        ctx.moveTo(r, 0)
+        ctx.arcTo(w, 0, w, h, r)
+        ctx.arcTo(w, h, 0, h, r)
+        ctx.arcTo(0, h, 0, 0, r)
+        ctx.arcTo(0, 0, w, 0, r)
+        ctx.closePath()
+        ctx.clip()
+        paintChecker(ctx, w, h, size)
+        ctx.restore()
+    }
+
     function paintChecker(ctx, w, h, size) {
         for (let y = 0; y < h; y += size) {
             for (let x = 0; x < w; x += size) {
@@ -143,23 +158,19 @@ ColumnLayout {
             color: Theme.textMuted
         }
 
-        Rectangle {
+        Item {
             id: swatch
             Layout.preferredWidth: 40
             Layout.preferredHeight: 24
-            radius: Theme.radiusXs
-            color: "transparent"
-            border.width: 1
-            border.color: Theme.borderStrong
-            clip: true
 
             Canvas {
                 id: swatchChecker
                 anchors.fill: parent
+                anchors.margins: 1
                 onPaint: {
                     const ctx = getContext("2d")
                     ctx.clearRect(0, 0, width, height)
-                    root.paintChecker(ctx, width, height, 5)
+                    root.paintCheckerRounded(ctx, width, height, 5, Math.max(1, Theme.radiusXs - 1))
                 }
                 onWidthChanged: requestPaint()
                 onHeightChanged: requestPaint()
@@ -167,8 +178,19 @@ ColumnLayout {
 
             Rectangle {
                 anchors.fill: parent
-                radius: Theme.radiusXs
+                anchors.margins: 1
+                radius: Math.max(1, Theme.radiusXs - 1)
                 color: root.colorValue
+                antialiasing: true
+            }
+
+            Rectangle {
+                anchors.fill: parent
+                radius: Theme.radiusXs
+                color: "transparent"
+                border.width: 1
+                border.color: Theme.borderStrong
+                antialiasing: true
             }
 
             Connections {
@@ -409,7 +431,7 @@ ColumnLayout {
                         onPaint: {
                             const ctx = getContext("2d")
                             ctx.clearRect(0, 0, width, height)
-                            root.paintChecker(ctx, width, height, 5)
+                            root.paintCheckerRounded(ctx, width, height, 5, 3)
                         }
                         onWidthChanged: requestPaint()
                         onHeightChanged: requestPaint()
@@ -553,7 +575,7 @@ ColumnLayout {
                             onPaint: {
                                 const ctx = getContext("2d")
                                 ctx.clearRect(0, 0, width, height)
-                                root.paintChecker(ctx, width, height, 4)
+                                root.paintCheckerRounded(ctx, width, height, 4, 9)
                             }
                             onWidthChanged: requestPaint()
                             onHeightChanged: requestPaint()

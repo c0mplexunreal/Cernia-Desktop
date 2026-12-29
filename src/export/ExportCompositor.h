@@ -44,8 +44,6 @@ public:
         const QString& background,
         bool preserveAlpha = false);
 
-    // Draws background then layers sorted ascending by (layerOrder, trackIndex).
-    // Returns a reusable Format_RGBA8888 canvas owned by this compositor.
     const QImage& composeFrame(const std::vector<CompositeLayer>& layers);
 
     int width() const { return outWidth_; }

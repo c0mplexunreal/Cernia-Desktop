@@ -513,6 +513,7 @@ QVariantList AppController::effectCatalog() const {
         item.insert(QStringLiteral("name"), meta.name);
         item.insert(QStringLiteral("categoryId"), meta.categoryId);
         item.insert(QStringLiteral("description"), meta.description);
+        item.insert(QStringLiteral("previewUrl"), QStringLiteral("image://fxpreview/%1").arg(meta.type));
         out.push_back(item);
     }
     return out;

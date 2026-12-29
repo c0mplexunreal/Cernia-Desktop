@@ -119,13 +119,15 @@ ColumnLayout {
                     elide: Text.ElideRight
                 }
 
-                indicator: Text {
-                    x: fontCombo.width - width - 6
+                indicator: Image {
+                    x: fontCombo.width - width - 7
                     y: (fontCombo.height - height) / 2
-                    text: "v"
-                    color: Theme.textMuted
-                    font.family: Theme.fontMono
-                    font.pixelSize: 9
+                    width: 12
+                    height: 12
+                    source: "qrc:/qt/qml/Cernia/resources/icons/ic_chevron_down.svg"
+                    sourceSize.width: 24
+                    sourceSize.height: 24
+                    opacity: 0.7
                 }
 
                 delegate: ItemDelegate {
@@ -312,18 +314,20 @@ ColumnLayout {
 
             Repeater {
                 model: [
-                    { label: "Rect", value: "rect" },
-                    { label: "Rounded", value: "roundedRect" },
-                    { label: "Circle", value: "ellipse" },
-                    { label: "Triangle", value: "triangle" },
-                    { label: "Star", value: "star" }
+                    { label: "Rectangle", value: "rect", icon: "qrc:/qt/qml/Cernia/resources/icons/ic_shape_rect.svg" },
+                    { label: "Rounded Rectangle", value: "roundedRect", icon: "qrc:/qt/qml/Cernia/resources/icons/ic_shape_rounded.svg" },
+                    { label: "Circle / Ellipse", value: "ellipse", icon: "qrc:/qt/qml/Cernia/resources/icons/ic_shape_circle.svg" },
+                    { label: "Triangle", value: "triangle", icon: "qrc:/qt/qml/Cernia/resources/icons/ic_shape_triangle.svg" },
+                    { label: "Star", value: "star", icon: "qrc:/qt/qml/Cernia/resources/icons/ic_shape_star.svg" }
                 ]
 
                 AppButton {
                     required property var modelData
                     Layout.fillWidth: true
-                    Layout.preferredHeight: 26
-                    text: modelData.label
+                    Layout.preferredHeight: 28
+                    iconSource: modelData.icon
+                    iconSize: 15
+                    tooltipText: modelData.label
                     activeTone: appController.selectedClipShapeType === modelData.value ? "accent" : ""
                     onClicked: appController.setSelectedLayerShape(
                         modelData.value,

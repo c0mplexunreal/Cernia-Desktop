@@ -16,6 +16,7 @@
 #include "media/WaveformWorker.h"
 #include "project/ProjectStore.h"
 #include "render/D3DRenderStub.h"
+#include "render/EffectPreviewImageProvider.h"
 #include "render/FilmstripImageProvider.h"
 #include "render/GpuEffectEngine.h"
 #include "render/ThumbnailImageProvider.h"
@@ -116,13 +117,11 @@ void testPhase5TimelineAndMixer() {
     assert(clipA > 0 && clipB > 0 && clipC > 0);
     assert(model.totalDurationMs() == 6000);
 
-    // clipStackAtPosition returns both V1 and V2 bottom-to-top.
     const auto stack = model.clipStackAtPosition(1500);
     assert(stack.size() == 2);
     assert(stack[0].trackIndex == 0 && stack[0].clipId == clipA);
     assert(stack[1].trackIndex == 1 && stack[1].clipId == clipB);
 
-    // Hiding V1 keeps totalDurationMs unchanged and flags update atomically.
     model.setTrackVisible(0, false);
     assert(!flags->isTrackVisible(0));
     assert(!flags->isTrackAudible(0));
@@ -132,13 +131,11 @@ void testPhase5TimelineAndMixer() {
     model.setTrackVisible(0, true);
     assert(flags->isTrackVisible(0));
 
-    // Live mute atomic flag.
     model.setTrackMuted(1, true);
     assert(!flags->isTrackAudible(1));
     model.setTrackMuted(1, false);
     assert(flags->isTrackAudible(1));
 
-    // AudioMixerEngine soft-clip/clamp bounds.
     float mix[4] = {0.0f, 0.0f, 0.0f, 0.0f};
     const float loudA[4] = {0.8f, -0.8f, 1.0f, -1.0f};
     const float loudB[4] = {0.8f, -0.8f, 0.9f, -0.9f};
@@ -148,31 +145,26 @@ void testPhase5TimelineAndMixer() {
         assert(s >= -1.0f && s <= 1.0f);
     }
 
-    // Non-destructive Edge Trim clamped to [0, sourceDurationMs].
     assert(model.trimClipLeft(clipA, 500, 40));
     assert(model.clipById(clipA)->startMs == 500 && model.clipById(clipA)->inMs == 500);
     assert(model.trimClipLeft(clipA, 0, 40));
     assert(model.clipById(clipA)->startMs == 0 && model.clipById(clipA)->inMs == 0);
     assert(!model.trimClipRight(clipC, 99999, 40));
 
-    // Undo / Redo.
     assert(model.canUndo());
     assert(model.undo());
     assert(model.clipById(clipA)->startMs == 500);
     assert(model.redo());
     assert(model.clipById(clipA)->startMs == 0);
 
-    // Razor split by explicit clip ID.
     assert(model.splitClipByIdAt(clipA, 1500, 40));
     assert(model.clipById(clipA)->durationMs == 1500);
 
-    // Ripple delete shifts clipC on V1 left flush.
     assert(model.rippleDeleteClip(clipA));
     assert(model.clipById(clipC)->startMs < 4000);
     assert(model.undo());
     assert(model.clipById(clipC)->startMs == 4000);
 
-    // Edge jump + Duplicate.
     assert(model.nextClipEdgeMs(0, 1) > 0);
     assert(model.duplicateSelectedClip() > 0);
 }
@@ -217,13 +209,11 @@ void testPhase55FpsAndFilmstrip() {
     assert(snapMsToFrameGrid(1010, 30.0) == 1000);
     assert(snapMsToFrameGrid(1010, 60.0) == 1017);
 
-    // FPS-aware maxPps bounds.
     assert(std::max(1200.0, 24.0 * 48.0) == 1200.0);
     assert(std::max(1200.0, 30.0 * 48.0) == 1440.0);
     assert(std::max(1200.0, 60.0 * 48.0) == 2880.0);
     assert(std::max(1200.0, 120.0 * 48.0) == 5760.0);
 
-    // FilmstripImageProvider LRU eviction at kMaxTiles (360).
     FilmstripImageProvider fsProvider;
     QImage tileImg(64, 36, QImage::Format_RGBA8888);
     tileImg.fill(Qt::green);
@@ -238,12 +228,10 @@ void testPhase55FpsAndFilmstrip() {
     fsProvider.removeSourcePrefix(QStringLiteral("fs_1_"));
     assert(fsProvider.tileCount() == 0);
 
-    // Filmstrip missing path fails cleanly.
     cernia::media::DecodedFrame missingFrame;
     std::string missingErr;
     assert(!cernia::media::decodeFilmstripTileSync("D:/no_such_cernia_file.mp4", 0, 64, 36, missingFrame, missingErr));
 
-    // Optional real Vietnamese-named mp4 filmstrip decode if ffmpeg CLI exists.
     bool viDecodeOk = false;
     const std::filesystem::path ffmpegExe = findFfmpegExe();
     if (!ffmpegExe.empty()) {
@@ -340,7 +328,6 @@ void testPhase6ProjectStore() {
 
     assert(cernia::project::saveProjectDocument(doc, projPath, err));
 
-    // Round-trip load + Missing Media verification.
     cernia::project::ProjectDocument loaded;
     assert(cernia::project::loadProjectDocument(projPath, loaded, err));
     assert(loaded.name == viName);
@@ -357,7 +344,6 @@ void testPhase6ProjectStore() {
     assert(std::abs(loaded.clips[0].volume - 1.35) < 0.001);
     assert(loaded.mediaBin.size() == 1 && loaded.mediaBin[0].missing);
 
-    // Timeline skips missing clips in preview stack and relinks cleanly.
     TimelineModel tm;
     tm.loadProjectState(loaded.tracks, loaded.clips, loaded.positionMs, loaded.nextClipId);
     assert(tm.clipStackAtPosition(2000).empty());
@@ -365,7 +351,6 @@ void testPhase6ProjectStore() {
     assert(!tm.clipById(4)->missing);
     assert(tm.clipById(4)->durationMs == 1750);
 
-    // Corrupt JSON and unsupported schema fail cleanly.
     const QString badFile = tempRoot + QStringLiteral("/bad.cernia");
     {
         QFile f(badFile);
@@ -382,7 +367,6 @@ void testPhase6ProjectStore() {
     }
     assert(!cernia::project::loadProjectDocument(badSchema, loaded, err) && !err.isEmpty());
 
-    // Rename, duplicate and path-traversal delete guard.
     assert(store.renameProject(doc.id, QStringLiteral("Renamed VN \u0111\u00e3 \u0111\u1ed5i"), err));
     cernia::project::ProjectSummary copySum;
     assert(store.duplicateProject(doc.id, copySum, err));
@@ -416,7 +400,6 @@ void testPhase6Delta() {
         QFile f(mediaB); assert(f.open(QIODevice::WriteOnly)); f.write("bbb");
     }
 
-    // Background normalization + garbage fallback.
     assert(cernia::project::normalizeSequenceBackground(QStringLiteral("#D1D5DB")) == QStringLiteral("#d1d5db"));
     assert(cernia::project::normalizeSequenceBackground(QStringLiteral("transparent")) == QStringLiteral("transparent"));
     assert(cernia::project::normalizeSequenceBackground(QStringLiteral("not-a-color")) == QStringLiteral("#000000"));
@@ -429,11 +412,9 @@ void testPhase6Delta() {
     assert(store.createProject(QStringLiteral("Delta Test"), 1080, 1350, 30.0, QStringLiteral("transparent"), customDir, doc, projPath, err));
     assert(doc.sequenceBackground == QStringLiteral("transparent"));
 
-    // Duplicate registration deduplicates by canonical path.
     store.registerProjectFile(doc.id, projPath);
     assert(store.listProjects().size() == 1);
 
-    // Save two clips with identical basename from different dirs and export portable bundle.
     cernia::project::ProjectMediaItem mA; mA.sourcePath = mediaA; mA.fileName = QStringLiteral("clip.mp4"); mA.hasVideo = true;
     cernia::project::ProjectMediaItem mB; mB.sourcePath = mediaB; mB.fileName = QStringLiteral("clip.mp4"); mB.hasVideo = true;
     doc.mediaBin = { mA, mB };
@@ -450,16 +431,13 @@ void testPhase6Delta() {
     assert(bundleDoc.clips.size() == 2 && !bundleDoc.clips[0].missing && !bundleDoc.clips[1].missing);
     assert(bundleDoc.clips[0].sourcePath != bundleDoc.clips[1].sourcePath);
 
-    // Duplicate outside-root project.
     cernia::project::ProjectSummary copySum;
     assert(store.duplicateProject(doc.id, copySum, err));
     assert(store.listProjects().size() == 2);
 
-    // Delete mode 1: Remove from Hub keeps file on disk.
     assert(store.deleteProject(copySum.id, false, err));
     assert(QFileInfo::exists(copySum.projectFilePath));
 
-    // Delete mode 2: Delete Files does NOT delete unrelated sibling files in folder.
     const QString keepFile = QFileInfo(projPath).absolutePath() + QStringLiteral("/keep_user_note.txt");
     {
         QFile f(keepFile); assert(f.open(QIODevice::WriteOnly)); f.write("do not delete");
@@ -2579,7 +2557,6 @@ void testPhase15B1Workflow() {
     const int s3 = model.addShapeClipAt(QStringLiteral("star"), 0, 4000, 16.0 / 9.0);
     assert(s1 > 0 && s2 > 0 && s3 > 0);
 
-    // 1. Beat Markers: add, jump, snap, toggle remove, undo, and .cernia persistence
     assert(model.toggleMarkerAt(1200));
     assert(model.toggleMarkerAt(2500));
     assert(model.markers().size() == 2);
@@ -2615,7 +2592,6 @@ void testPhase15B1Workflow() {
     assert(model.undo());
     assert(model.markers().size() == 2);
 
-    // 2. Copy/Paste Effects (with effect keyframe ID remapping) & Layer Style
     const int fxId = model.addLayerEffect(s1, QStringLiteral("gaussian_blur"));
     assert(fxId > 0);
     const QString oldKey = QStringLiteral("fx:%1:p1").arg(fxId);
@@ -2641,7 +2617,6 @@ void testPhase15B1Workflow() {
     assert(dstClip->fillMode == QStringLiteral("solid") && dstClip->textColor == QStringLiteral("#ff5500"));
     assert(dstClip->shadowEnabled && dstClip->shadowBlur == 16);
 
-    // 3. Multi-Select Layers: toggle, range select, batch duplicate, batch delete + Undo
     model.setSelectedClipId(s1);
     model.toggleSelectClipId(s3);
     assert(model.selectedClipCount() == 2);
@@ -2660,7 +2635,6 @@ void testPhase15B1Workflow() {
 }
 
 void testPhase15B2GroupsAndMotionBlur() {
-    // 1. Group & Masking Group: 2 content layers clipped together by 1 circular group mask
     TimelineModel model;
     const int bgRect = model.addShapeClipAt(QStringLiteral("rect"), 0, 4000, 16.0 / 9.0);
     const int fgRect = model.addShapeClipAt(QStringLiteral("rect"), 0, 4000, 16.0 / 9.0);
@@ -2696,14 +2670,10 @@ void testPhase15B2GroupsAndMotionBlur() {
     lm.layerOrder = 2; lm.image = circleMask; lm.useNativeSize = true; lm.groupId = gid; lm.groupMask = true; lm.maskMode = QStringLiteral("mask");
     cernia::exporter::ExportCompositor comp(200, 200, 200, 200, QStringLiteral("#000000"));
     const QImage& out = comp.composeFrame({ l1, l2, lm });
-    // Center right (120, 100) inside circle -> blue from l2
     assert(out.constScanLine(100)[120 * 4 + 2] > 200);
-    // Center left (75, 100) inside circle -> red from l1 (because l2 shifted +40 so left edge is at x=40)
     assert(out.constScanLine(100)[75 * 4 + 2] > 200 || out.constScanLine(100)[75 * 4 + 0] > 200);
-    // Corner (5, 5) outside circle -> clipped black for BOTH l1 and l2
     assert(out.constScanLine(5)[5 * 4 + 0] < 20 && out.constScanLine(5)[5 * 4 + 2] < 20);
 
-    // Persistence roundtrip for groupId + groupMask
     {
         using namespace cernia::project;
         const QString tempRoot = QDir::tempPath() + QStringLiteral("/cernia_phase15b2_") +
@@ -2728,7 +2698,6 @@ void testPhase15B2GroupsAndMotionBlur() {
     assert(model.ungroupSelectedClips());
     assert(model.clipById(bgRect)->groupId == 0 && !model.clipById(maskCircle)->groupMask);
 
-    // 2. Real velocity-based Motion Blur
     assert(cernia::media::findEffectMeta(QStringLiteral("motion_blur")) != nullptr);
     QImage bar(128, 128, QImage::Format_RGBA8888);
     bar.fill(QColor(0, 0, 0, 255));
@@ -2747,7 +2716,6 @@ void testPhase15B2GroupsAndMotionBlur() {
 }
 
 void testPhase16AFontsBlendAndPng() {
-    // 1. Verify all 10 new Alight Motion Blend Modes + transparent alpha preservation
     QImage base(32, 32, QImage::Format_RGBA8888);
     base.fill(QColor(180, 100, 60, 255));
     QImage top(32, 32, QImage::Format_RGBA8888);
@@ -2772,7 +2740,6 @@ void testPhase16AFontsBlendAndPng() {
         assert(emptyAlpha.constScanLine(0)[3] == 0);
     }
 
-    // 2. Verify typography (fontItalic, letterSpacing, lineHeight) rendering + keyframing + persistence
     TimelineModel model;
     const int tid = model.addTextClipAt(QStringLiteral("Line 1\nLine 2"), 0, 0, 4000, 16.0 / 9.0);
     assert(tid > 0);
@@ -2808,7 +2775,6 @@ void testPhase16AFontsBlendAndPng() {
 }
 
 void testPhase16BEffectsAndSpeedRamp() {
-    // 1. Verify 7 new multi-param & time-driven Alight Motion effects render cleanly
     QImage src(128, 128, QImage::Format_RGBA8888);
     src.fill(QColor(20, 20, 20, 255));
     for (int y = 40; y < 88; ++y) {
@@ -2832,7 +2798,6 @@ void testPhase16BEffectsAndSpeedRamp() {
         }
     }
 
-    // 2. Verify p3/p4/color persistence + Speed Ramp integral remapping
     TimelineModel model;
     const int sid = model.addShapeClipAt(QStringLiteral("rect"), 0, 2000, 16.0 / 9.0);
     const int glowId = model.addLayerEffect(sid, QStringLiteral("glow"));
@@ -2844,7 +2809,6 @@ void testPhase16BEffectsAndSpeedRamp() {
     assert(model.updateClipSpeed(sid, 2.5, true));
     const TimelineClip* speedClip = model.clipById(sid);
     assert(speedClip != nullptr);
-    // Average speed linearly from 0.5x to 2.5x over 2000ms = 1.5x -> ~3000ms source progress
     const qint64 integratedEnd = integrateClipSourceMs(*speedClip, 2000);
     assert(std::abs(integratedEnd - 3000) <= 50);
 
@@ -2884,7 +2848,6 @@ void testPhase17HardwareDecode() {
     std::string err;
     assert(cernia::media::decodeSingleFrameSync(mp4Path.toUtf8().toStdString(), 200, frame, err, 1280, true));
     assert(frame.width == 640 && frame.height == 360 && frame.rgba && frame.rgba->size() == 640u * 360u * 4u);
-    // Verify decoded pixels are close to #2266cc (blue channel dominant)
     const size_t centerIdx = (180u * 640u + 320u) * 4u;
     assert((*frame.rgba)[centerIdx + 2] > (*frame.rgba)[centerIdx + 0] + 60);
 
@@ -2899,7 +2862,6 @@ void testPhase17HardwareDecode() {
 
     QDir(tempDir).removeRecursively();
 
-    // Verify batch marquee/select-all selection helpers on TimelineModel
     TimelineModel selModel;
     const int c1 = selModel.addShapeClipAt(QStringLiteral("rect"), 0, 1000, 16.0 / 9.0);
     const int c2 = selModel.addShapeClipAt(QStringLiteral("ellipse"), 500, 1000, 16.0 / 9.0);
@@ -2919,7 +2881,6 @@ void testPhase17HardwareDecode() {
 
 void testPhase18SettingsBundleAndUpdater() {
     using namespace cernia::project;
-    // 1. Semver / release tag comparison for GitHub Update Checker
     assert(isNewerReleaseTag(QStringLiteral("1.0.0-beta"), QStringLiteral("v1.0.0-beta.2")));
     assert(isNewerReleaseTag(QStringLiteral("1.0.0-beta"), QStringLiteral("v1.0.0")));
     assert(isNewerReleaseTag(QStringLiteral("1.0.0-beta.2"), QStringLiteral("v1.0.0-rc.1")));
@@ -2928,7 +2889,6 @@ void testPhase18SettingsBundleAndUpdater() {
     assert(!isNewerReleaseTag(QStringLiteral("1.0.0"), QStringLiteral("v1.0.0-beta.9")));
     assert(!isNewerReleaseTag(QStringLiteral("1.2.0"), QStringLiteral("v1.1.9")));
 
-    // 2. Runtime D3D11VA toggle (forces CPU fallback when disabled)
     const QString tempDir = QDir::tempPath() + QStringLiteral("/cernia_phase18_") +
                             QUuid::createUuid().toString(QUuid::Id128).left(8);
     QDir().mkpath(tempDir);
@@ -2945,7 +2905,6 @@ void testPhase18SettingsBundleAndUpdater() {
     cernia::media::setD3D11VaEnabled(true);
     assert(cernia::media::isD3D11VaEnabled());
 
-    // 3. Portable Bundle custom font packaging + relative path resolution
     const QString fakeFontPath = tempDir + QStringLiteral("/CustomTestFont.ttf");
     {
         QFile f(fakeFontPath);
@@ -2972,7 +2931,6 @@ void testPhase18SettingsBundleAndUpdater() {
 }
 
 void testPhase19AudioSyncAndTrimPath() {
-    // 1. Live AudioMixerEngine volume keyframes + speed ramp audio sync math
     cernia::media::MixerAudioClip mac;
     mac.clipId = 1;
     mac.timelineStartMs = 0;
@@ -2994,7 +2952,6 @@ void testPhase19AudioSyncAndTrimPath() {
     const int64_t audioSrcEnd = cernia::media::integrateMixerClipSourceMs(mac, 2000);
     assert(std::abs(audioSrcEnd - 3000) <= 50);
 
-    // 2. Shape Trim Path rendering, keyframes & persistence
     TimelineModel model;
     const int sid = model.addShapeClipAt(QStringLiteral("roundedRect"), 0, 1000, 16.0 / 9.0);
     assert(model.toggleKeyframe(sid, QStringLiteral("trimEnd"), 0));
@@ -3108,7 +3065,6 @@ void testPhase20GpuHlslEffects() {
     assert(!cpuOut.isNull() && cpuOut.size() == testImg.size());
     assert(cpuOut != testImg);
 
-    // Motion blur GPU vs CPU
     cernia::media::MotionBlurVelocity vel{ 24.0, -8.0, 5.0, 0.08 };
     cernia::render::setGpuEffectsEnabled(true);
     const QImage mbGpu = cernia::media::applyMotionBlurVelocity(testImg, 1.0, 10, vel);
@@ -3118,7 +3074,6 @@ void testPhase20GpuHlslEffects() {
     assert(!mbCpu.isNull() && mbCpu.size() == testImg.size() && mbCpu != testImg);
     cernia::render::setGpuEffectsEnabled(true);
 
-    // 1080p heavy stack benchmark: Gaussian Blur(24) + Glow(20, 1.5, 0.4) + Zoom Blur(0.25)
     QImage hdImg(1920, 1080, QImage::Format_RGBA8888);
     for (int y = 0; y < 1080; ++y) {
         uchar* row = hdImg.scanLine(y);
@@ -3139,7 +3094,6 @@ void testPhase20GpuHlslEffects() {
     heavy[1].param1 = 20.0; heavy[1].param2 = 1.5; heavy[1].param3 = 0.4;
     heavy[2].param1 = 0.25; heavy[2].param4 = 10.0;
 
-    // Warm up GPU texture allocation once
     cernia::render::setGpuEffectsEnabled(true);
     const QImage warm = cernia::media::applyLayerEffects(hdImg, heavy, false, 0.5);
     assert(!warm.isNull() && warm.size() == QSize(1920, 1080));
@@ -3158,7 +3112,6 @@ void testPhase20GpuHlslEffects() {
     assert(!hdCpu.isNull() && hdCpu != hdImg);
     cernia::render::setGpuEffectsEnabled(true);
 
-    // Parity check between GPU and CPU on 1080p heavy stack (mean channel error)
     double totalDiff = 0.0;
     for (int y = 0; y < 1080; y += 4) {
         const uchar* pg = hdGpu.constScanLine(y);
@@ -3177,6 +3130,54 @@ void testPhase20GpuHlslEffects() {
               << " | cpu_1080p_ms=" << static_cast<int>(std::lround(cpuMs))
               << " | parity_err=" << meanErr
               << " | motion_blur_gpu=" << (gpuAvail ? "yes" : "fallback") << "\n";
+}
+
+void testPhase21FullAlightEffectLibrary() {
+    const auto& cats = cernia::media::allEffectCategories();
+    const auto& catalog = cernia::media::allEffectCatalog();
+    assert(cats.size() == 12);
+    assert(catalog.size() >= 190);
+
+    std::unordered_map<std::string, int> catCounts;
+    for (const auto& m : catalog) {
+        catCounts[m.categoryId.toStdString()] += 1;
+    }
+    assert(catCounts["color_light"] == 30);
+    assert(catCounts["drawing_edge"] == 17);
+    assert(catCounts["blur"] == 18);
+    assert(catCounts["distortion"] == 27);
+    assert(catCounts["procedural"] == 23);
+    assert(catCounts["3d"] >= 20);
+    assert(catCounts["move_transform"] == 12);
+    assert(catCounts["repeat"] >= 7);
+    assert(catCounts["matte_mask"] == 11);
+    assert(catCounts["opacity"] >= 7);
+    assert(catCounts["text"] >= 6);
+    assert(catCounts["other"] == 9);
+
+    EffectPreviewImageProvider previewProvider;
+    const char* sampleIds[12] = {
+        "long_shadow", "halftone_dots", "spin_blur", "kaleidoscope",
+        "lightning", "cube_3d", "auto_shake", "radial_repeat",
+        "radial_wipe", "fade_in_out", "timecode_overlay", "fill_behind"
+    };
+    for (const char* fxId : sampleIds) {
+        QSize sz;
+        const QImage preview = previewProvider.requestImage(QString::fromLatin1(fxId), &sz, QSize());
+        assert(!preview.isNull() && preview.width() == 260 && preview.height() == 160);
+    }
+    {
+        QSize mulSz;
+        QSize scrSz;
+        const QImage mulImg = previewProvider.requestImage(QStringLiteral("blend/multiply"), &mulSz, QSize());
+        const QImage scrImg = previewProvider.requestImage(QStringLiteral("blend/screen"), &scrSz, QSize());
+        assert(!mulImg.isNull() && mulImg.width() == 72 && mulImg.height() == 44);
+        assert(!scrImg.isNull() && scrImg.width() == 72 && scrImg.height() == 44);
+        assert(mulImg != scrImg);
+    }
+
+    std::cout << "Phase 21 OK | fx_total=" << catalog.size()
+              << " | categories=12 | preview_provider=yes | blend_previews=yes\n";
 }
 
 }
@@ -3218,6 +3219,7 @@ int main(int argc, char* argv[]) {
     testPhase18SettingsBundleAndUpdater();
     testPhase19AudioSyncAndTrimPath();
     testPhase20GpuHlslEffects();
+    testPhase21FullAlightEffectLibrary();
 
     const auto enc = cernia::media::detectVideoEncoder();
     assert(enc.activeBackend == "NVENC" || enc.activeBackend == "CPU");

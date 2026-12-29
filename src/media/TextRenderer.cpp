@@ -454,7 +454,6 @@ TightLayerRender renderVectorLayerTight(const TextRenderSpec& spec) {
                 Qt::RoundJoin));
             painter.drawPath(path);
         } else {
-            // shortcut: miter join on long glyph paths exceeds the render budget, switch back when path stroking is batched
             const bool longText = !spec.isShape && spec.textContent.size() > 60;
             painter.setPen(QPen(
                 QColor(spec.outlineColor),

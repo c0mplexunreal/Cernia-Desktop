@@ -46,7 +46,6 @@ bool tryOpenNvencCodec(const char* codecName, std::string& reasonOut) {
         return false;
     }
 
-    // NVENC rejects tiny frames; 256x256 NV12 at 30fps is a safe minimal open test.
     ctx->width = 256;
     ctx->height = 256;
     ctx->pix_fmt = AV_PIX_FMT_NV12;

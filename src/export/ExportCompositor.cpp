@@ -289,6 +289,7 @@ const QImage& ExportCompositor::composeFrame(const std::vector<CompositeLayer>& 
 
     const auto drawTransformed = [&](QImage& target, const CompositeLayer& layer, double opacity) {
         QPainter painter(&target);
+        painter.setRenderHint(QPainter::Antialiasing, true);
         painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
         painter.setCompositionMode(QPainter::CompositionMode_SourceOver);
         painter.setOpacity(std::clamp(opacity, 0.0, 1.0));
@@ -392,6 +393,7 @@ const QImage& ExportCompositor::composeFrame(const std::vector<CompositeLayer>& 
         const BlendOp op = blendOpFor(layer->blendMode);
         if (op == BlendOp::Normal) {
             QPainter painter(&canvas_);
+            painter.setRenderHint(QPainter::Antialiasing, true);
             painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
             painter.setCompositionMode(QPainter::CompositionMode_SourceOver);
             painter.setOpacity(std::clamp(layer->opacity, 0.0, 1.0));
@@ -403,6 +405,7 @@ const QImage& ExportCompositor::composeFrame(const std::vector<CompositeLayer>& 
         QImage scratch(outWidth_, outHeight_, QImage::Format_RGBA8888);
         scratch.fill(Qt::transparent);
         QPainter scratchPainter(&scratch);
+        scratchPainter.setRenderHint(QPainter::Antialiasing, true);
         scratchPainter.setRenderHint(QPainter::SmoothPixmapTransform, true);
         scratchPainter.setCompositionMode(QPainter::CompositionMode_SourceOver);
         configurePainter(scratchPainter, *layer);

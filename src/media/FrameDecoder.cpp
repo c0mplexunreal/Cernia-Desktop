@@ -307,7 +307,6 @@ public:
             swsMaxEdge_ = maxEdge;
         }
 
-        // Fresh buffer per frame so QImage on render thread stays immutable.
         auto buffer = std::make_shared<std::vector<uint8_t>>(
             static_cast<size_t>(dstW_) * static_cast<size_t>(dstH_) * 4);
 
@@ -657,7 +656,6 @@ void FrameDecoder::workerLoop() {
                 return;
             }
             if (seg.utf8Path.empty()) {
-                // Gap segment emits a sentinel frame (frameId == 0) so Preview clears cleanly.
                 std::unique_lock<std::mutex> qlock(queueMutex_);
                 queueNotFullCv_.wait(qlock, [&]() {
                     return isCancelled() || playbackQueue_.size() < kMaxPlaybackQueue;

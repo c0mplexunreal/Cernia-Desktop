@@ -5,6 +5,7 @@
 #include <QSGOpacityNode>
 #include <QSGSimpleTextureNode>
 #include <QSGTexture>
+#include <QSGTextureMaterial>
 #include <QSGTransformNode>
 
 #include <algorithm>
@@ -156,14 +157,24 @@ QSGNode* VideoPreviewItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData
             slot.texNode = new QSGSimpleTextureNode();
             slot.texNode->setOwnsTexture(true);
             slot.texNode->setFiltering(QSGTexture::Linear);
+            if (auto* mat = static_cast<QSGTextureMaterial*>(slot.texNode->material())) {
+                mat->setMipmapFiltering(QSGTexture::Linear);
+                mat->setAnisotropyLevel(QSGTexture::Anisotropy4x);
+            }
             slot.opacity->appendChildNode(slot.texNode);
             slot.xform->appendChildNode(slot.opacity);
             orderChanged = true;
         }
 
         if (slot.lastFrameId != layer.frameId && window()) {
-            QSGTexture* tex = window()->createTextureFromImage(layer.image, QQuickWindow::TextureHasAlphaChannel);
+            const QQuickWindow::CreateTextureOptions opts =
+                QQuickWindow::CreateTextureOptions(QQuickWindow::TextureHasAlphaChannel) |
+                QQuickWindow::TextureHasMipmaps;
+            QSGTexture* tex = window()->createTextureFromImage(layer.image, opts);
             if (tex) {
+                tex->setFiltering(QSGTexture::Linear);
+                tex->setMipmapFiltering(QSGTexture::Linear);
+                tex->setAnisotropyLevel(QSGTexture::Anisotropy4x);
                 slot.texNode->setTexture(tex);
                 slot.lastFrameId = layer.frameId;
                 slot.lastSize = layer.image.size();

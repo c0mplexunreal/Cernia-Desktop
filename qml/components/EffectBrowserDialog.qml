@@ -11,6 +11,8 @@ Popup {
     property var catalogModel: []
     property string selectedCategoryId: ""
     property string searchText: ""
+    onSelectedCategoryIdChanged: if (effectScroll) effectScroll.contentY = 0
+    onSearchTextChanged: if (effectScroll) effectScroll.contentY = 0
 
     readonly property bool browsingCategories: searchText.trim().length === 0 && selectedCategoryId === ""
     readonly property var shownEffects: {
@@ -45,8 +47,8 @@ Popup {
 
     parent: Overlay.overlay
     anchors.centerIn: parent
-    width: Math.min(780, parent ? parent.width - 48 : 780)
-    height: Math.min(580, parent ? parent.height - 64 : 580)
+    width: Math.min(860, parent ? parent.width - 48 : 860)
+    height: Math.min(640, parent ? parent.height - 56 : 640)
     modal: true
     padding: 0
     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
@@ -185,9 +187,10 @@ Popup {
             Layout.fillWidth: true
             Layout.fillHeight: true
             Layout.topMargin: 12
+            Layout.bottomMargin: 12
             clip: true
             contentWidth: width
-            contentHeight: effectContent.implicitHeight + 24
+            contentHeight: effectContent.implicitHeight + 8
             boundsBehavior: Flickable.StopAtBounds
 
             ScrollBar.vertical: ScrollBar {
@@ -224,7 +227,7 @@ Popup {
                             required property var modelData
                             required property int index
                             Layout.fillWidth: true
-                            Layout.preferredHeight: 186
+                            Layout.preferredHeight: 162
                             radius: Theme.radiusMd
                             color: categoryMouse.containsMouse ? Theme.bgSurfaceHover : Theme.bgRecessed
                             border.width: 1
@@ -234,7 +237,7 @@ Popup {
                             ColumnLayout {
                                 anchors.fill: parent
                                 anchors.margins: 10
-                                spacing: 6
+                                spacing: 8
 
                                 Rectangle {
                                     Layout.fillWidth: true
@@ -294,6 +297,8 @@ Popup {
                                     font.pixelSize: Theme.fontSizeXs
                                     color: Theme.textMuted
                                 }
+
+                                Item { Layout.fillHeight: true }
                             }
 
                             MouseArea {
@@ -320,7 +325,9 @@ Popup {
                             id: categoryBackButton
                             visible: effectBrowser.selectedCategoryId !== ""
                             implicitHeight: 28
-                            text: "<- All 12 Categories"
+                            iconSource: "qrc:/qt/qml/Cernia/resources/icons/ic_arrow_left.svg"
+                            iconSize: 13
+                            text: "All 12 Categories"
                             variant: "secondary"
                             onClicked: {
                                 effectBrowser.selectedCategoryId = ""
@@ -348,33 +355,75 @@ Popup {
                         }
                     }
 
-                    Repeater {
-                        id: effectsRepeater
-                        model: effectBrowser.shownEffects
+                    GridLayout {
+                        id: effectsGrid
+                        Layout.fillWidth: true
+                        columns: 3
+                        columnSpacing: 10
+                        rowSpacing: 10
 
-                        delegate: Rectangle {
-                            id: effectRow
-                            required property var modelData
-                            Layout.fillWidth: true
-                            Layout.preferredHeight: effectRowColumn.implicitHeight + 20
-                            radius: Theme.radiusSm
-                            color: Theme.bgRecessed
-                            border.width: 1
-                            border.color: Theme.borderSubtle
+                        Repeater {
+                            id: effectsRepeater
+                            model: effectBrowser.shownEffects
 
-                            ColumnLayout {
-                                id: effectRowColumn
-                                anchors.fill: parent
-                                anchors.margins: 10
-                                spacing: 4
+                            delegate: Rectangle {
+                                id: effectCard
+                                required property var modelData
+                                Layout.fillWidth: true
+                                Layout.preferredHeight: 222
+                                radius: Theme.radiusMd
+                                color: effectMouse.containsMouse ? Theme.bgSurfaceHover : Theme.bgRecessed
+                                border.width: 1
+                                border.color: effectMouse.containsMouse ? Theme.accentBorder : Theme.borderSubtle
+                                clip: true
 
-                                RowLayout {
-                                    Layout.fillWidth: true
-                                    spacing: 8
+                                ColumnLayout {
+                                    anchors.fill: parent
+                                    anchors.margins: 8
+                                    spacing: 6
+
+                                    Item {
+                                        Layout.fillWidth: true
+                                        Layout.preferredHeight: 142
+
+                                        Image {
+                                            anchors.fill: parent
+                                            source: effectCard.modelData.previewUrl
+                                            asynchronous: true
+                                            cache: true
+                                            smooth: true
+                                            mipmap: true
+                                            fillMode: Image.Stretch
+                                            sourceSize.width: 260
+                                            sourceSize.height: 160
+                                        }
+
+                                        Rectangle {
+                                            visible: effectBrowser.selectedCategoryId === ""
+                                            anchors.top: parent.top
+                                            anchors.right: parent.right
+                                            anchors.margins: 6
+                                            width: cardCatLabel.implicitWidth + 10
+                                            height: 18
+                                            radius: 9
+                                            color: "#cc111319"
+                                            border.width: 1
+                                            border.color: Theme.borderSubtle
+
+                                            Text {
+                                                id: cardCatLabel
+                                                anchors.centerIn: parent
+                                                text: effectBrowser.categoryName(effectCard.modelData.categoryId)
+                                                font.family: Theme.fontSans
+                                                font.pixelSize: 9
+                                                color: Theme.textSecondary
+                                            }
+                                        }
+                                    }
 
                                     Text {
                                         Layout.fillWidth: true
-                                        text: effectRow.modelData.name
+                                        text: effectCard.modelData.name
                                         elide: Text.ElideRight
                                         font.family: Theme.fontSans
                                         font.pixelSize: Theme.fontSizeSm
@@ -382,42 +431,29 @@ Popup {
                                         color: Theme.textPrimary
                                     }
 
-                                    Rectangle {
-                                        Layout.preferredWidth: categoryBadgeLabel.implicitWidth + 14
-                                        Layout.preferredHeight: 20
-                                        radius: 10
-                                        color: Theme.accentSoft
-                                        border.width: 1
-                                        border.color: Theme.borderSubtle
-
-                                        Text {
-                                            id: categoryBadgeLabel
-                                            anchors.centerIn: parent
-                                            text: effectBrowser.categoryName(effectRow.modelData.categoryId)
-                                            font.family: Theme.fontSans
-                                            font.pixelSize: 10
-                                            color: Theme.textSecondary
-                                        }
+                                    Text {
+                                        Layout.fillWidth: true
+                                        text: effectCard.modelData.description
+                                        maximumLineCount: 2
+                                        elide: Text.ElideRight
+                                        wrapMode: Text.WordWrap
+                                        font.family: Theme.fontSans
+                                        font.pixelSize: 10
+                                        color: Theme.textMuted
                                     }
 
-                                    AppButton {
-                                        implicitHeight: 26
-                                        text: "+ Add"
-                                        variant: "primary"
-                                        onClicked: {
-                                            effectBrowser.effectChosen(effectRow.modelData.type)
-                                            effectBrowser.close()
-                                        }
-                                    }
+                                    Item { Layout.fillHeight: true }
                                 }
 
-                                Text {
-                                    Layout.fillWidth: true
-                                    text: effectRow.modelData.description
-                                    wrapMode: Text.WordWrap
-                                    font.family: Theme.fontSans
-                                    font.pixelSize: Theme.fontSizeXs
-                                    color: Theme.textMuted
+                                MouseArea {
+                                    id: effectMouse
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: {
+                                        effectBrowser.effectChosen(effectCard.modelData.type)
+                                        effectBrowser.close()
+                                    }
                                 }
                             }
                         }

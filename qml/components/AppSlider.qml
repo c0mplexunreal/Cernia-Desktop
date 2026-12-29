@@ -20,6 +20,10 @@ ColumnLayout {
     enabled: true
     property string keyframeProp: ""
     property int kfRev: 0
+    property url leadingIcon: ""
+    property string leadingTooltip: ""
+    property url trailingIcon: ""
+    property string trailingTooltip: ""
 
     signal valueEdited(real newValue, bool commitUndo)
     signal editStarted()
@@ -70,12 +74,36 @@ ColumnLayout {
         spacing: 6
 
         Text {
+            visible: root.labelWidth > 0 || root.label.length > 0
             Layout.preferredWidth: root.labelWidth
             text: root.label
             elide: Text.ElideRight
             font.family: Theme.fontSans
             font.pixelSize: Theme.fontSizeXs
             color: root.enabled ? Theme.textMuted : Theme.textDisabled
+        }
+
+        Image {
+            visible: root.leadingIcon.toString().length > 0
+            Layout.preferredWidth: 16
+            Layout.preferredHeight: 16
+            source: root.leadingIcon
+            sourceSize.width: 32
+            sourceSize.height: 32
+            fillMode: Image.PreserveAspectFit
+            smooth: true
+            opacity: root.enabled ? 0.85 : 0.35
+
+            MouseArea {
+                id: leadingHover
+                anchors.fill: parent
+                hoverEnabled: true
+                acceptedButtons: Qt.NoButton
+            }
+
+            ToolTip.visible: leadingHover.containsMouse && root.leadingTooltip.length > 0
+            ToolTip.text: root.leadingTooltip
+            ToolTip.delay: 250
         }
 
         Item {
@@ -97,12 +125,13 @@ ColumnLayout {
             }
 
             Rectangle {
-                visible: root.centeredZero
+                visible: root.centeredZero && Math.abs(sliderTrack.knobCenterX - sliderTrack.zeroX) >= 9
                 x: Math.round(sliderTrack.zeroX)
                 anchors.verticalCenter: parent.verticalCenter
                 width: 1
-                height: 9
+                height: 7
                 color: Theme.borderStrong
+                opacity: 0.5
             }
 
             Rectangle {
@@ -162,6 +191,29 @@ ColumnLayout {
                     root.valueEdited(root.defaultValue, true)
                 }
             }
+        }
+
+        Image {
+            visible: root.trailingIcon.toString().length > 0
+            Layout.preferredWidth: 16
+            Layout.preferredHeight: 16
+            source: root.trailingIcon
+            sourceSize.width: 32
+            sourceSize.height: 32
+            fillMode: Image.PreserveAspectFit
+            smooth: true
+            opacity: root.enabled ? 0.85 : 0.35
+
+            MouseArea {
+                id: trailingHover
+                anchors.fill: parent
+                hoverEnabled: true
+                acceptedButtons: Qt.NoButton
+            }
+
+            ToolTip.visible: trailingHover.containsMouse && root.trailingTooltip.length > 0
+            ToolTip.text: root.trailingTooltip
+            ToolTip.delay: 250
         }
 
         Rectangle {

@@ -781,7 +781,6 @@ void AppController::setHwDecodeEnabled(bool enabled) {
     QSettings prefs(QStringLiteral("Cernia"), QStringLiteral("Cernia"));
     prefs.setValue(QStringLiteral("preferences/hwDecodeEnabled"), enabled);
 
-    // Reopen clip decoders cleanly on the newly selected backend (D3D11VA vs CPU).
     pauseInternal(false);
     for (auto& entry : clipDecoders_) {
         if (entry.second) entry.second->clear();

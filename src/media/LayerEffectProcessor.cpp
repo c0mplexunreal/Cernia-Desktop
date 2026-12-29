@@ -1,5 +1,6 @@
 #include "media/LayerEffectProcessor.h"
 
+#include "media/EffectCatalogInternal.h"
 #include "media/ParallelRows.h"
 #include "render/GpuEffectEngine.h"
 
@@ -374,6 +375,8 @@ void waveWarp(QImage& image, double amplitude, double frequency, double scale) {
     const double amp = std::clamp(amplitude, 0.0, 60.0) * scale;
     const double freq = std::clamp(frequency, 0.0, 24.0);
     QImage out(image.size(), image.format());
+    const uchar* srcBits = image.constBits();
+    const int srcBpl = image.bytesPerLine();
     uchar* outBits = out.bits();
     const int outBpl = out.bytesPerLine();
     parallelForRows(height, [&](int y0, int y1) {
@@ -381,10 +384,10 @@ void waveWarp(QImage& image, double amplitude, double frequency, double scale) {
             const double dx = amp * std::sin(2.0 * 3.14159265358979323846 * freq * static_cast<double>(y) / std::max(1, height));
             uchar* dst = outBits + static_cast<size_t>(y) * outBpl;
             for (int x = 0; x < width; ++x) {
-                const int sx = std::clamp(static_cast<int>(std::lround(x + dx)), 0, width - 1);
-                const uchar* src = image.constScanLine(y) + sx * 4;
+                uchar sp[4];
+                detail::sampleBilinearRgba(srcBits, width, height, srcBpl, x + dx, y, sp);
                 uchar* p = dst + x * 4;
-                for (int c = 0; c < 4; ++c) p[c] = src[c];
+                for (int c = 0; c < 4; ++c) p[c] = sp[c];
             }
         }
     });
@@ -399,6 +402,8 @@ void pinchBulge(QImage& image, double strength, double radius) {
     const double maxR = std::max(1.0, 0.5 * std::min(width, height));
     const double radiusPx = maxR * std::clamp(radius, 0.05, 1.0);
     QImage out(image.size(), image.format());
+    const uchar* srcBits = image.constBits();
+    const int srcBpl = image.bytesPerLine();
     uchar* outBits = out.bits();
     const int outBpl = out.bytesPerLine();
     parallelForRows(height, [&](int y0, int y1) {
@@ -416,11 +421,10 @@ void pinchBulge(QImage& image, double strength, double radius) {
                     sx = cx + ox * warp;
                     sy = cy + oy * warp;
                 }
-                const int px = std::clamp(static_cast<int>(std::lround(sx)), 0, width - 1);
-                const int py = std::clamp(static_cast<int>(std::lround(sy)), 0, height - 1);
-                const uchar* src = image.constScanLine(py) + px * 4;
+                uchar sp[4];
+                detail::sampleBilinearRgba(srcBits, width, height, srcBpl, sx, sy, sp);
                 uchar* p = dst + x * 4;
-                for (int c = 0; c < 4; ++c) p[c] = src[c];
+                for (int c = 0; c < 4; ++c) p[c] = sp[c];
             }
         }
     });
@@ -466,6 +470,8 @@ void perspectiveTilt(QImage& image, double tiltX, double tiltY) {
     const int height = image.height();
     QImage out(image.size(), image.format());
     out.fill(Qt::transparent);
+    const uchar* srcBits = image.constBits();
+    const int srcBpl = image.bytesPerLine();
     uchar* outBits = out.bits();
     const int outBpl = out.bytesPerLine();
     parallelForRows(height, [&](int y0, int y1) {
@@ -477,14 +483,19 @@ void perspectiveTilt(QImage& image, double tiltX, double tiltY) {
                 const double denomX = 1.0 + tiltX * v;
                 const double denomY = 1.0 + tiltY * u;
                 if (std::abs(denomX) < 0.15 || std::abs(denomY) < 0.15) continue;
-                const double sx = (u / denomX + 1.0) * 0.5 * width - 0.5;
-                const double sy = (v / denomY + 1.0) * 0.5 * height - 0.5;
-                if (sx < 0.0 || sy < 0.0 || sx >= width - 0.5 || sy >= height - 0.5) continue;
-                const int px = std::clamp(static_cast<int>(std::lround(sx)), 0, width - 1);
-                const int py = std::clamp(static_cast<int>(std::lround(sy)), 0, height - 1);
-                const uchar* src = image.constScanLine(py) + px * 4;
+                const double sx = (u / denomX + 1.0) * 0.5 * (width - 1);
+                const double sy = (v / denomY + 1.0) * 0.5 * (height - 1);
+                if (sx < -1.0 || sy < -1.0 || sx > width || sy > height) continue;
+                const double ex = std::min({ sx + 1.0, static_cast<double>(width) - sx, 1.0 });
+                const double ey = std::min({ sy + 1.0, static_cast<double>(height) - sy, 1.0 });
+                const double edgeAa = std::clamp(std::min(ex, ey), 0.0, 1.0);
+                uchar sp[4];
+                detail::sampleBilinearRgba(srcBits, width, height, srcBpl, sx, sy, sp);
                 uchar* p = dst + x * 4;
-                for (int c = 0; c < 4; ++c) p[c] = src[c];
+                p[0] = sp[0];
+                p[1] = sp[1];
+                p[2] = sp[2];
+                p[3] = static_cast<uchar>(std::clamp(static_cast<int>(std::lround(sp[3] * edgeAa)), 0, 255));
             }
         }
     });
@@ -1091,6 +1102,8 @@ void runSingleEffectCpu(QImage& image, const LayerEffect& effect, double scale, 
         linearWipe(image, effect.param1, effect.param2, effect.param3, effect.param4 >= 0.5);
     } else if (effect.type == QStringLiteral("colorize")) {
         colorizeTint(image, effect.param1, effect.param2 >= 0.5, effect.colorParam);
+    } else if (!detail::runExtendedEffectA(image, effect, scale, timeSec)) {
+        detail::runExtendedEffectB(image, effect, scale, timeSec);
     }
 }
 
@@ -1121,218 +1134,50 @@ void runEffectStack(QImage& image, const std::vector<LayerEffect>& effects, doub
 
 }
 
-const std::vector<EffectCategoryMeta>& allEffectCategories() {
-    static const std::vector<EffectCategoryMeta> categories = {
-        { QStringLiteral("color_light"), QStringLiteral("Color & Light"),
-          QStringLiteral("Exposure tone and color inversion"), QStringLiteral("qrc:/qt/qml/Cernia/resources/icons/fx_cat_color_light.svg") },
-        { QStringLiteral("drawing_edge"), QStringLiteral("Drawing & Edge"),
-          QStringLiteral("Edge detection and glowing contours"), QStringLiteral("qrc:/qt/qml/Cernia/resources/icons/fx_cat_drawing_edge.svg") },
-        { QStringLiteral("blur"), QStringLiteral("Blur"),
-          QStringLiteral("Soft Gaussian and directional blur"), QStringLiteral("qrc:/qt/qml/Cernia/resources/icons/fx_cat_blur.svg") },
-        { QStringLiteral("distortion"), QStringLiteral("Distortion / Warp"),
-          QStringLiteral("Tiles wave and radial warps"), QStringLiteral("qrc:/qt/qml/Cernia/resources/icons/fx_cat_distortion.svg") },
-        { QStringLiteral("procedural"), QStringLiteral("Procedural"),
-          QStringLiteral("Generated grain and pattern noise"), QStringLiteral("qrc:/qt/qml/Cernia/resources/icons/fx_cat_procedural.svg") },
-        { QStringLiteral("3d"), QStringLiteral("3D"),
-          QStringLiteral("Perspective tilt and depth warp"), QStringLiteral("qrc:/qt/qml/Cernia/resources/icons/fx_cat_3d.svg") },
-        { QStringLiteral("move_transform"), QStringLiteral("Move / Transform"),
-          QStringLiteral("Shift and offset transforms"), QStringLiteral("qrc:/qt/qml/Cernia/resources/icons/fx_cat_move_transform.svg") },
-        { QStringLiteral("repeat"), QStringLiteral("Repeat"),
-          QStringLiteral("Mirror and kaleidoscope repeats"), QStringLiteral("qrc:/qt/qml/Cernia/resources/icons/fx_cat_repeat.svg") },
-        { QStringLiteral("matte_mask"), QStringLiteral("Matte / Mask / Key"),
-          QStringLiteral("Vignette mattes and chroma key"), QStringLiteral("qrc:/qt/qml/Cernia/resources/icons/fx_cat_matte_mask.svg") },
-        { QStringLiteral("opacity"), QStringLiteral("Opacity / Visibility"),
-          QStringLiteral("Alpha fade and luma key"), QStringLiteral("qrc:/qt/qml/Cernia/resources/icons/fx_cat_opacity.svg") },
-        { QStringLiteral("text"), QStringLiteral("Text"),
-          QStringLiteral("Typography outline highlight"), QStringLiteral("qrc:/qt/qml/Cernia/resources/icons/fx_cat_text.svg") },
-        { QStringLiteral("other"), QStringLiteral("Other"),
-          QStringLiteral("Pixelate RGB split and posterize"), QStringLiteral("qrc:/qt/qml/Cernia/resources/icons/fx_cat_other.svg") }
-    };
-    return categories;
+namespace detail {
+
+void fastBoxBlur(QImage& image, int radius) {
+    if (radius > 0) gaussianBlur(image, radius);
 }
 
-const std::vector<EffectMeta>& allEffectCatalog() {
-    const auto p = [](const QString& label,
-                      double minVal,
-                      double maxVal,
-                      double defaultVal,
-                      double stepSize = 0.0,
-                      double displayMultiplier = 1.0,
-                      int decimals = 0,
-                      const QString& suffix = {},
-                      bool centeredZero = false,
-                      bool isToggle = false) {
-        EffectParamMeta meta;
-        meta.label = label;
-        meta.minVal = minVal;
-        meta.maxVal = maxVal;
-        meta.defaultVal = defaultVal;
-        meta.stepSize = stepSize;
-        meta.displayMultiplier = displayMultiplier;
-        meta.decimals = decimals;
-        meta.suffix = suffix;
-        meta.centeredZero = centeredZero;
-        meta.isToggle = isToggle;
-        return meta;
-    };
-    static const std::vector<EffectMeta> catalog = {
-        { QStringLiteral("brightness_contrast"), QStringLiteral("Brightness / Contrast"),
-          QStringLiteral("color_light"), QStringLiteral("Adjust brightness and contrast"),
-          p(QStringLiteral("Brightness"), -1.0, 1.0, 0.0, 0.0, 100.0, 0, QStringLiteral("%"), true),
-          true, p(QStringLiteral("Contrast"), -1.0, 1.0, 0.0, 0.0, 100.0, 0, QStringLiteral("%"), true) },
-        { QStringLiteral("hue_saturation"), QStringLiteral("Hue / Saturation"),
-          QStringLiteral("color_light"), QStringLiteral("Rotate hue and boost saturation"),
-          p(QStringLiteral("Hue"), -180.0, 180.0, 0.0, 0.0, 1.0, 0, QStringLiteral("\u00B0"), true),
-          true, p(QStringLiteral("Saturation"), -1.0, 1.0, 0.0, 0.0, 100.0, 0, QStringLiteral("%"), true) },
-        { QStringLiteral("exposure_gamma"), QStringLiteral("Exposure / Gamma"),
-          QStringLiteral("color_light"), QStringLiteral("Photographic exposure and gamma curve"),
-          p(QStringLiteral("Exposure"), -2.0, 2.0, 0.4, 0.0, 1.0, 2, QStringLiteral(" EV"), true),
-          true, p(QStringLiteral("Gamma"), 0.2, 3.0, 1.0, 0.0, 1.0, 2) },
-        { QStringLiteral("invert_color"), QStringLiteral("Invert Color"),
-          QStringLiteral("color_light"), QStringLiteral("Invert colors with luma preservation"),
-          p(QStringLiteral("Strength"), 0.0, 1.0, 1.0, 0.0, 100.0, 0, QStringLiteral("%")),
-          true, p(QStringLiteral("Preserve Luma"), 0.0, 1.0, 0.0, 1.0, 100.0, 0, {}, false, true) },
-        { QStringLiteral("edge_glow"), QStringLiteral("Edge Glow"),
-          QStringLiteral("drawing_edge"), QStringLiteral("Detect edges and blend a bright glow"),
-          p(QStringLiteral("Strength"), 0.0, 2.0, 1.0, 0.0, 100.0, 0, QStringLiteral("%")),
-          true, p(QStringLiteral("Threshold"), 0.0, 1.0, 0.2, 0.0, 100.0, 0, QStringLiteral("%")) },
-        { QStringLiteral("gaussian_blur"), QStringLiteral("Gaussian Blur"),
-          QStringLiteral("blur"), QStringLiteral("Soft blur with adjustable radius"),
-          p(QStringLiteral("Radius"), 0.0, 40.0, 8.0, 0.0, 1.0, 0, QStringLiteral("px")),
-          false, {} },
-        { QStringLiteral("directional_blur"), QStringLiteral("Directional Blur"),
-          QStringLiteral("blur"), QStringLiteral("Streak blur along a chosen angle"),
-          p(QStringLiteral("Length"), 0.0, 40.0, 12.0, 0.0, 1.0, 0, QStringLiteral("px")),
-          true, p(QStringLiteral("Angle"), 0.0, 360.0, 0.0, 0.0, 1.0, 0, QStringLiteral("\u00B0")) },
-        { QStringLiteral("motion_blur"), QStringLiteral("Motion Blur"),
-          QStringLiteral("blur"), QStringLiteral("Velocity-based shutter blur from keyframe motion"),
-          p(QStringLiteral("Tune"), 0.0, 4.0, 1.0, 0.05, 1.0, 2, QStringLiteral("x")),
-          true, p(QStringLiteral("Samples"), 4.0, 16.0, 8.0, 2.0, 1.0, 0) },
-        { QStringLiteral("tiles"), QStringLiteral("Tiles / Mirror"),
-          QStringLiteral("distortion"), QStringLiteral("Tile and mirror the frame crop"),
-          p(QStringLiteral("Crop"), 1.0, 4.0, 1.5, 0.0, 1.0, 2, QStringLiteral("x")),
-          true, p(QStringLiteral("Mirror"), 0.0, 1.0, 1.0, 1.0, 100.0, 0, {}, false, true) },
-        { QStringLiteral("wave_warp"), QStringLiteral("Wave Warp"),
-          QStringLiteral("distortion"), QStringLiteral("Sinusoidal horizontal wave displacement"),
-          p(QStringLiteral("Amplitude"), 0.0, 60.0, 16.0, 0.0, 1.0, 0, QStringLiteral("px")),
-          true, p(QStringLiteral("Frequency"), 1.0, 20.0, 4.0, 0.0, 1.0, 1) },
-        { QStringLiteral("pinch_bulge"), QStringLiteral("Pinch / Bulge"),
-          QStringLiteral("distortion"), QStringLiteral("Radial bulge or pinch warp"),
-          p(QStringLiteral("Strength"), -1.0, 1.0, 0.45, 0.0, 100.0, 0, QStringLiteral("%"), true),
-          true, p(QStringLiteral("Radius"), 0.1, 1.0, 0.7, 0.0, 100.0, 0, QStringLiteral("%")) },
-        { QStringLiteral("noise_grain"), QStringLiteral("Noise Grain"),
-          QStringLiteral("procedural"), QStringLiteral("Deterministic film grain noise"),
-          p(QStringLiteral("Amount"), 0.0, 1.0, 0.25, 0.0, 100.0, 0, QStringLiteral("%")),
-          true, p(QStringLiteral("Monochrome"), 0.0, 1.0, 1.0, 1.0, 100.0, 0, {}, false, true) },
-        { QStringLiteral("perspective_tilt"), QStringLiteral("Perspective Tilt"),
-          QStringLiteral("3d"), QStringLiteral("Trapezoid perspective warp"),
-          p(QStringLiteral("Tilt X"), -1.0, 1.0, 0.35, 0.0, 100.0, 0, QStringLiteral("%"), true),
-          true, p(QStringLiteral("Tilt Y"), -1.0, 1.0, 0.0, 0.0, 100.0, 0, QStringLiteral("%"), true) },
-        { QStringLiteral("oscillate_shift"), QStringLiteral("Oscillate Shift"),
-          QStringLiteral("move_transform"), QStringLiteral("Offset pixels with wrapping"),
-          p(QStringLiteral("Shift X"), -200.0, 200.0, 24.0, 0.0, 1.0, 0, QStringLiteral("px"), true),
-          true, p(QStringLiteral("Shift Y"), -200.0, 200.0, 0.0, 0.0, 1.0, 0, QStringLiteral("px"), true) },
-        { QStringLiteral("mirror_repeat"), QStringLiteral("Mirror Repeat"),
-          QStringLiteral("repeat"), QStringLiteral("Kaleidoscope half mirror repeat"),
-          p(QStringLiteral("Mirror H"), 0.0, 1.0, 1.0, 1.0, 100.0, 0, {}, false, true),
-          true, p(QStringLiteral("Mirror V"), 0.0, 1.0, 0.0, 1.0, 100.0, 0, {}, false, true) },
-        { QStringLiteral("vignette"), QStringLiteral("Vignette"),
-          QStringLiteral("matte_mask"), QStringLiteral("Darken the frame edges"),
-          p(QStringLiteral("Size"), 0.1, 1.0, 0.65, 0.0, 100.0, 0, QStringLiteral("%")),
-          true, p(QStringLiteral("Strength"), 0.0, 1.0, 0.5, 0.0, 100.0, 0, QStringLiteral("%")) },
-        { QStringLiteral("chroma_key"), QStringLiteral("Chroma Key"),
-          QStringLiteral("matte_mask"), QStringLiteral("Key out a target hue with soft edge"),
-          p(QStringLiteral("Target Hue"), 0.0, 360.0, 120.0, 0.0, 1.0, 0, QStringLiteral("\u00B0")),
-          true, p(QStringLiteral("Tolerance"), 0.05, 0.6, 0.22, 0.0, 100.0, 0, QStringLiteral("%")) },
-        { QStringLiteral("alpha_fade"), QStringLiteral("Alpha Fade"),
-          QStringLiteral("opacity"), QStringLiteral("Scale opacity and key by luminance"),
-          p(QStringLiteral("Opacity"), 0.0, 1.0, 0.5, 0.0, 100.0, 0, QStringLiteral("%")),
-          true, p(QStringLiteral("Luma Key"), 0.0, 1.0, 0.0, 0.0, 100.0, 0, QStringLiteral("%")) },
-        { QStringLiteral("outline_highlight"), QStringLiteral("Outline Highlight"),
-          QStringLiteral("text"), QStringLiteral("Add a crisp highlight on alpha contours"),
-          p(QStringLiteral("Strength"), 0.0, 1.0, 0.75, 0.0, 100.0, 0, QStringLiteral("%")),
-          true, p(QStringLiteral("Width"), 1.0, 10.0, 3.0, 0.0, 1.0, 0, QStringLiteral("px")) },
-        { QStringLiteral("pixelate"), QStringLiteral("Pixelate"),
-          QStringLiteral("other"), QStringLiteral("Average pixels into square blocks"),
-          p(QStringLiteral("Block Size"), 2.0, 64.0, 12.0, 0.0, 1.0, 0, QStringLiteral("px")),
-          true, p(QStringLiteral("Mix"), 0.0, 1.0, 1.0, 0.0, 100.0, 0, QStringLiteral("%")) },
-        { QStringLiteral("rgb_split"), QStringLiteral("RGB Split"),
-          QStringLiteral("other"), QStringLiteral("Chromatic aberration channel offset"),
-          p(QStringLiteral("Shift"), 0.0, 40.0, 8.0, 0.0, 1.0, 0, QStringLiteral("px")),
-          true, p(QStringLiteral("Angle"), 0.0, 360.0, 0.0, 0.0, 1.0, 0, QStringLiteral("\u00B0")) },
-        { QStringLiteral("posterize"), QStringLiteral("Posterize"),
-          QStringLiteral("other"), QStringLiteral("Reduce color levels for banding"),
-          p(QStringLiteral("Levels"), 2.0, 16.0, 5.0, 1.0, 1.0, 0),
-          true, p(QStringLiteral("Mix"), 0.0, 1.0, 1.0, 0.0, 100.0, 0, QStringLiteral("%")) },
-        { QStringLiteral("oscillate"), QStringLiteral("Oscillate"),
-          QStringLiteral("move_transform"), QStringLiteral("Time-driven sinusoidal motion along an angle"),
-          p(QStringLiteral("Angle"), 0.0, 360.0, 45.0, 0.0, 1.0, 0, QStringLiteral("\u00B0")),
-          true, p(QStringLiteral("Frequency"), 0.1, 10.0, 2.0, 0.1, 1.0, 1, QStringLiteral(" Hz")),
-          true, p(QStringLiteral("Magnitude"), 0.0, 200.0, 32.0, 0.0, 1.0, 0, QStringLiteral("px")),
-          true, p(QStringLiteral("Phase"), 0.0, 360.0, 0.0, 0.0, 1.0, 0, QStringLiteral("\u00B0")),
-          false, {}, QStringLiteral("#ffffff"), true },
-        { QStringLiteral("swing"), QStringLiteral("Swing"),
-          QStringLiteral("move_transform"), QStringLiteral("Time-driven pendulum rotation swing"),
-          p(QStringLiteral("Frequency"), 0.1, 10.0, 1.5, 0.1, 1.0, 1, QStringLiteral(" Hz")),
-          true, p(QStringLiteral("Angle 1"), -90.0, 90.0, -15.0, 0.0, 1.0, 0, QStringLiteral("\u00B0"), true),
-          true, p(QStringLiteral("Angle 2"), -90.0, 90.0, 15.0, 0.0, 1.0, 0, QStringLiteral("\u00B0"), true),
-          true, p(QStringLiteral("Phase"), 0.0, 360.0, 0.0, 0.0, 1.0, 0, QStringLiteral("\u00B0")),
-          false, {}, QStringLiteral("#ffffff"), true },
-        { QStringLiteral("zoom_blur"), QStringLiteral("Zoom Blur"),
-          QStringLiteral("blur"), QStringLiteral("Radial zoom streak blur from center point"),
-          p(QStringLiteral("Strength"), 0.0, 1.0, 0.35, 0.0, 100.0, 0, QStringLiteral("%")),
-          true, p(QStringLiteral("Center X"), -1.0, 1.0, 0.0, 0.0, 100.0, 0, QStringLiteral("%"), true),
-          true, p(QStringLiteral("Center Y"), -1.0, 1.0, 0.0, 0.0, 100.0, 0, QStringLiteral("%"), true),
-          true, p(QStringLiteral("Samples"), 4.0, 16.0, 10.0, 2.0, 1.0, 0),
-          false, {}, QStringLiteral("#ffffff"), false },
-        { QStringLiteral("glow"), QStringLiteral("Glow"),
-          QStringLiteral("color_light"), QStringLiteral("Colored bright bloom outer glow"),
-          p(QStringLiteral("Radius"), 1.0, 40.0, 14.0, 0.0, 1.0, 0, QStringLiteral("px")),
-          true, p(QStringLiteral("Intensity"), 0.0, 2.0, 1.0, 0.0, 100.0, 0, QStringLiteral("%")),
-          true, p(QStringLiteral("Threshold"), 0.0, 1.0, 0.45, 0.0, 100.0, 0, QStringLiteral("%")),
-          false, {},
-          true, QStringLiteral("Glow Color"), QStringLiteral("#ffffff"), false },
-        { QStringLiteral("turbulent_displace"), QStringLiteral("Turbulent Displace"),
-          QStringLiteral("distortion"), QStringLiteral("Animated organic turbulent noise warp"),
-          p(QStringLiteral("Strength"), 0.0, 80.0, 18.0, 0.0, 1.0, 0, QStringLiteral("px")),
-          true, p(QStringLiteral("Scale"), 10.0, 200.0, 48.0, 0.0, 1.0, 0, QStringLiteral("px")),
-          true, p(QStringLiteral("Evolution"), 0.0, 10.0, 1.0, 0.1, 1.0, 1),
-          true, p(QStringLiteral("Octaves"), 1.0, 3.0, 2.0, 1.0, 1.0, 0),
-          false, {}, QStringLiteral("#ffffff"), true },
-        { QStringLiteral("wipe"), QStringLiteral("Wipe"),
-          QStringLiteral("matte_mask"), QStringLiteral("Angled linear alpha wipe with soft feather"),
-          p(QStringLiteral("Progress"), 0.0, 1.0, 0.5, 0.0, 100.0, 0, QStringLiteral("%")),
-          true, p(QStringLiteral("Angle"), 0.0, 360.0, 0.0, 0.0, 1.0, 0, QStringLiteral("\u00B0")),
-          true, p(QStringLiteral("Feather"), 0.0, 0.5, 0.08, 0.0, 100.0, 0, QStringLiteral("%")),
-          true, p(QStringLiteral("Invert"), 0.0, 1.0, 0.0, 1.0, 100.0, 0, {}, false, true),
-          false, {}, QStringLiteral("#ffffff"), false },
-        { QStringLiteral("colorize"), QStringLiteral("Colorize"),
-          QStringLiteral("color_light"), QStringLiteral("Tint image toward a chosen color"),
-          p(QStringLiteral("Strength"), 0.0, 1.0, 0.75, 0.0, 100.0, 0, QStringLiteral("%")),
-          true, p(QStringLiteral("Preserve Luma"), 0.0, 1.0, 1.0, 1.0, 100.0, 0, {}, false, true),
-          false, {}, false, {},
-          true, QStringLiteral("Tint Color"), QStringLiteral("#3b82f6"), false }
-    };
-    return catalog;
+double smoothNoise2D(double x, double y) {
+    return cernia::media::smoothNoise2D(x, y);
 }
 
-const EffectMeta* findEffectMeta(const QString& type) {
-    for (const EffectMeta& meta : allEffectCatalog()) {
-        if (meta.type == type) return &meta;
+void sampleBilinearRgba(const uchar* bits, int w, int h, int bpl, double fx, double fy, uchar out[4]) {
+    const double cx = std::clamp(fx, 0.0, static_cast<double>(w - 1));
+    const double cy = std::clamp(fy, 0.0, static_cast<double>(h - 1));
+    const int x0 = static_cast<int>(std::floor(cx));
+    const int y0 = static_cast<int>(std::floor(cy));
+    const int x1 = std::min(x0 + 1, w - 1);
+    const int y1 = std::min(y0 + 1, h - 1);
+    const double tx = cx - x0;
+    const double ty = cy - y0;
+    const uchar* p00 = bits + static_cast<size_t>(y0) * bpl + x0 * 4;
+    const uchar* p10 = bits + static_cast<size_t>(y0) * bpl + x1 * 4;
+    const uchar* p01 = bits + static_cast<size_t>(y1) * bpl + x0 * 4;
+    const uchar* p11 = bits + static_cast<size_t>(y1) * bpl + x1 * 4;
+    for (int c = 0; c < 4; ++c) {
+        const double top = p00[c] * (1.0 - tx) + p10[c] * tx;
+        const double bot = p01[c] * (1.0 - tx) + p11[c] * tx;
+        out[c] = static_cast<uchar>(std::clamp(static_cast<int>(std::lround(top * (1.0 - ty) + bot * ty)), 0, 255));
     }
-    return nullptr;
 }
 
-LayerEffect makeDefaultLayerEffect(int id, const QString& type) {
-    LayerEffect effect{ id, type };
-    const EffectMeta* meta = findEffectMeta(type);
-    if (!meta) return effect;
-    effect.param1 = meta->param1.defaultVal;
-    effect.param2 = meta->hasParam2 ? meta->param2.defaultVal : 0.0;
-    effect.param3 = meta->hasParam3 ? meta->param3.defaultVal : 0.0;
-    effect.param4 = meta->hasParam4 ? meta->param4.defaultVal : 0.0;
-    effect.colorParam = meta->hasColorParam ? meta->defaultColor : QStringLiteral("#ffffff");
-    return effect;
+void rgbToHsv(double r, double g, double b, double& h, double& s, double& v) {
+    cernia::media::rgbToHsv(r, g, b, h, s, v);
+}
+
+void hsvToRgb(double h, double s, double v, double& r, double& g, double& b) {
+    double nh = std::fmod(h, 360.0);
+    if (nh < 0.0) nh += 360.0;
+    uchar ru = 0, gu = 0, bu = 0;
+    cernia::media::hsvToRgb(nh, std::clamp(s, 0.0, 1.0), std::clamp(v, 0.0, 1.0), ru, gu, bu);
+    r = ru / 255.0;
+    g = gu / 255.0;
+    b = bu / 255.0;
+}
+
 }
 
 bool hasEnabledEffects(const std::vector<LayerEffect>& effects) {

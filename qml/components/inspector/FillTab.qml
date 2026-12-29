@@ -16,13 +16,14 @@ ColumnLayout {
 
         RowLayout {
             Layout.fillWidth: true
-            spacing: 4
+            spacing: Theme.spaceXs
 
             AppButton {
                 visible: !appController.selectedClipIsText && !appController.selectedClipIsShape
                 Layout.fillWidth: true
+                Layout.preferredHeight: 28
                 iconSource: "qrc:/qt/qml/Cernia/resources/icons/ic_video.svg"
-                iconSize: 14
+                iconSize: 15
                 activeTone: appController.selectedClipFillMode === "default" ? "accent" : ""
                 tooltipText: "Original"
                 onClicked: appController.setSelectedLayerFill(
@@ -36,8 +37,9 @@ ColumnLayout {
 
             AppButton {
                 Layout.fillWidth: true
+                Layout.preferredHeight: 28
                 iconSource: "qrc:/qt/qml/Cernia/resources/icons/ic_fill_empty.svg"
-                iconSize: 14
+                iconSize: 15
                 activeTone: appController.selectedClipFillMode === "none" ? "accent" : ""
                 tooltipText: "Empty"
                 onClicked: appController.setSelectedLayerFill(
@@ -51,8 +53,9 @@ ColumnLayout {
 
             AppButton {
                 Layout.fillWidth: true
+                Layout.preferredHeight: 28
                 iconSource: "qrc:/qt/qml/Cernia/resources/icons/ic_fill_solid.svg"
-                iconSize: 14
+                iconSize: 15
                 activeTone: appController.selectedClipFillMode === "solid" ? "accent" : ""
                 tooltipText: "Solid"
                 onClicked: appController.setSelectedLayerFill(
@@ -66,8 +69,9 @@ ColumnLayout {
 
             AppButton {
                 Layout.fillWidth: true
+                Layout.preferredHeight: 28
                 iconSource: "qrc:/qt/qml/Cernia/resources/icons/ic_fill_gradient.svg"
-                iconSize: 14
+                iconSize: 15
                 activeTone: appController.selectedClipFillMode === "gradient" ? "accent" : ""
                 tooltipText: "Gradient"
                 onClicked: appController.setSelectedLayerFill(
