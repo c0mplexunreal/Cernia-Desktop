@@ -204,6 +204,7 @@ ApplicationWindow {
     Shortcut { sequence: "Ctrl+S"; context: Qt.ApplicationShortcut; enabled: appController.appMode === "editor" && !window.exportDialogOpen; onActivated: appController.saveCurrentProject() }
     Shortcut { sequence: "Ctrl+Shift+S"; context: Qt.ApplicationShortcut; enabled: appController.appMode === "editor" && !window.exportDialogOpen; onActivated: saveProjectAsDialog.open() }
     Shortcut { sequence: "Ctrl+E"; context: Qt.ApplicationShortcut; enabled: window.editorActive && !window.exportDialogOpen; onActivated: exportDialog.openFromEditor() }
+    Shortcut { sequence: "Ctrl+Shift+P"; context: Qt.ApplicationShortcut; enabled: window.editorActive && !window.exportDialogOpen; onActivated: saveFramePngDialog.open() }
     Shortcut { sequence: "Space"; context: Qt.ApplicationShortcut; enabled: window.editorActive && appController.canPlay && !window.exportDialogOpen; onActivated: appController.togglePlayPause() }
     Shortcut { sequence: "V"; context: Qt.ApplicationShortcut; enabled: window.editorActive && !window.exportDialogOpen; onActivated: appController.setEditTool("select") }
     Shortcut { sequence: "C"; context: Qt.ApplicationShortcut; enabled: window.editorActive && !window.exportDialogOpen; onActivated: appController.setEditTool("razor") }
@@ -336,6 +337,22 @@ ApplicationWindow {
         defaultSuffix: "cernia"
         nameFilters: ["Cernia projects (*.cernia)"]
         onAccepted: appController.saveCurrentProjectAs(selectedFile)
+    }
+
+    FileDialog {
+        id: saveFramePngDialog
+        title: "Save Current Frame as PNG"
+        fileMode: FileDialog.SaveFile
+        defaultSuffix: "png"
+        nameFilters: ["PNG images (*.png)"]
+        onAccepted: appController.exportCurrentFramePng(selectedFile)
+    }
+
+    FileDialog {
+        id: importFontDialog
+        title: "Import Custom Font"
+        nameFilters: ["Font files (*.ttf *.otf)", "All files (*)"]
+        onAccepted: appController.importCustomFont(selectedFile)
     }
 
     FileDialog {
@@ -1268,6 +1285,7 @@ ApplicationWindow {
                                 EditTab {
                                     visible: window.leftTabIndex === 5 && appController.timelineModel.selectedClipId >= 0
                                     Layout.fillWidth: true
+                                    onImportFontRequested: importFontDialog.open()
                                 }
                                 EffectsTab {
                                     visible: window.leftTabIndex === 6 && appController.timelineModel.selectedClipId >= 0
@@ -1398,6 +1416,16 @@ ApplicationWindow {
                                 activeTone: window.showPreviewOverlay ? "accent" : ""
                                 tooltipText: "Toggle Transform Box Overlay"
                                 onClicked: window.showPreviewOverlay = !window.showPreviewOverlay
+                            }
+
+                            AppButton {
+                                implicitHeight: 24
+                                leftPadding: 8
+                                rightPadding: 8
+                                text: "PNG"
+                                variant: "ghost"
+                                tooltipText: "Export Current Frame as Full-Res PNG (Ctrl+Shift+P)"
+                                onClicked: saveFramePngDialog.open()
                             }
 
                             Row {

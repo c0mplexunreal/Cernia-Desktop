@@ -485,7 +485,8 @@ ExportResult runExportJob(
                     if (evalCam) applyCameraTransform(world, *evalCam);
                     const auto applyEffects = [&eval, &spec, active, tMs, frameStepMs, &world](QImage& image, bool nativeCoords) {
                         if (eval.hasActiveEffects()) {
-                            image = cernia::media::applyLayerEffects(image, eval.effects, false);
+                            const double fxTimeSec = std::max(0.0, static_cast<double>(tMs - active->startMs) / 1000.0);
+                            image = cernia::media::applyLayerEffects(image, eval.effects, false, fxTimeSec);
                             for (const auto& ef : eval.effects) {
                                 if (ef.enabled && ef.type == QStringLiteral("motion_blur")) {
                                     const int64_t dt = std::max<int64_t>(8, frameStepMs / 2);
@@ -589,9 +590,7 @@ ExportResult runExportJob(
                         if (imgIt->second.isNull()) continue;
                         img = imgIt->second;
                     } else {
-                        const double speed = std::clamp(eval.speed, 0.05, 4.0);
-                        const int64_t sourceMs = active->inMs +
-                            std::llround((tMs - active->startMs) * speed);
+                        const int64_t sourceMs = integrateClipSourceMs(*active, tMs);
                         auto& reader = videoReaders[active->id];
                         if (reader.activeClipId() != active->id) {
                             reader.open(active->sourcePath.toUtf8().toStdString(), active->id, sourceMs);

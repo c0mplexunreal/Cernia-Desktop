@@ -54,12 +54,22 @@ ColumnLayout {
             model: [
                 { label: "Normal", value: "normal" },
                 { label: "Multiply", value: "multiply" },
-                { label: "Screen", value: "screen" },
-                { label: "Overlay", value: "overlay" },
                 { label: "Darken", value: "darken" },
+                { label: "Color Burn", value: "color_burn" },
+                { label: "Screen", value: "screen" },
                 { label: "Lighten", value: "lighten" },
                 { label: "Add", value: "add" },
-                { label: "Difference", value: "difference" }
+                { label: "Color Dodge", value: "color_dodge" },
+                { label: "Overlay", value: "overlay" },
+                { label: "Soft Light", value: "soft_light" },
+                { label: "Hard Light", value: "hard_light" },
+                { label: "Difference", value: "difference" },
+                { label: "Exclusion", value: "exclusion" },
+                { label: "Subtract", value: "subtract" },
+                { label: "Hue", value: "hue" },
+                { label: "Saturation", value: "saturation" },
+                { label: "Color", value: "color" },
+                { label: "Luminosity", value: "luminosity" }
             ]
 
             AppButton {

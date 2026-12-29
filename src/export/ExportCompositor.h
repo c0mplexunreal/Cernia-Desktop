@@ -36,7 +36,13 @@ struct CompositeLayer {
 
 class ExportCompositor {
 public:
-    ExportCompositor(int outWidth, int outHeight, int sequenceWidth, int sequenceHeight, const QString& background);
+    ExportCompositor(
+        int outWidth,
+        int outHeight,
+        int sequenceWidth,
+        int sequenceHeight,
+        const QString& background,
+        bool preserveAlpha = false);
 
     // Draws background then layers sorted ascending by (layerOrder, trackIndex).
     // Returns a reusable Format_RGBA8888 canvas owned by this compositor.

@@ -134,6 +134,10 @@ class AppController final : public QObject {
     Q_PROPERTY(QString selectedClipFontFamily READ selectedClipFontFamily NOTIFY selectedClipInfoChanged)
     Q_PROPERTY(int selectedClipFontSize READ selectedClipFontSize NOTIFY selectedClipInfoChanged)
     Q_PROPERTY(bool selectedClipFontBold READ selectedClipFontBold NOTIFY selectedClipInfoChanged)
+    Q_PROPERTY(bool selectedClipFontItalic READ selectedClipFontItalic NOTIFY selectedClipInfoChanged)
+    Q_PROPERTY(double selectedClipLetterSpacing READ selectedClipLetterSpacing NOTIFY selectedClipInfoChanged)
+    Q_PROPERTY(double selectedClipLineHeight READ selectedClipLineHeight NOTIFY selectedClipInfoChanged)
+    Q_PROPERTY(QStringList availableFonts READ availableFonts NOTIFY availableFontsChanged)
     Q_PROPERTY(QString selectedClipTextColor READ selectedClipTextColor NOTIFY selectedClipInfoChanged)
     Q_PROPERTY(QString selectedClipOutlineColor READ selectedClipOutlineColor NOTIFY selectedClipInfoChanged)
     Q_PROPERTY(int selectedClipOutlineWidth READ selectedClipOutlineWidth NOTIFY selectedClipInfoChanged)
@@ -288,6 +292,10 @@ public:
     QString selectedClipFontFamily() const;
     int selectedClipFontSize() const;
     bool selectedClipFontBold() const;
+    bool selectedClipFontItalic() const;
+    double selectedClipLetterSpacing() const;
+    double selectedClipLineHeight() const;
+    QStringList availableFonts() const;
     QString selectedClipTextColor() const;
     QString selectedClipOutlineColor() const;
     int selectedClipOutlineWidth() const;
@@ -431,6 +439,9 @@ public:
     Q_INVOKABLE void setSelectedClipFadePcts(double fadeInPct, double fadeOutPct, bool recordUndo = true);
     Q_INVOKABLE int addTextClipAtPlayhead(const QString& initialText = QStringLiteral("Title"));
     Q_INVOKABLE void setSelectedClipText(const QString& textContent, const QString& fontFamily, int fontSize, bool fontBold, const QString& textColor, const QString& outlineColor, int outlineWidth, const QString& bgColor, int textAlign, bool recordUndo = true);
+    Q_INVOKABLE bool setSelectedClipTypography(bool fontItalic, double letterSpacing, double lineHeight, bool recordUndo = true);
+    Q_INVOKABLE QString importCustomFont(const QUrl& fileUrl);
+    Q_INVOKABLE bool exportCurrentFramePng(const QUrl& targetFileUrl);
     Q_INVOKABLE int addShapeClipAtPlayhead(const QString& shapeType = QStringLiteral("roundedRect"));
     Q_INVOKABLE int addNullLayerAtPlayhead();
     Q_INVOKABLE int addCameraLayerAtPlayhead();
@@ -465,6 +476,7 @@ public:
     Q_INVOKABLE bool setSelectedLayerEffectEnabled(int effectId, bool enabled);
     Q_INVOKABLE bool moveSelectedLayerEffectOrder(int effectId, int delta);
     Q_INVOKABLE bool setSelectedLayerEffectParams(int effectId, double param1, double param2, bool recordUndo = true);
+    Q_INVOKABLE bool setSelectedLayerEffectParamsEx(int effectId, double param1, double param2, double param3, double param4, const QString& colorParam, bool recordUndo = true);
     Q_INVOKABLE bool crossDissolveSelectedWithPrevious(qint64 overlapMs = 500);
     Q_INVOKABLE bool toggleSelectedKeyframe(const QString& propName);
     Q_INVOKABLE bool selectedHasKeyframeAt(const QString& propName) const;
@@ -554,6 +566,7 @@ signals:
     void selectedClipInfoChanged();
     void playbackChanged();
     void waveformRevisionChanged();
+    void availableFontsChanged();
     void selectedClipOverlayChanged();
     void hardwareChanged();
 
@@ -579,6 +592,7 @@ private:
         cernia::media::LayerStyleSpec style;
         double styleScaleFactor = 1.0;
         double previewScale = 1.0;
+        double timeSec = -1.0;
         QImage image;
         uint64_t outFrameId = 0;
     };

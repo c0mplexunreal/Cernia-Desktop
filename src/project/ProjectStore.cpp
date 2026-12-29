@@ -145,6 +145,9 @@ QJsonObject serializeDocument(const ProjectDocument& doc) {
             cObj.insert(QStringLiteral("fontFamily"), c.fontFamily);
             cObj.insert(QStringLiteral("fontSize"), c.fontSize);
             cObj.insert(QStringLiteral("fontBold"), c.fontBold);
+        if (c.fontItalic) cObj.insert(QStringLiteral("fontItalic"), true);
+        if (std::abs(c.letterSpacing) > 1e-4) cObj.insert(QStringLiteral("letterSpacing"), c.letterSpacing);
+        if (std::abs(c.lineHeight - 1.18) > 1e-4) cObj.insert(QStringLiteral("lineHeight"), c.lineHeight);
             cObj.insert(QStringLiteral("bgColor"), c.bgColor);
             cObj.insert(QStringLiteral("textAlign"), c.textAlign);
         }
@@ -209,6 +212,11 @@ QJsonObject serializeDocument(const ProjectDocument& doc) {
                 effectObj.insert(QStringLiteral("enabled"), effect.enabled);
                 effectObj.insert(QStringLiteral("p1"), effect.param1);
                 effectObj.insert(QStringLiteral("p2"), effect.param2);
+                if (std::abs(effect.param3) > 1e-6) effectObj.insert(QStringLiteral("p3"), effect.param3);
+                if (std::abs(effect.param4) > 1e-6) effectObj.insert(QStringLiteral("p4"), effect.param4);
+                if (!effect.colorParam.isEmpty() && effect.colorParam != QStringLiteral("#ffffff")) {
+                    effectObj.insert(QStringLiteral("color"), effect.colorParam);
+                }
                 effectsArr.append(effectObj);
             }
             cObj.insert(QStringLiteral("effects"), effectsArr);
@@ -429,6 +437,9 @@ bool deserializeDocument(const QByteArray& bytes, const QString& projectDir, Pro
             c.fontFamily = cObj.value(QStringLiteral("fontFamily")).toString(QStringLiteral("Segoe UI"));
             c.fontSize = std::clamp(cObj.value(QStringLiteral("fontSize")).toInt(64), 16, 240);
             c.fontBold = cObj.value(QStringLiteral("fontBold")).toBool(true);
+        c.fontItalic = cObj.value(QStringLiteral("fontItalic")).toBool(false);
+        c.letterSpacing = std::clamp(cObj.value(QStringLiteral("letterSpacing")).toDouble(0.0), -20.0, 80.0);
+        c.lineHeight = std::clamp(cObj.value(QStringLiteral("lineHeight")).toDouble(1.18), 0.6, 3.0);
             c.bgColor = cObj.value(QStringLiteral("bgColor")).toString(QStringLiteral("transparent"));
             c.textAlign = std::clamp(cObj.value(QStringLiteral("textAlign")).toInt(1), 0, 2);
         }
@@ -473,6 +484,16 @@ bool deserializeDocument(const QByteArray& bytes, const QString& projectDir, Pro
             }
             if (effectObj.contains(QStringLiteral("p2"))) {
                 effect.param2 = effectObj.value(QStringLiteral("p2")).toDouble(effect.param2);
+            }
+            if (effectObj.contains(QStringLiteral("p3"))) {
+                effect.param3 = effectObj.value(QStringLiteral("p3")).toDouble(effect.param3);
+            }
+            if (effectObj.contains(QStringLiteral("p4"))) {
+                effect.param4 = effectObj.value(QStringLiteral("p4")).toDouble(effect.param4);
+            }
+            if (effectObj.contains(QStringLiteral("color"))) {
+                const QString col = effectObj.value(QStringLiteral("color")).toString();
+                if (!col.isEmpty()) effect.colorParam = col;
             }
             c.effects.push_back(effect);
             maxEffectId = std::max(maxEffectId, effectId);

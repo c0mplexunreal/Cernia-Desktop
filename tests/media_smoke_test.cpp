@@ -2741,6 +2741,131 @@ void testPhase15B2GroupsAndMotionBlur() {
     std::cout << "Phase 15B-2 OK | group_mask=yes | motion_blur=yes | persist_15b2=yes\n";
 }
 
+void testPhase16AFontsBlendAndPng() {
+    // 1. Verify all 10 new Alight Motion Blend Modes + transparent alpha preservation
+    QImage base(32, 32, QImage::Format_RGBA8888);
+    base.fill(QColor(180, 100, 60, 255));
+    QImage top(32, 32, QImage::Format_RGBA8888);
+    top.fill(QColor(60, 200, 140, 255));
+    const char* const newModes[] = {
+        "soft_light", "hard_light", "color_dodge", "color_burn",
+        "exclusion", "subtract", "hue", "saturation", "color", "luminosity"
+    };
+    for (const char* mode : newModes) {
+        cernia::exporter::CompositeLayer l1;
+        l1.layerOrder = 0; l1.image = base; l1.useNativeSize = true;
+        cernia::exporter::CompositeLayer l2;
+        l2.layerOrder = 1; l2.image = top; l2.useNativeSize = true; l2.blendMode = QString::fromLatin1(mode);
+        cernia::exporter::ExportCompositor comp(32, 32, 32, 32, QStringLiteral("#000000"));
+        const QImage& res = comp.composeFrame({ l1, l2 });
+        assert(res.size() == QSize(32, 32));
+        assert(res.constScanLine(16)[16 * 4 + 3] == 255);
+    }
+    {
+        cernia::exporter::ExportCompositor alphaComp(32, 32, 32, 32, QStringLiteral("transparent"), true);
+        const QImage& emptyAlpha = alphaComp.composeFrame({});
+        assert(emptyAlpha.constScanLine(0)[3] == 0);
+    }
+
+    // 2. Verify typography (fontItalic, letterSpacing, lineHeight) rendering + keyframing + persistence
+    TimelineModel model;
+    const int tid = model.addTextClipAt(QStringLiteral("Line 1\nLine 2"), 0, 0, 4000, 16.0 / 9.0);
+    assert(tid > 0);
+    const auto baseRender = cernia::media::renderVectorLayerTight(
+        cernia::media::textSpecFromClip(*model.clipById(tid), 1920, 1080));
+    assert(model.updateClipTypography(tid, true, 14.0, 1.8, true));
+    const auto wideRender = cernia::media::renderVectorLayerTight(
+        cernia::media::textSpecFromClip(*model.clipById(tid), 1920, 1080));
+    assert(wideRender.logicalW > baseRender.logicalW + 20.0);
+    assert(wideRender.logicalH > baseRender.logicalH + 20.0);
+
+    {
+        using namespace cernia::project;
+        const QString tempRoot = QDir::tempPath() + QStringLiteral("/cernia_phase16a_") +
+                                 QUuid::createUuid().toString(QUuid::Id128).left(8);
+        ProjectStore store(tempRoot, tempRoot + QStringLiteral("/recent_projects.json"));
+        ProjectDocument doc;
+        QString projPath;
+        QString err;
+        assert(store.createProject(QStringLiteral("Phase 16A"), 1920, 1080, 30.0, doc, projPath, err));
+        doc.clips = model.allClips();
+        assert(saveProjectDocument(doc, projPath, err));
+        ProjectDocument loaded;
+        assert(loadProjectDocument(projPath, loaded, err));
+        assert(loaded.clips.size() == 1);
+        assert(loaded.clips[0].fontItalic == true);
+        assert(std::abs(loaded.clips[0].letterSpacing - 14.0) < 1e-4);
+        assert(std::abs(loaded.clips[0].lineHeight - 1.8) < 1e-4);
+        QDir(tempRoot).removeRecursively();
+    }
+
+    std::cout << "Phase 16A OK | blend_18=yes | alpha_png=yes | typography=yes | persist_16a=yes\n";
+}
+
+void testPhase16BEffectsAndSpeedRamp() {
+    // 1. Verify 7 new multi-param & time-driven Alight Motion effects render cleanly
+    QImage src(128, 128, QImage::Format_RGBA8888);
+    src.fill(QColor(20, 20, 20, 255));
+    for (int y = 40; y < 88; ++y) {
+        uchar* row = src.scanLine(y);
+        for (int x = 40; x < 88; ++x) {
+            row[x * 4 + 0] = 240; row[x * 4 + 1] = 240; row[x * 4 + 2] = 240; row[x * 4 + 3] = 255;
+        }
+    }
+    const char* const newFx[] = {
+        "oscillate", "swing", "zoom_blur", "glow", "turbulent_displace", "wipe", "colorize"
+    };
+    for (const char* t : newFx) {
+        const auto* meta = cernia::media::findEffectMeta(QString::fromLatin1(t));
+        assert(meta != nullptr);
+        cernia::media::LayerEffect fx = cernia::media::makeDefaultLayerEffect(1, QString::fromLatin1(t));
+        const QImage r0 = cernia::media::applyLayerEffects(src, { fx }, false, 0.0);
+        const QImage r1 = cernia::media::applyLayerEffects(src, { fx }, false, 0.13);
+        assert(!r0.isNull() && r0.size() == src.size() && !r1.isNull());
+        if (meta->timeDriven) {
+            assert(r0 != r1);
+        }
+    }
+
+    // 2. Verify p3/p4/color persistence + Speed Ramp integral remapping
+    TimelineModel model;
+    const int sid = model.addShapeClipAt(QStringLiteral("rect"), 0, 2000, 16.0 / 9.0);
+    const int glowId = model.addLayerEffect(sid, QStringLiteral("glow"));
+    assert(model.updateLayerEffectParamsEx(sid, glowId, 20.0, 1.5, 0.3, 0.0, QStringLiteral("#ff00aa"), true));
+
+    assert(model.toggleKeyframe(sid, QStringLiteral("speed"), 0));
+    assert(model.updateClipSpeed(sid, 0.5, true));
+    model.setPositionMs(2000);
+    assert(model.updateClipSpeed(sid, 2.5, true));
+    const TimelineClip* speedClip = model.clipById(sid);
+    assert(speedClip != nullptr);
+    // Average speed linearly from 0.5x to 2.5x over 2000ms = 1.5x -> ~3000ms source progress
+    const qint64 integratedEnd = integrateClipSourceMs(*speedClip, 2000);
+    assert(std::abs(integratedEnd - 3000) <= 50);
+
+    {
+        using namespace cernia::project;
+        const QString tempRoot = QDir::tempPath() + QStringLiteral("/cernia_phase16b_") +
+                                 QUuid::createUuid().toString(QUuid::Id128).left(8);
+        ProjectStore store(tempRoot, tempRoot + QStringLiteral("/recent_projects.json"));
+        ProjectDocument doc;
+        QString projPath;
+        QString err;
+        assert(store.createProject(QStringLiteral("Phase 16B"), 1920, 1080, 30.0, doc, projPath, err));
+        doc.clips = model.allClips();
+        assert(saveProjectDocument(doc, projPath, err));
+        ProjectDocument loaded;
+        assert(loadProjectDocument(projPath, loaded, err));
+        assert(loaded.clips.size() == 1 && loaded.clips[0].effects.size() == 1);
+        assert(std::abs(loaded.clips[0].effects[0].param3 - 0.3) < 1e-4);
+        assert(loaded.clips[0].effects[0].colorParam == QStringLiteral("#ff00aa"));
+        QDir(tempRoot).removeRecursively();
+    }
+
+    std::cout << "Phase 16B OK | fx_total=" << cernia::media::allEffectCatalog().size()
+              << " | multi_param=yes | time_driven=yes | speed_ramp=yes | persist_16b=yes\n";
+}
+
 }
 
 int main(int argc, char* argv[]) {
@@ -2774,6 +2899,8 @@ int main(int argc, char* argv[]) {
     testPhase14ParentingMaskCamera();
     testPhase15B1Workflow();
     testPhase15B2GroupsAndMotionBlur();
+    testPhase16AFontsBlendAndPng();
+    testPhase16BEffectsAndSpeedRamp();
 
     const auto enc = cernia::media::detectVideoEncoder();
     assert(enc.activeBackend == "NVENC" || enc.activeBackend == "CPU");

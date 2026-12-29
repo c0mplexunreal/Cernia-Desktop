@@ -651,3 +651,101 @@ void AppController::saveWorkspaceLayout(const QVariantMap& layout) {
     settings.endGroup();
     settings.sync();
 }
+
+bool AppController::exportCurrentFramePng(const QUrl& targetFileUrl) {
+    if (!targetFileUrl.isLocalFile()) return false;
+    QString outPath = targetFileUrl.toLocalFile();
+    if (!outPath.endsWith(QStringLiteral(".png"), Qt::CaseInsensitive)) {
+        outPath += QStringLiteral(".png");
+    }
+    const qint64 posMs = timelineModel_.positionMs();
+    const auto stack = timelineModel_.clipStackAtPosition(posMs);
+    const int seqW = std::max(16, sequenceWidth_);
+    const int seqH = std::max(16, sequenceHeight_);
+    cernia::exporter::ExportCompositor compositor(
+        seqW, seqH, seqW, seqH, sequenceBackground_, true);
+
+    std::optional<TimelineClip> activeCam;
+    if (const auto camClip = timelineModel_.activeCameraAtPosition(posMs)) {
+        activeCam = evaluateClipAt(*camClip, posMs);
+    }
+
+    std::vector<cernia::exporter::CompositeLayer> layers;
+    layers.reserve(stack.size());
+    for (const auto& entry : stack) {
+        const auto* clip = timelineModel_.clipById(entry.clipId);
+        if (!clip) continue;
+        const TimelineClip eval = evaluateClipAt(*clip, posMs);
+        TimelineClip world = resolveLayerWorldTransform(timelineModel_.allClips(), eval, posMs);
+        if (activeCam) applyCameraTransform(world, *activeCam);
+
+        cernia::exporter::CompositeLayer layer;
+        layer.trackIndex = entry.trackIndex;
+        layer.scale = world.scale;
+        layer.scaleY = world.scaleY;
+        layer.offsetX = world.offsetX;
+        layer.offsetY = world.offsetY;
+        layer.opacity = entry.opacity;
+        layer.layerOrder = entry.layerOrder;
+        layer.rotationDeg = world.rotationDeg;
+        layer.pivotX = world.pivotX;
+        layer.pivotY = world.pivotY;
+        layer.offsetZ = world.offsetZ;
+        layer.skewX = world.skewX;
+        layer.skewY = world.skewY;
+        layer.flipH = world.flipH;
+        layer.flipV = world.flipV;
+        layer.blendMode = eval.blendMode;
+        layer.maskMode = eval.maskMode;
+        layer.groupId = eval.groupId;
+        layer.groupMask = eval.groupMask;
+
+        if (entry.isText || entry.isShape) {
+            const auto rendered = cernia::media::renderVectorLayerTight(
+                cernia::media::textSpecFromClip(eval, seqW, seqH));
+            if (rendered.image.isNull()) continue;
+            layer.image = rendered.image;
+            layer.useNativeSize = true;
+            layer.centerShiftX = rendered.centerShiftX;
+            layer.centerShiftY = rendered.centerShiftY;
+        } else {
+            const auto it = cachedClipFrames_.find(entry.clipId);
+            if (it == cachedClipFrames_.end() || it->second.image.isNull()) continue;
+            layer.image = it->second.image;
+            cernia::media::LayerStyleSpec style;
+            style.fillMode = eval.fillMode;
+            style.fillColor = eval.textColor;
+            style.fillColor2 = eval.fillColor2;
+            style.fillGradientType = eval.fillGradientType;
+            style.fillGradientAngle = eval.fillGradientAngle;
+            style.strokeEnabled = eval.strokeEnabled;
+            style.strokeColor = eval.outlineColor;
+            style.strokeWidth = eval.outlineWidth;
+            style.strokeStyle = eval.strokeStyle;
+            style.borderEnabled = eval.borderEnabled;
+            style.borderColor = eval.borderColor;
+            style.borderWidth = eval.borderWidth;
+            style.borderAlign = eval.borderAlign;
+            style.shadowEnabled = eval.shadowEnabled;
+            style.shadowColor = eval.shadowColor;
+            style.shadowAlpha = eval.shadowAlpha;
+            style.shadowBlur = eval.shadowBlur;
+            style.shadowOffsetX = eval.shadowOffsetX;
+            style.shadowOffsetY = eval.shadowOffsetY;
+            if (cernia::media::hasActiveRasterStyle(style)) {
+                auto styled = cernia::media::applyRasterLayerStyle(layer.image, style);
+                layer.image = std::move(styled.image);
+                layer.scale *= styled.scaleFactor;
+                layer.scaleY *= styled.scaleFactor;
+            }
+        }
+        if (eval.hasActiveEffects()) {
+            const double fxTimeSec = std::max(0.0, static_cast<double>(posMs - clip->startMs) / 1000.0);
+            layer.image = cernia::media::applyLayerEffects(layer.image, eval.effects, false, fxTimeSec);
+        }
+        layers.push_back(std::move(layer));
+    }
+
+    const QImage& composed = compositor.composeFrame(layers);
+    return composed.save(outPath, "PNG");
+}

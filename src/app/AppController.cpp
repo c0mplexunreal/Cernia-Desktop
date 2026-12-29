@@ -11,6 +11,7 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QFontDatabase>
 #include <QImage>
 #include <QMetaObject>
 #include <QSettings>
@@ -1545,7 +1546,8 @@ void AppController::onPlaybackTick() {
         for (const auto& entry : stack) {
             stackClipIds.push_back(entry.clipId);
             const auto* clip = timelineModel_.clipById(entry.clipId);
-            if (clip && (clip->fadeInMs > 0 || clip->fadeOutMs > 0 || clip->hasKeyframes())) {
+            if (clip && (clip->fadeInMs > 0 || clip->fadeOutMs > 0 || clip->hasKeyframes() ||
+                         cernia::media::hasTimeDrivenEffects(clip->effects))) {
                 anyFadeActive = true;
             }
         }
@@ -1650,13 +1652,16 @@ void AppController::pushProgramLayersToPreview() {
             layer.centerShiftY = cached.centerShiftY;
             if (eval.hasActiveEffects()) {
                 const double effectScale = layer.useNativeSize ? 1.0 : previewScale();
+                const bool timeDriven = cernia::media::hasTimeDrivenEffects(eval.effects);
+                const double fxTimeSec = timeDriven ? std::max(0.0, static_cast<double>(posMs - clip->startMs) / 1000.0) : 0.0;
                 CachedEffectFrame& fx = cachedEffectFrames_[entry.clipId];
                 if (fx.srcFrameId != layer.frameId || fx.effects != eval.effects ||
-                    fx.previewScale != effectScale) {
+                    fx.previewScale != effectScale || (timeDriven && std::abs(fx.timeSec - fxTimeSec) > 1e-4)) {
                     fx.srcFrameId = layer.frameId;
                     fx.effects = eval.effects;
                     fx.previewScale = effectScale;
-                    fx.image = cernia::media::applyLayerEffectsScaled(layer.image, eval.effects, effectScale);
+                    fx.timeSec = fxTimeSec;
+                    fx.image = cernia::media::applyLayerEffectsScaled(layer.image, eval.effects, effectScale, fxTimeSec);
                     fx.outFrameId = sharedFrameId_->fetch_add(1);
                 }
                 layer.image = fx.image;
@@ -1697,13 +1702,17 @@ void AppController::pushProgramLayersToPreview() {
             const bool needFx = eval.hasActiveEffects();
             if (needStyle || needFx) {
                 const double effectScale = layer.useNativeSize ? 1.0 : previewScale();
+                const bool timeDriven = needFx && cernia::media::hasTimeDrivenEffects(eval.effects);
+                const double fxTimeSec = timeDriven ? std::max(0.0, static_cast<double>(posMs - clip->startMs) / 1000.0) : 0.0;
                 CachedEffectFrame& fx = cachedEffectFrames_[entry.clipId];
                 if (fx.srcFrameId != layer.frameId || !(fx.style == style) ||
-                    fx.effects != eval.effects || fx.previewScale != effectScale) {
+                    fx.effects != eval.effects || fx.previewScale != effectScale ||
+                    (timeDriven && std::abs(fx.timeSec - fxTimeSec) > 1e-4)) {
                     fx.srcFrameId = layer.frameId;
                     fx.style = style;
                     fx.effects = eval.effects;
                     fx.previewScale = effectScale;
+                    fx.timeSec = fxTimeSec;
                     QImage img = layer.image;
                     fx.styleScaleFactor = 1.0;
                     if (needStyle) {
@@ -1712,7 +1721,7 @@ void AppController::pushProgramLayersToPreview() {
                         fx.styleScaleFactor = styled.scaleFactor;
                     }
                     if (needFx) {
-                        img = cernia::media::applyLayerEffectsScaled(img, eval.effects, effectScale);
+                        img = cernia::media::applyLayerEffectsScaled(img, eval.effects, effectScale, fxTimeSec);
                     }
                     fx.image = std::move(img);
                     fx.outFrameId = sharedFrameId_->fetch_add(1);
@@ -1918,4 +1927,11 @@ void AppController::reprobeHardware() {
     nvencReady_ = enc.nvencAvailable;
     encoderDetail_ = QString::fromStdString(enc.detailMessage);
     emit hardwareChanged();
+    QSettings fontSettings(QStringLiteral("Cernia"), QStringLiteral("Cernia"));
+    const QStringList customFonts = fontSettings.value(QStringLiteral("customFonts/paths")).toStringList();
+    for (const QString& path : customFonts) {
+        if (QFileInfo::exists(path)) {
+            QFontDatabase::addApplicationFont(path);
+        }
+    }
 }

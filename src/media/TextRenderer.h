@@ -12,6 +12,9 @@ struct TextRenderSpec {
     QString fontFamily = QStringLiteral("Segoe UI");
     int fontSize = 64;
     bool fontBold = true;
+    bool fontItalic = false;
+    double letterSpacing = 0.0;
+    double lineHeight = 1.18;
     QString textColor = QStringLiteral("#ffffff");
     QString outlineColor = QStringLiteral("#000000");
     int outlineWidth = 4;

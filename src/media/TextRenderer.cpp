@@ -180,11 +180,15 @@ QImage renderTextLayer(const TextRenderSpec& spec) {
     QFont font(spec.fontFamily);
     font.setPixelSize(std::clamp(spec.fontSize, 16, 240));
     font.setBold(spec.fontBold);
+    font.setItalic(spec.fontItalic);
+    if (std::abs(spec.letterSpacing) > 1e-4) {
+        font.setLetterSpacing(QFont::AbsoluteSpacing, std::clamp(spec.letterSpacing, -20.0, 80.0));
+    }
     font.setStyleStrategy(QFont::PreferAntialias);
 
     const QStringList lines = spec.textContent.split(QLatin1Char('\n'), Qt::KeepEmptyParts);
     const QFontMetricsF fm(font);
-    const qreal lineHeight = fm.height() * 1.18;
+    const qreal lineHeight = fm.height() * std::clamp(spec.lineHeight, 0.6, 3.0);
     qreal maxLineW = 0.0;
     for (const QString& line : lines) {
         maxLineW = std::max(maxLineW, fm.horizontalAdvance(line));
@@ -255,10 +259,14 @@ TightLayerRender renderVectorLayerTight(const TextRenderSpec& spec) {
         font = std::make_unique<QFont>(spec.fontFamily);
         font->setPixelSize(std::clamp(spec.fontSize, 16, 240));
         font->setBold(spec.fontBold);
+        font->setItalic(spec.fontItalic);
+        if (std::abs(spec.letterSpacing) > 1e-4) {
+            font->setLetterSpacing(QFont::AbsoluteSpacing, std::clamp(spec.letterSpacing, -20.0, 80.0));
+        }
         font->setStyleStrategy(QFont::PreferAntialias);
         fm = std::make_unique<QFontMetricsF>(*font);
         lines = spec.textContent.split(QLatin1Char('\n'), Qt::KeepEmptyParts);
-        lineHeight = fm->height() * 1.18;
+        lineHeight = fm->height() * std::clamp(spec.lineHeight, 0.6, 3.0);
         for (const QString& line : lines) {
             maxLineW = std::max(maxLineW, fm->horizontalAdvance(line));
         }
@@ -423,6 +431,9 @@ TextRenderSpec textSpecFromClip(const TimelineClip& clip, int canvasWidth, int c
     spec.fontFamily = clip.fontFamily;
     spec.fontSize = clip.fontSize;
     spec.fontBold = clip.fontBold;
+    spec.fontItalic = clip.fontItalic;
+    spec.letterSpacing = clip.letterSpacing;
+    spec.lineHeight = clip.lineHeight;
     spec.textColor = clip.textColor;
     spec.outlineColor = clip.outlineColor;
     spec.outlineWidth = clip.outlineWidth;

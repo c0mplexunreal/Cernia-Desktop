@@ -14,9 +14,12 @@ namespace {
 
 constexpr double kDegToRad = 3.14159265358979323846 / 180.0;
 
-QColor parseExportBackground(const QString& bg) {
+QColor parseExportBackground(const QString& bg, bool preserveAlpha) {
     const QString trimmed = bg.trimmed().toLower();
-    if (trimmed.isEmpty() || trimmed == QStringLiteral("transparent")) {
+    if (trimmed == QStringLiteral("transparent")) {
+        return preserveAlpha ? QColor(0, 0, 0, 0) : QColor(0, 0, 0, 255);
+    }
+    if (trimmed.isEmpty()) {
         return QColor(0, 0, 0, 255);
     }
     const QColor c(trimmed);
@@ -32,6 +35,16 @@ enum class BlendOp {
     Lighten,
     Add,
     Difference,
+    SoftLight,
+    HardLight,
+    ColorDodge,
+    ColorBurn,
+    Exclusion,
+    Subtract,
+    Hue,
+    Saturation,
+    Color,
+    Luminosity,
 };
 
 BlendOp blendOpFor(const QString& mode) {
@@ -43,7 +56,64 @@ BlendOp blendOpFor(const QString& mode) {
     if (m == QStringLiteral("lighten")) return BlendOp::Lighten;
     if (m == QStringLiteral("add")) return BlendOp::Add;
     if (m == QStringLiteral("difference")) return BlendOp::Difference;
+    if (m == QStringLiteral("soft_light")) return BlendOp::SoftLight;
+    if (m == QStringLiteral("hard_light")) return BlendOp::HardLight;
+    if (m == QStringLiteral("color_dodge")) return BlendOp::ColorDodge;
+    if (m == QStringLiteral("color_burn")) return BlendOp::ColorBurn;
+    if (m == QStringLiteral("exclusion")) return BlendOp::Exclusion;
+    if (m == QStringLiteral("subtract")) return BlendOp::Subtract;
+    if (m == QStringLiteral("hue")) return BlendOp::Hue;
+    if (m == QStringLiteral("saturation")) return BlendOp::Saturation;
+    if (m == QStringLiteral("color")) return BlendOp::Color;
+    if (m == QStringLiteral("luminosity")) return BlendOp::Luminosity;
     return BlendOp::Normal;
+}
+
+double lumOf(double r, double g, double b) {
+    return 0.3 * r + 0.59 * g + 0.11 * b;
+}
+
+double satOf(double r, double g, double b) {
+    return std::max({ r, g, b }) - std::min({ r, g, b });
+}
+
+void clipColor(double& r, double& g, double& b) {
+    const double l = lumOf(r, g, b);
+    const double n = std::min({ r, g, b });
+    const double x = std::max({ r, g, b });
+    if (n < 0.0 && l > n) {
+        r = l + ((r - l) * l) / (l - n);
+        g = l + ((g - l) * l) / (l - n);
+        b = l + ((b - l) * l) / (l - n);
+    }
+    if (x > 1.0 && x > l) {
+        r = l + ((r - l) * (1.0 - l)) / (x - l);
+        g = l + ((g - l) * (1.0 - l)) / (x - l);
+        b = l + ((b - l) * (1.0 - l)) / (x - l);
+    }
+}
+
+void setLum(double& r, double& g, double& b, double l) {
+    const double d = l - lumOf(r, g, b);
+    r += d;
+    g += d;
+    b += d;
+    clipColor(r, g, b);
+}
+
+void setSat(double& r, double& g, double& b, double s) {
+    double* c[3] = { &r, &g, &b };
+    if (*c[0] > *c[1]) std::swap(c[0], c[1]);
+    if (*c[1] > *c[2]) std::swap(c[1], c[2]);
+    if (*c[0] > *c[1]) std::swap(c[0], c[1]);
+    if (*c[2] > *c[0]) {
+        *c[1] = ((*c[1] - *c[0]) * s) / (*c[2] - *c[0]);
+        *c[2] = s;
+    } else {
+        *c[1] = 0.0;
+        *c[2] = 0.0;
+    }
+    *c[0] = 0.0;
 }
 
 double blendChannel(BlendOp op, double cb, double cs) {
@@ -62,10 +132,26 @@ double blendChannel(BlendOp op, double cb, double cs) {
         return std::min(1.0, cb + cs);
     case BlendOp::Difference:
         return std::abs(cb - cs);
-    case BlendOp::Normal:
+    case BlendOp::SoftLight:
+        if (cs <= 0.5) return cb - (1.0 - 2.0 * cs) * cb * (1.0 - cb);
+        return cb + (2.0 * cs - 1.0) * (std::sqrt(std::max(0.0, cb)) - cb);
+    case BlendOp::HardLight:
+        return cs < 0.5 ? 2.0 * cb * cs : 1.0 - 2.0 * (1.0 - cb) * (1.0 - cs);
+    case BlendOp::ColorDodge:
+        if (cb <= 0.0) return 0.0;
+        if (cs >= 1.0) return 1.0;
+        return std::min(1.0, cb / std::max(1e-6, 1.0 - cs));
+    case BlendOp::ColorBurn:
+        if (cb >= 1.0) return 1.0;
+        if (cs <= 0.0) return 0.0;
+        return 1.0 - std::min(1.0, (1.0 - cb) / std::max(1e-6, cs));
+    case BlendOp::Exclusion:
+        return cb + cs - 2.0 * cb * cs;
+    case BlendOp::Subtract:
+        return std::max(0.0, cb - cs);
+    default:
         return cs;
     }
-    return cs;
 }
 
 void blendImageOver(QImage& dst, const QImage& src, BlendOp op, double opacity) {
@@ -78,6 +164,8 @@ void blendImageOver(QImage& dst, const QImage& src, BlendOp op, double opacity) 
     const int dstBpl = dst.bytesPerLine();
     const uchar* srcBits = src.constBits();
     const int srcBpl = src.bytesPerLine();
+    const bool nonSep = (op == BlendOp::Hue || op == BlendOp::Saturation ||
+                         op == BlendOp::Color || op == BlendOp::Luminosity);
     cernia::media::parallelForRows(height, [&](int y0, int y1) {
         for (int y = y0; y < y1; ++y) {
             uchar* dstRow = dstBits + static_cast<size_t>(y) * dstBpl;
@@ -87,12 +175,42 @@ void blendImageOver(QImage& dst, const QImage& src, BlendOp op, double opacity) 
                 uchar* dp = dstRow + x * 4;
                 const double a = (static_cast<double>(sp[3]) / 255.0) * opa;
                 if (a <= 0.0) continue;
-                for (int c = 0; c < 3; ++c) {
-                    const double cb = static_cast<double>(dp[c]) / 255.0;
-                    const double cs = static_cast<double>(sp[c]) / 255.0;
-                    const double blended = blendChannel(op, cb, cs);
-                    const double result = cb + (blended - cb) * a;
-                    dp[c] = static_cast<uchar>(std::lround(std::clamp(result, 0.0, 1.0) * 255.0));
+                if (nonSep) {
+                    const double br = dp[0] / 255.0;
+                    const double bg = dp[1] / 255.0;
+                    const double bb = dp[2] / 255.0;
+                    const double sr = sp[0] / 255.0;
+                    const double sg = sp[1] / 255.0;
+                    const double sb = sp[2] / 255.0;
+                    double rr = br, rg = bg, rb = bb;
+                    if (op == BlendOp::Hue) {
+                        rr = sr; rg = sg; rb = sb;
+                        setSat(rr, rg, rb, satOf(br, bg, bb));
+                        setLum(rr, rg, rb, lumOf(br, bg, bb));
+                    } else if (op == BlendOp::Saturation) {
+                        rr = br; rg = bg; rb = bb;
+                        setSat(rr, rg, rb, satOf(sr, sg, sb));
+                        setLum(rr, rg, rb, lumOf(br, bg, bb));
+                    } else if (op == BlendOp::Color) {
+                        rr = sr; rg = sg; rb = sb;
+                        setLum(rr, rg, rb, lumOf(br, bg, bb));
+                    } else {
+                        rr = br; rg = bg; rb = bb;
+                        setLum(rr, rg, rb, lumOf(sr, sg, sb));
+                    }
+                    dp[0] = static_cast<uchar>(std::lround(std::clamp(br + (rr - br) * a, 0.0, 1.0) * 255.0));
+                    dp[1] = static_cast<uchar>(std::lround(std::clamp(bg + (rg - bg) * a, 0.0, 1.0) * 255.0));
+                    dp[2] = static_cast<uchar>(std::lround(std::clamp(bb + (rb - bb) * a, 0.0, 1.0) * 255.0));
+                    dp[3] = static_cast<uchar>(std::lround(std::clamp((dp[3] / 255.0) + a * (1.0 - dp[3] / 255.0), 0.0, 1.0) * 255.0));
+                } else {
+                    for (int c = 0; c < 3; ++c) {
+                        const double cb = static_cast<double>(dp[c]) / 255.0;
+                        const double cs = static_cast<double>(sp[c]) / 255.0;
+                        const double blended = blendChannel(op, cb, cs);
+                        const double result = cb + (blended - cb) * a;
+                        dp[c] = static_cast<uchar>(std::lround(std::clamp(result, 0.0, 1.0) * 255.0));
+                    }
+                    dp[3] = static_cast<uchar>(std::lround(std::clamp((dp[3] / 255.0) + a * (1.0 - dp[3] / 255.0), 0.0, 1.0) * 255.0));
                 }
             }
         }
@@ -106,12 +224,13 @@ ExportCompositor::ExportCompositor(
     int outHeight,
     int sequenceWidth,
     int sequenceHeight,
-    const QString& background)
+    const QString& background,
+    bool preserveAlpha)
     : outWidth_(makeEvenDimension(outWidth, 16, 7680))
     , outHeight_(makeEvenDimension(outHeight, 16, 4320))
     , seqWidth_(sequenceWidth > 0 ? sequenceWidth : outWidth_)
     , seqHeight_(sequenceHeight > 0 ? sequenceHeight : outHeight_)
-    , bgColor_(parseExportBackground(background))
+    , bgColor_(parseExportBackground(background, preserveAlpha))
     , canvas_(outWidth_, outHeight_, QImage::Format_RGBA8888) {}
 
 const QImage& ExportCompositor::composeFrame(const std::vector<CompositeLayer>& layers) {

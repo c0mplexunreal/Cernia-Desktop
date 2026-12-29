@@ -42,6 +42,9 @@ struct TimelineClip {
     QString fontFamily = QStringLiteral("Segoe UI");
     int fontSize = 64;
     bool fontBold = true;
+    bool fontItalic = false;
+    double letterSpacing = 0.0;
+    double lineHeight = 1.18;
     QString textColor = QStringLiteral("#ffffff");
     QString outlineColor = QStringLiteral("#000000");
     int outlineWidth = 4;
@@ -106,6 +109,7 @@ struct TimelineClip {
 };
 
 TimelineClip evaluateClipAt(const TimelineClip& clip, qint64 timelineMs);
+qint64 integrateClipSourceMs(const TimelineClip& clip, qint64 timelineMs);
 TimelineClip resolveLayerWorldTransform(const std::vector<TimelineClip>& allClips, const TimelineClip& evalClip, qint64 timelineMs);
 void applyCameraTransform(TimelineClip& worldClip, const TimelineClip& evalCamera);
 
@@ -426,6 +430,15 @@ public:
         double param1,
         double param2,
         bool recordUndo = true);
+    Q_INVOKABLE bool updateLayerEffectParamsEx(
+        int clipId,
+        int effectId,
+        double param1,
+        double param2,
+        double param3,
+        double param4,
+        const QString& colorParam,
+        bool recordUndo = true);
     QVariantList orderedLayerIds() const;
     Q_INVOKABLE bool unlinkClip(int clipId);
     Q_INVOKABLE int selectedLinkGroupId() const;
@@ -455,6 +468,12 @@ public:
         int outlineWidth,
         const QString& bgColor,
         int textAlign,
+        bool recordUndo = true);
+    Q_INVOKABLE bool updateClipTypography(
+        int clipId,
+        bool fontItalic,
+        double letterSpacing,
+        double lineHeight,
         bool recordUndo = true);
     Q_INVOKABLE bool applyCrossDissolveWithPrevious(int clipId, qint64 overlapMs = 500);
     Q_INVOKABLE bool copySelectedClip();

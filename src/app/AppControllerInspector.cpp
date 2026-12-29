@@ -1,7 +1,9 @@
 #include "app/AppController.h"
 
 #include <QFileInfo>
+#include <QFontDatabase>
 #include <QImage>
+#include <QSettings>
 #include <QVariantMap>
 
 #include <algorithm>
@@ -134,6 +136,70 @@ int AppController::selectedClipFontSize() const {
 bool AppController::selectedClipFontBold() const {
     const auto* clip = timelineModel_.clipById(timelineModel_.selectedClipId());
     return clip && clip->isText && clip->fontBold;
+}
+
+bool AppController::selectedClipFontItalic() const {
+    const auto* clip = timelineModel_.clipById(timelineModel_.selectedClipId());
+    return clip && clip->isText && clip->fontItalic;
+}
+
+double AppController::selectedClipLetterSpacing() const {
+    const auto clip = evaluatedSelectedClip();
+    return clip && clip->isText ? clip->letterSpacing : 0.0;
+}
+
+double AppController::selectedClipLineHeight() const {
+    const auto clip = evaluatedSelectedClip();
+    return clip && clip->isText ? clip->lineHeight : 1.18;
+}
+
+QStringList AppController::availableFonts() const {
+    QStringList list = QFontDatabase::families();
+    list.removeDuplicates();
+    list.sort(Qt::CaseInsensitive);
+    if (list.isEmpty()) {
+        list = { QStringLiteral("Segoe UI"), QStringLiteral("Arial"), QStringLiteral("Impact"),
+                 QStringLiteral("Georgia"), QStringLiteral("Consolas"), QStringLiteral("Tahoma"), QStringLiteral("Verdana") };
+    }
+    return list;
+}
+
+bool AppController::setSelectedClipTypography(bool fontItalic, double letterSpacing, double lineHeight, bool recordUndo) {
+    const int id = timelineModel_.selectedClipId();
+    if (id < 0) return false;
+    throttleVectorRefresh_ = !recordUndo;
+    const bool ok = timelineModel_.updateClipTypography(id, fontItalic, letterSpacing, lineHeight, recordUndo);
+    throttleVectorRefresh_ = false;
+    return ok;
+}
+
+QString AppController::importCustomFont(const QUrl& fileUrl) {
+    if (!fileUrl.isLocalFile()) return {};
+    const QString localPath = fileUrl.toLocalFile();
+    if (!QFileInfo::exists(localPath)) return {};
+    const int fontId = QFontDatabase::addApplicationFont(localPath);
+    if (fontId < 0) return {};
+    const QStringList loaded = QFontDatabase::applicationFontFamilies(fontId);
+    if (loaded.isEmpty()) return {};
+    const QString family = loaded.front();
+
+    QSettings settings(QStringLiteral("Cernia"), QStringLiteral("Cernia"));
+    QStringList paths = settings.value(QStringLiteral("customFonts/paths")).toStringList();
+    if (!paths.contains(localPath, Qt::CaseInsensitive)) {
+        paths.append(localPath);
+        settings.setValue(QStringLiteral("customFonts/paths"), paths);
+        settings.sync();
+    }
+    emit availableFontsChanged();
+
+    const auto* clip = timelineModel_.clipById(timelineModel_.selectedClipId());
+    if (clip && clip->isText) {
+        setSelectedClipText(
+            clip->textContent, family, clip->fontSize, clip->fontBold,
+            clip->textColor, clip->outlineColor, clip->outlineWidth,
+            clip->bgColor, clip->textAlign, true);
+    }
+    return family;
 }
 
 QString AppController::selectedClipTextColor() const {
@@ -450,12 +516,22 @@ QVariantList AppController::selectedClipEffects() const {
         item.insert(QStringLiteral("enabled"), effect.enabled);
         item.insert(QStringLiteral("param1"), effect.param1);
         item.insert(QStringLiteral("param2"), effect.param2);
+        item.insert(QStringLiteral("param3"), effect.param3);
+        item.insert(QStringLiteral("param4"), effect.param4);
+        item.insert(QStringLiteral("colorParam"), effect.colorParam);
         item.insert(QStringLiteral("p1Key"), QStringLiteral("fx:%1:p1").arg(effect.id));
         item.insert(QStringLiteral("p2Key"), QStringLiteral("fx:%1:p2").arg(effect.id));
+        item.insert(QStringLiteral("p3Key"), QStringLiteral("fx:%1:p3").arg(effect.id));
+        item.insert(QStringLiteral("p4Key"), QStringLiteral("fx:%1:p4").arg(effect.id));
+        item.insert(QStringLiteral("colorKey"), QStringLiteral("fx:%1:color").arg(effect.id));
         const cernia::media::EffectMeta* meta = cernia::media::findEffectMeta(effect.type);
         const cernia::media::EffectParamMeta p1 = meta ? meta->param1 : cernia::media::EffectParamMeta{};
         const bool hasP2 = meta ? meta->hasParam2 : false;
         const cernia::media::EffectParamMeta p2 = meta ? meta->param2 : cernia::media::EffectParamMeta{};
+        const bool hasP3 = meta ? meta->hasParam3 : false;
+        const cernia::media::EffectParamMeta p3 = meta ? meta->param3 : cernia::media::EffectParamMeta{};
+        const bool hasP4 = meta ? meta->hasParam4 : false;
+        const cernia::media::EffectParamMeta p4 = meta ? meta->param4 : cernia::media::EffectParamMeta{};
         item.insert(QStringLiteral("name"), meta ? meta->name : effect.type);
         item.insert(QStringLiteral("categoryId"), meta ? meta->categoryId : QString());
         item.insert(QStringLiteral("p1Label"), p1.label);
@@ -479,6 +555,30 @@ QVariantList AppController::selectedClipEffects() const {
         item.insert(QStringLiteral("p2Suffix"), p2.suffix);
         item.insert(QStringLiteral("p2Centered"), p2.centeredZero);
         item.insert(QStringLiteral("p2Toggle"), p2.isToggle);
+        item.insert(QStringLiteral("hasP3"), hasP3);
+        item.insert(QStringLiteral("p3Label"), p3.label);
+        item.insert(QStringLiteral("p3Min"), p3.minVal);
+        item.insert(QStringLiteral("p3Max"), p3.maxVal);
+        item.insert(QStringLiteral("p3Default"), p3.defaultVal);
+        item.insert(QStringLiteral("p3Step"), p3.stepSize);
+        item.insert(QStringLiteral("p3Mult"), p3.displayMultiplier);
+        item.insert(QStringLiteral("p3Decimals"), p3.decimals);
+        item.insert(QStringLiteral("p3Suffix"), p3.suffix);
+        item.insert(QStringLiteral("p3Centered"), p3.centeredZero);
+        item.insert(QStringLiteral("p3Toggle"), p3.isToggle);
+        item.insert(QStringLiteral("hasP4"), hasP4);
+        item.insert(QStringLiteral("p4Label"), p4.label);
+        item.insert(QStringLiteral("p4Min"), p4.minVal);
+        item.insert(QStringLiteral("p4Max"), p4.maxVal);
+        item.insert(QStringLiteral("p4Default"), p4.defaultVal);
+        item.insert(QStringLiteral("p4Step"), p4.stepSize);
+        item.insert(QStringLiteral("p4Mult"), p4.displayMultiplier);
+        item.insert(QStringLiteral("p4Decimals"), p4.decimals);
+        item.insert(QStringLiteral("p4Suffix"), p4.suffix);
+        item.insert(QStringLiteral("p4Centered"), p4.centeredZero);
+        item.insert(QStringLiteral("p4Toggle"), p4.isToggle);
+        item.insert(QStringLiteral("hasColor"), meta ? meta->hasColorParam : false);
+        item.insert(QStringLiteral("colorLabel"), meta ? meta->colorLabel : QStringLiteral("Color"));
         out.push_back(item);
     }
     return out;
@@ -816,6 +916,23 @@ bool AppController::setSelectedLayerEffectParams(int effectId, double param1, do
     if (id < 0) return false;
     throttleVectorRefresh_ = !recordUndo;
     const bool changed = timelineModel_.updateLayerEffectParams(id, effectId, param1, param2, recordUndo);
+    throttleVectorRefresh_ = false;
+    return changed;
+}
+
+bool AppController::setSelectedLayerEffectParamsEx(
+    int effectId,
+    double param1,
+    double param2,
+    double param3,
+    double param4,
+    const QString& colorParam,
+    bool recordUndo) {
+    const int id = timelineModel_.selectedClipId();
+    if (id < 0) return false;
+    throttleVectorRefresh_ = !recordUndo;
+    const bool changed = timelineModel_.updateLayerEffectParamsEx(
+        id, effectId, param1, param2, param3, param4, colorParam, recordUndo);
     throttleVectorRefresh_ = false;
     return changed;
 }

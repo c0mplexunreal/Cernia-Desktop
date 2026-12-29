@@ -5,6 +5,7 @@ import "../../theme"
 import ".."
 
 ColumnLayout {
+    signal importFontRequested()
     spacing: Theme.spaceSm
 
     ColumnLayout {
@@ -77,7 +78,7 @@ ColumnLayout {
                 id: fontCombo
                 Layout.fillWidth: true
                 implicitHeight: 26
-                model: ["Segoe UI", "Arial", "Impact", "Georgia", "Consolas", "Tahoma", "Verdana"]
+                model: appController.availableFonts
 
                 Binding {
                     target: fontCombo
@@ -146,7 +147,7 @@ ColumnLayout {
                 popup: Popup {
                     y: fontCombo.height + 2
                     width: fontCombo.width
-                    implicitHeight: contentItem.implicitHeight + 8
+                    implicitHeight: Math.min(260, contentItem.implicitHeight + 8)
                     padding: 4
 
                     contentItem: ListView {
@@ -182,6 +183,68 @@ ColumnLayout {
                     appController.selectedClipTextAlign,
                     true)
             }
+
+            AppButton {
+                text: "I"
+                activeTone: appController.selectedClipFontItalic ? "accent" : ""
+                tooltipText: "Italic"
+                onClicked: appController.setSelectedClipTypography(
+                    !appController.selectedClipFontItalic,
+                    appController.selectedClipLetterSpacing,
+                    appController.selectedClipLineHeight,
+                    true)
+            }
+
+            AppButton {
+                implicitHeight: 26
+                leftPadding: 6
+                rightPadding: 6
+                text: "+TTF"
+                variant: "secondary"
+                tooltipText: "Import Custom Font (.ttf / .otf)"
+                onClicked: importFontRequested()
+            }
+        }
+
+        AppSlider {
+            Layout.fillWidth: true
+            label: "Tracking"
+            keyframeProp: "letterSpacing"
+            from: -10
+            to: 40
+            stepSize: 0.5
+            decimals: 1
+            suffix: "px"
+            centeredZero: true
+            value: appController.selectedClipLetterSpacing
+            defaultValue: 0.0
+            onEditStarted: appController.timelineModel.beginUndoGroup()
+            onEditFinished: appController.timelineModel.endUndoGroup()
+            onValueEdited: (v, commit) => appController.setSelectedClipTypography(
+                appController.selectedClipFontItalic,
+                v,
+                appController.selectedClipLineHeight,
+                commit)
+        }
+
+        AppSlider {
+            Layout.fillWidth: true
+            label: "Line H"
+            keyframeProp: "lineHeight"
+            from: 0.7
+            to: 2.5
+            stepSize: 0.05
+            decimals: 2
+            suffix: "x"
+            value: appController.selectedClipLineHeight
+            defaultValue: 1.18
+            onEditStarted: appController.timelineModel.beginUndoGroup()
+            onEditFinished: appController.timelineModel.endUndoGroup()
+            onValueEdited: (v, commit) => appController.setSelectedClipTypography(
+                appController.selectedClipFontItalic,
+                appController.selectedClipLetterSpacing,
+                v,
+                commit)
         }
 
         AppSlider {

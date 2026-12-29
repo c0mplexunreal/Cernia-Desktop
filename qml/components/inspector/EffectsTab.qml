@@ -80,13 +80,21 @@ ColumnLayout {
                     ? appController.selectedClipEffects[index]
                     : ({
                         id: -1, type: "", name: "", enabled: false,
-                        param1: 0, param2: 0, p1Key: "", p2Key: "",
+                        param1: 0, param2: 0, param3: 0, param4: 0, colorParam: "#ffffff",
+                        p1Key: "", p2Key: "", p3Key: "", p4Key: "", colorKey: "",
                         p1Label: "", p1Min: 0, p1Max: 1, p1Default: 0,
                         p1Step: 0, p1Mult: 1, p1Decimals: 0, p1Suffix: "",
                         p1Centered: false, p1Toggle: false,
                         hasP2: false, p2Label: "", p2Min: 0, p2Max: 1,
                         p2Default: 0, p2Step: 0, p2Mult: 1,
-                        p2Decimals: 0, p2Suffix: "", p2Centered: false, p2Toggle: false
+                        p2Decimals: 0, p2Suffix: "", p2Centered: false, p2Toggle: false,
+                        hasP3: false, p3Label: "", p3Min: 0, p3Max: 1,
+                        p3Default: 0, p3Step: 0, p3Mult: 1,
+                        p3Decimals: 0, p3Suffix: "", p3Centered: false, p3Toggle: false,
+                        hasP4: false, p4Label: "", p4Min: 0, p4Max: 1,
+                        p4Default: 0, p4Step: 0, p4Mult: 1,
+                        p4Decimals: 0, p4Suffix: "", p4Centered: false, p4Toggle: false,
+                        hasColor: false, colorLabel: "Color"
                     })
                 Layout.fillWidth: true
                 implicitHeight: fxCardCol.implicitHeight + 16
@@ -230,6 +238,87 @@ ColumnLayout {
                         onEditFinished: appController.timelineModel.endUndoGroup()
                         onValueEdited: (v, commit) => appController.setSelectedLayerEffectParams(
                             fxItem.id, fxItem.param1, v, commit)
+                    }
+
+                    AppButton {
+                        visible: fxItem.hasP3 && fxItem.p3Toggle
+                        Layout.fillWidth: true
+                        implicitHeight: 28
+                        enabled: fxItem.enabled
+                        text: fxItem.p3Label + ": " + (fxItem.param3 >= 0.5 ? "ON" : "OFF")
+                        variant: "secondary"
+                        activeTone: fxItem.param3 >= 0.5 ? "accent" : ""
+                        onClicked: appController.setSelectedLayerEffectParamsEx(
+                            fxItem.id, fxItem.param1, fxItem.param2,
+                            fxItem.param3 >= 0.5 ? 0.0 : 1.0, fxItem.param4, fxItem.colorParam, true)
+                    }
+
+                    AppSlider {
+                        visible: fxItem.hasP3 && !fxItem.p3Toggle
+                        Layout.fillWidth: true
+                        enabled: fxItem.enabled
+                        label: fxItem.p3Label
+                        from: fxItem.p3Min
+                        to: fxItem.p3Max
+                        value: fxItem.param3
+                        defaultValue: fxItem.p3Default
+                        stepSize: fxItem.p3Step
+                        displayMultiplier: fxItem.p3Mult
+                        decimals: fxItem.p3Decimals
+                        suffix: fxItem.p3Suffix
+                        centeredZero: fxItem.p3Centered
+                        keyframeProp: fxItem.p3Key
+                        onEditStarted: appController.timelineModel.beginUndoGroup()
+                        onEditFinished: appController.timelineModel.endUndoGroup()
+                        onValueEdited: (v, commit) => appController.setSelectedLayerEffectParamsEx(
+                            fxItem.id, fxItem.param1, fxItem.param2, v, fxItem.param4, fxItem.colorParam, commit)
+                    }
+
+                    AppButton {
+                        visible: fxItem.hasP4 && fxItem.p4Toggle
+                        Layout.fillWidth: true
+                        implicitHeight: 28
+                        enabled: fxItem.enabled
+                        text: fxItem.p4Label + ": " + (fxItem.param4 >= 0.5 ? "ON" : "OFF")
+                        variant: "secondary"
+                        activeTone: fxItem.param4 >= 0.5 ? "accent" : ""
+                        onClicked: appController.setSelectedLayerEffectParamsEx(
+                            fxItem.id, fxItem.param1, fxItem.param2, fxItem.param3,
+                            fxItem.param4 >= 0.5 ? 0.0 : 1.0, fxItem.colorParam, true)
+                    }
+
+                    AppSlider {
+                        visible: fxItem.hasP4 && !fxItem.p4Toggle
+                        Layout.fillWidth: true
+                        enabled: fxItem.enabled
+                        label: fxItem.p4Label
+                        from: fxItem.p4Min
+                        to: fxItem.p4Max
+                        value: fxItem.param4
+                        defaultValue: fxItem.p4Default
+                        stepSize: fxItem.p4Step
+                        displayMultiplier: fxItem.p4Mult
+                        decimals: fxItem.p4Decimals
+                        suffix: fxItem.p4Suffix
+                        centeredZero: fxItem.p4Centered
+                        keyframeProp: fxItem.p4Key
+                        onEditStarted: appController.timelineModel.beginUndoGroup()
+                        onEditFinished: appController.timelineModel.endUndoGroup()
+                        onValueEdited: (v, commit) => appController.setSelectedLayerEffectParamsEx(
+                            fxItem.id, fxItem.param1, fxItem.param2, fxItem.param3, v, fxItem.colorParam, commit)
+                    }
+
+                    ColorPickerPopover {
+                        visible: fxItem.hasColor
+                        Layout.fillWidth: true
+                        enabled: fxItem.enabled
+                        label: fxItem.colorLabel
+                        keyframeProp: fxItem.colorKey
+                        colorValue: fxItem.colorParam
+                        onEditStarted: appController.timelineModel.beginUndoGroup()
+                        onEditFinished: appController.timelineModel.endUndoGroup()
+                        onColorEdited: (hexColor, commit) => appController.setSelectedLayerEffectParamsEx(
+                            fxItem.id, fxItem.param1, fxItem.param2, fxItem.param3, fxItem.param4, hexColor, commit)
                     }
                 }
             }

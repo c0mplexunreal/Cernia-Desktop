@@ -56,7 +56,9 @@ int keyframeGroupForProp(const std::string& prop) {
     if (prop == "outlineColor" || prop == "outlineWidth" || prop == "borderColor" ||
         prop == "borderWidth" || prop.rfind("shadow", 0) == 0) return 2;
     if (prop == "opacity") return 3;
-    if (prop == "fontSize" || prop == "shapeWidth" || prop == "shapeHeight" ||
+    if (prop == "speed") return 7;
+    if (prop == "fontSize" || prop == "letterSpacing" || prop == "lineHeight" ||
+        prop == "shapeWidth" || prop == "shapeHeight" ||
         prop == "cornerRadius" || prop == "volume") return 5;
     if (prop.rfind("fx:", 0) == 0) return 6;
     return 4;
@@ -105,6 +107,7 @@ double keyframePropValue(const TimelineClip& clip, const std::string& prop, QStr
     if (prop == "pivotX") return clip.pivotX;
     if (prop == "pivotY") return clip.pivotY;
     if (prop == "opacity") return clip.opacity;
+    if (prop == "speed") return clip.speed;
     if (prop == "volume") return clip.volume;
     if (prop == "outlineWidth") return clip.outlineWidth;
     if (prop == "fillGradientAngle") return clip.fillGradientAngle;
@@ -117,6 +120,8 @@ double keyframePropValue(const TimelineClip& clip, const std::string& prop, QStr
     if (prop == "shapeHeight") return clip.shapeHeight;
     if (prop == "cornerRadius") return clip.cornerRadius;
     if (prop == "fontSize") return clip.fontSize;
+    if (prop == "letterSpacing") return clip.letterSpacing;
+    if (prop == "lineHeight") return clip.lineHeight;
     if (prop == "textColor") {
         if (colorOut) *colorOut = clip.textColor;
         return 0.0;
@@ -136,6 +141,24 @@ double keyframePropValue(const TimelineClip& clip, const std::string& prop, QStr
     if (prop == "borderColor") {
         if (colorOut) *colorOut = clip.borderColor;
         return 0.0;
+    }
+    if (prop.rfind("fx:", 0) == 0) {
+        const size_t sep2 = prop.find(':', 3);
+        if (sep2 != std::string::npos) {
+            const int fxId = std::atoi(prop.substr(3, sep2 - 3).c_str());
+            const std::string field = prop.substr(sep2 + 1);
+            for (const auto& ef : clip.effects) {
+                if (ef.id != fxId) continue;
+                if (field == "p1") return ef.param1;
+                if (field == "p2") return ef.param2;
+                if (field == "p3") return ef.param3;
+                if (field == "p4") return ef.param4;
+                if (field == "color") {
+                    if (colorOut) *colorOut = ef.colorParam;
+                    return 0.0;
+                }
+            }
+        }
     }
     return 0.0;
 }
@@ -238,24 +261,55 @@ TimelineClip evaluateClipAt(const TimelineClip& clip, qint64 timelineMs) {
         0.0,
         std::min(eval.shapeWidth, eval.shapeHeight) * 0.5);
     eval.fontSize = std::clamp(static_cast<int>(std::lround(num("fontSize", clip.fontSize))), 16, 240);
+    eval.letterSpacing = std::clamp(num("letterSpacing", clip.letterSpacing), -20.0, 80.0);
+    eval.lineHeight = std::clamp(num("lineHeight", clip.lineHeight), 0.6, 3.0);
+    eval.speed = std::clamp(num("speed", clip.speed), 0.05, 4.0);
     eval.textColor = col("textColor", clip.textColor);
     eval.outlineColor = col("outlineColor", clip.outlineColor);
     eval.shadowColor = col("shadowColor", clip.shadowColor);
     eval.fillColor2 = col("fillColor2", clip.fillColor2);
     eval.borderColor = col("borderColor", clip.borderColor);
     for (auto& effect : eval.effects) {
-        const std::string p1Key = "fx:" + std::to_string(effect.id) + ":p1";
-        const std::string p2Key = "fx:" + std::to_string(effect.id) + ":p2";
-        const auto p1 = clip.keyframes.find(p1Key);
-        if (p1 != clip.keyframes.end()) {
-            effect.param1 = cernia::timeline::evaluateNumericTrack(p1->second, relMs, effect.param1);
+        const std::string prefix = "fx:" + std::to_string(effect.id) + ":";
+        if (const auto it = clip.keyframes.find(prefix + "p1"); it != clip.keyframes.end()) {
+            effect.param1 = cernia::timeline::evaluateNumericTrack(it->second, relMs, effect.param1);
         }
-        const auto p2 = clip.keyframes.find(p2Key);
-        if (p2 != clip.keyframes.end()) {
-            effect.param2 = cernia::timeline::evaluateNumericTrack(p2->second, relMs, effect.param2);
+        if (const auto it = clip.keyframes.find(prefix + "p2"); it != clip.keyframes.end()) {
+            effect.param2 = cernia::timeline::evaluateNumericTrack(it->second, relMs, effect.param2);
+        }
+        if (const auto it = clip.keyframes.find(prefix + "p3"); it != clip.keyframes.end()) {
+            effect.param3 = cernia::timeline::evaluateNumericTrack(it->second, relMs, effect.param3);
+        }
+        if (const auto it = clip.keyframes.find(prefix + "p4"); it != clip.keyframes.end()) {
+            effect.param4 = cernia::timeline::evaluateNumericTrack(it->second, relMs, effect.param4);
+        }
+        if (const auto it = clip.keyframes.find(prefix + "color"); it != clip.keyframes.end()) {
+            effect.colorParam = cernia::timeline::evaluateColorTrack(it->second, relMs, effect.colorParam);
         }
     }
     return eval;
+}
+
+qint64 integrateClipSourceMs(const TimelineClip& clip, qint64 timelineMs) {
+    const qint64 relMs = std::clamp<qint64>(timelineMs - clip.startMs, 0, std::max<qint64>(0, clip.durationMs));
+    const auto speedIt = clip.keyframes.find("speed");
+    if (speedIt == clip.keyframes.end() || speedIt->second.empty()) {
+        const double speed = std::clamp(clip.speed, 0.05, 4.0);
+        return clip.inMs + static_cast<qint64>(std::llround(relMs * speed));
+    }
+    constexpr int kSteps = 32;
+    const double dt = static_cast<double>(relMs) / static_cast<double>(kSteps);
+    double accum = 0.0;
+    double prevS = std::clamp(
+        cernia::timeline::evaluateNumericTrack(speedIt->second, 0, clip.speed), 0.05, 4.0);
+    for (int i = 1; i <= kSteps; ++i) {
+        const qint64 t = static_cast<qint64>(std::llround(dt * i));
+        const double curS = std::clamp(
+            cernia::timeline::evaluateNumericTrack(speedIt->second, t, clip.speed), 0.05, 4.0);
+        accum += 0.5 * (prevS + curS) * dt;
+        prevS = curS;
+    }
+    return clip.inMs + static_cast<qint64>(std::llround(accum));
 }
 
 TimelineClip resolveLayerWorldTransform(
@@ -1634,6 +1688,42 @@ bool TimelineModel::updateClipText(
     return true;
 }
 
+bool TimelineModel::updateClipTypography(
+    int clipId,
+    bool fontItalic,
+    double letterSpacing,
+    double lineHeight,
+    bool recordUndo) {
+    const int row = indexOfClip(clipId);
+    if (row < 0) return false;
+    TimelineClip& c = clips_[static_cast<size_t>(row)];
+    if (!c.isText || c.layerLocked) return false;
+    const double nTracking = std::clamp(letterSpacing, -20.0, 80.0);
+    const double nLineH = std::clamp(lineHeight, 0.6, 3.0);
+    const qint64 relMs = std::clamp<qint64>(positionMs_ - c.startMs, 0, c.durationMs);
+    const bool keyed = c.hasKeyframes();
+    if (c.fontItalic == fontItalic &&
+        std::abs(c.letterSpacing - nTracking) < 1e-4 &&
+        std::abs(c.lineHeight - nLineH) < 1e-4 &&
+        !keyed) {
+        return false;
+    }
+    if (recordUndo || inUndoGroup_) {
+        pushUndoSnapshot(captureSnapshot());
+    }
+    c.fontItalic = fontItalic;
+    c.letterSpacing = nTracking;
+    c.lineHeight = nLineH;
+    if (keyed) {
+        upsertIfAnimated(c, "letterSpacing", relMs, nTracking);
+        upsertIfAnimated(c, "lineHeight", relMs, nLineH);
+        emit dataChanged(index(row), index(row), {KeyframeTimesRole, KeyframeEntriesRole});
+    }
+    emit clipVisualPropsChanged();
+    emit timelineChanged();
+    return true;
+}
+
 int TimelineModel::nextLayerOrder() const {
     int maxOrder = -1;
     for (const auto& c : clips_) maxOrder = std::max(maxOrder, c.layerOrder);
@@ -2129,6 +2219,17 @@ bool TimelineModel::updateClipSpeed(int clipId, double newSpeed, bool recordUndo
     TimelineClip& c = clips_[static_cast<size_t>(row)];
     if (c.layerLocked) return false;
     const double nSpeed = std::clamp(newSpeed, 0.05, 4.0);
+    const auto speedKfIt = c.keyframes.find("speed");
+    if (speedKfIt != c.keyframes.end() && !speedKfIt->second.empty()) {
+        if (recordUndo || inUndoGroup_) pushUndoSnapshot(captureSnapshot());
+        const qint64 relMs = std::clamp<qint64>(positionMs_ - c.startMs, 0, c.durationMs);
+        cernia::timeline::upsertKeyframe(speedKfIt->second, relMs, nSpeed, {});
+        c.speed = nSpeed;
+        emit dataChanged(index(row), index(row), {KeyframeTimesRole, KeyframeEntriesRole});
+        emit clipVisualPropsChanged();
+        emit timelineChanged();
+        return true;
+    }
     if (std::abs(c.speed - nSpeed) < 1e-6) return false;
 
     const int partnerRow = c.linkGroupId > 0 ? partnerIndexOfClip(clipId) : -1;
@@ -2496,6 +2597,26 @@ bool TimelineModel::updateLayerEffectParams(
     bool recordUndo) {
     const int row = indexOfClip(clipId);
     if (row < 0) return false;
+    const TimelineClip& c = clips_[static_cast<size_t>(row)];
+    const auto it = std::find_if(c.effects.begin(), c.effects.end(), [effectId](const auto& effect) {
+        return effect.id == effectId;
+    });
+    if (it == c.effects.end()) return false;
+    return updateLayerEffectParamsEx(
+        clipId, effectId, param1, param2, it->param3, it->param4, it->colorParam, recordUndo);
+}
+
+bool TimelineModel::updateLayerEffectParamsEx(
+    int clipId,
+    int effectId,
+    double param1,
+    double param2,
+    double param3,
+    double param4,
+    const QString& colorParam,
+    bool recordUndo) {
+    const int row = indexOfClip(clipId);
+    if (row < 0) return false;
     TimelineClip& c = clips_[static_cast<size_t>(row)];
     const auto it = std::find_if(c.effects.begin(), c.effects.end(), [effectId](const auto& effect) {
         return effect.id == effectId;
@@ -2505,41 +2626,41 @@ bool TimelineModel::updateLayerEffectParams(
     const auto safe = [](double value, double low, double high, double fallback) {
         return std::isfinite(value) ? std::clamp(value, low, high) : fallback;
     };
-    const double current1 = it->param1;
-    const double current2 = it->param2;
-    double next1 = current1;
-    double next2 = current2;
-    if (it->type == QStringLiteral("gaussian_blur")) {
-        next1 = safe(param1, 0.0, 40.0, current1);
-        next2 = safe(param2, 0.0, 1.0, current2);
-    } else if (it->type == QStringLiteral("brightness_contrast")) {
-        next1 = safe(param1, -1.0, 1.0, current1);
-        next2 = safe(param2, -1.0, 1.0, current2);
-    } else if (it->type == QStringLiteral("hue_saturation")) {
-        next1 = safe(param1, -180.0, 180.0, current1);
-        next2 = safe(param2, -1.0, 1.0, current2);
-    } else if (it->type == QStringLiteral("vignette")) {
-        next1 = safe(param1, 0.1, 1.0, current1);
-        next2 = safe(param2, 0.0, 1.0, current2);
-    } else if (it->type == QStringLiteral("tiles")) {
-        next1 = safe(param1, 1.0, 4.0, current1);
-        next2 = safe(param2, 0.0, 1.0, current2);
-    } else {
-        next1 = safe(param1, -1.0e6, 1.0e6, current1);
-        next2 = safe(param2, -1.0e6, 1.0e6, current2);
+    const cernia::media::EffectMeta* meta = cernia::media::findEffectMeta(it->type);
+    const double next1 = meta ? safe(param1, meta->param1.minVal, meta->param1.maxVal, it->param1)
+                              : safe(param1, -1.0e6, 1.0e6, it->param1);
+    const double next2 = (meta && meta->hasParam2)
+        ? safe(param2, meta->param2.minVal, meta->param2.maxVal, it->param2)
+        : safe(param2, -1.0e6, 1.0e6, it->param2);
+    const double next3 = (meta && meta->hasParam3)
+        ? safe(param3, meta->param3.minVal, meta->param3.maxVal, it->param3)
+        : safe(param3, -1.0e6, 1.0e6, it->param3);
+    const double next4 = (meta && meta->hasParam4)
+        ? safe(param4, meta->param4.minVal, meta->param4.maxVal, it->param4)
+        : safe(param4, -1.0e6, 1.0e6, it->param4);
+    const QString nextColor = colorParam.isEmpty() ? it->colorParam : colorParam;
+
+    if (std::abs(next1 - it->param1) < 1e-9 &&
+        std::abs(next2 - it->param2) < 1e-9 &&
+        std::abs(next3 - it->param3) < 1e-9 &&
+        std::abs(next4 - it->param4) < 1e-9 &&
+        nextColor == it->colorParam) {
+        return false;
     }
-    if (std::abs(next1 - current1) < 1e-9 && std::abs(next2 - current2) < 1e-9) return false;
 
     if (recordUndo || inUndoGroup_) pushUndoSnapshot(captureSnapshot());
     it->param1 = next1;
     it->param2 = next2;
+    it->param3 = next3;
+    it->param4 = next4;
+    it->colorParam = nextColor;
     const qint64 relMs = std::clamp<qint64>(positionMs_ - c.startMs, 0, c.durationMs);
-    const std::string p1Key = "fx:" + std::to_string(effectId) + ":p1";
-    const std::string p2Key = "fx:" + std::to_string(effectId) + ":p2";
-    const auto p1 = c.keyframes.find(p1Key);
-    if (p1 != c.keyframes.end()) cernia::timeline::upsertKeyframe(p1->second, relMs, next1, {});
-    const auto p2 = c.keyframes.find(p2Key);
-    if (p2 != c.keyframes.end()) cernia::timeline::upsertKeyframe(p2->second, relMs, next2, {});
+    const std::string prefix = "fx:" + std::to_string(effectId) + ":";
+    if (const auto k = c.keyframes.find(prefix + "p1"); k != c.keyframes.end()) cernia::timeline::upsertKeyframe(k->second, relMs, next1, {});
+    if (const auto k = c.keyframes.find(prefix + "p2"); k != c.keyframes.end()) cernia::timeline::upsertKeyframe(k->second, relMs, next2, {});
+    if (const auto k = c.keyframes.find(prefix + "p3"); k != c.keyframes.end()) cernia::timeline::upsertKeyframe(k->second, relMs, next3, {});
+    if (const auto k = c.keyframes.find(prefix + "p4"); k != c.keyframes.end()) cernia::timeline::upsertKeyframe(k->second, relMs, next4, {});
+    if (const auto k = c.keyframes.find(prefix + "color"); k != c.keyframes.end()) cernia::timeline::upsertKeyframe(k->second, relMs, 0.0, nextColor);
     emit dataChanged(index(row), index(row), {KeyframeTimesRole, KeyframeEntriesRole});
     emit clipVisualPropsChanged();
     return true;
@@ -2567,7 +2688,7 @@ bool TimelineModel::replaceLayerEffects(
         c.effects.push_back(effect);
         const std::string oldPrefix = "fx:" + std::to_string(oldId) + ":";
         const std::string newPrefix = "fx:" + std::to_string(effect.id) + ":";
-        for (const char* suffix : { "p1", "p2" }) {
+        for (const char* suffix : { "p1", "p2", "p3", "p4", "color" }) {
             const auto trackIt = effectKeyframes.find(oldPrefix + suffix);
             if (trackIt != effectKeyframes.end() && !trackIt->second.empty()) {
                 c.keyframes[newPrefix + suffix] = trackIt->second;
@@ -3757,8 +3878,8 @@ std::vector<ActiveClipLookup> TimelineModel::clipStackAtPosition(qint64 posMs) c
             entry.clipId = clip.id;
             entry.trackIndex = clip.trackIndex;
             entry.sourcePath = clip.sourcePath;
-            const double speed = std::clamp(clip.speed, 0.05, 4.0);
-            entry.localPtsMs = clip.inMs + std::llround((probeMs - clip.startMs) * speed);
+            const double speed = std::clamp(eval.speed, 0.05, 4.0);
+            entry.localPtsMs = integrateClipSourceMs(clip, probeMs);
             if (!clip.isText && !clip.isShape && entry.localPtsMs >= clip.outMs) {
                 entry.localPtsMs = std::max<qint64>(clip.inMs, clip.outMs - 1);
             }

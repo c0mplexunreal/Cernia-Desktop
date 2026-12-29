@@ -51,6 +51,7 @@ ColumnLayout {
             Layout.fillWidth: true
             label: ""
             labelWidth: 0
+            keyframeProp: "speed"
             from: 0.05
             to: 4.0
             stepSize: 0.05

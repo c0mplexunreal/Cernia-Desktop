@@ -29,13 +29,17 @@ struct Keyframe {
 constexpr double kPi = 3.14159265358979323846;
 
 inline bool isColorKeyframeProp(const std::string& prop) {
-    return prop == "textColor" || prop == "outlineColor" || prop == "shadowColor" || prop == "fillColor2" || prop == "borderColor";
+    return prop == "textColor" || prop == "outlineColor" || prop == "shadowColor" ||
+           prop == "fillColor2" || prop == "borderColor" ||
+           (prop.size() > 6 && prop.rfind("fx:", 0) == 0 && prop.compare(prop.size() - 6, 6, ":color") == 0);
 }
 
 inline bool isVectorStyleKeyframeProp(const std::string& prop) {
     return prop == "outlineWidth" || prop == "shadowBlur" || prop == "shadowOffsetX" ||
         prop == "shadowOffsetY" || prop == "shapeWidth" || prop == "shapeHeight" ||
-        prop == "cornerRadius" || prop == "fontSize" || prop == "fillGradientAngle" || prop == "borderWidth" || prop == "shadowAlpha" || isColorKeyframeProp(prop);
+        prop == "cornerRadius" || prop == "fontSize" || prop == "letterSpacing" ||
+        prop == "lineHeight" || prop == "fillGradientAngle" || prop == "borderWidth" ||
+        prop == "shadowAlpha" || isColorKeyframeProp(prop);
 }
 
 inline double evalCubicBezierY(double x, double x1, double y1, double x2, double y2) {

@@ -13,6 +13,9 @@ struct LayerEffect {
     bool enabled = true;
     double param1 = 0.0;
     double param2 = 0.0;
+    double param3 = 0.0;
+    double param4 = 0.0;
+    QString colorParam = QStringLiteral("#ffffff");
     bool operator==(const LayerEffect&) const = default;
 };
 
@@ -44,6 +47,14 @@ struct EffectMeta {
     EffectParamMeta param1;
     bool hasParam2 = true;
     EffectParamMeta param2;
+    bool hasParam3 = false;
+    EffectParamMeta param3;
+    bool hasParam4 = false;
+    EffectParamMeta param4;
+    bool hasColorParam = false;
+    QString colorLabel;
+    QString defaultColor = QStringLiteral("#ffffff");
+    bool timeDriven = false;
 };
 
 const std::vector<EffectCategoryMeta>& allEffectCategories();
@@ -87,8 +98,9 @@ struct MotionBlurVelocity {
 
 LayerEffect makeDefaultLayerEffect(int id, const QString& type);
 bool hasEnabledEffects(const std::vector<LayerEffect>& effects);
-QImage applyLayerEffects(const QImage& input, const std::vector<LayerEffect>& effects, bool previewDownscale = false);
-QImage applyLayerEffectsScaled(const QImage& input, const std::vector<LayerEffect>& effects, double previewScale);
+bool hasTimeDrivenEffects(const std::vector<LayerEffect>& effects);
+QImage applyLayerEffects(const QImage& input, const std::vector<LayerEffect>& effects, bool previewDownscale = false, double timeSec = 0.0);
+QImage applyLayerEffectsScaled(const QImage& input, const std::vector<LayerEffect>& effects, double previewScale, double timeSec = 0.0);
 QImage applyMotionBlurVelocity(const QImage& input, double tune, int samples, const MotionBlurVelocity& velocity);
 bool hasActiveRasterStyle(const LayerStyleSpec& style);
 StyledImageResult applyRasterLayerStyle(const QImage& input, const LayerStyleSpec& style);
