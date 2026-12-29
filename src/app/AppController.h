@@ -151,6 +151,9 @@ class AppController final : public QObject {
     Q_PROPERTY(double selectedClipShapeWidth READ selectedClipShapeWidth NOTIFY selectedClipInfoChanged)
     Q_PROPERTY(double selectedClipShapeHeight READ selectedClipShapeHeight NOTIFY selectedClipInfoChanged)
     Q_PROPERTY(double selectedClipCornerRadius READ selectedClipCornerRadius NOTIFY selectedClipInfoChanged)
+    Q_PROPERTY(double selectedClipTrimStart READ selectedClipTrimStart NOTIFY selectedClipInfoChanged)
+    Q_PROPERTY(double selectedClipTrimEnd READ selectedClipTrimEnd NOTIFY selectedClipInfoChanged)
+    Q_PROPERTY(double selectedClipTrimOffset READ selectedClipTrimOffset NOTIFY selectedClipInfoChanged)
     Q_PROPERTY(double selectedClipScaleY READ selectedClipScaleY NOTIFY selectedClipInfoChanged)
     Q_PROPERTY(bool selectedClipScaleLinked READ selectedClipScaleLinked NOTIFY selectedClipInfoChanged)
     Q_PROPERTY(double selectedClipRotationDeg READ selectedClipRotationDeg NOTIFY selectedClipInfoChanged)
@@ -325,6 +328,9 @@ public:
     double selectedClipShapeWidth() const;
     double selectedClipShapeHeight() const;
     double selectedClipCornerRadius() const;
+    double selectedClipTrimStart() const;
+    double selectedClipTrimEnd() const;
+    double selectedClipTrimOffset() const;
     double selectedClipScaleY() const;
     bool selectedClipScaleLinked() const;
     double selectedClipRotationDeg() const;
@@ -434,6 +440,7 @@ public:
     Q_INVOKABLE QString filmstripUrlForKey(const QString& key) const;
     Q_INVOKABLE void requestFilmstripTiles(const QVariantList& requests);
     Q_INVOKABLE QVariantList waveformBars(int sourceId, qint64 inMs, qint64 durationMs, int barCount) const;
+    Q_INVOKABLE QVariantList clipVolumeEnvelope(int clipId, double visRelStartMs, double visDurMs, int sampleCount = 32) const;
 
     Q_INVOKABLE void setActivePane(const QString& pane);
     Q_INVOKABLE void setPreviewMode(const QString& mode);
@@ -506,6 +513,7 @@ public:
     Q_INVOKABLE bool setSelectedLayerShadow(bool enabled, const QString& color, double alpha, int blur, double offsetX, double offsetY, bool recordUndo = true);
     Q_INVOKABLE bool replaceSelectedClipMedia(const QUrl& fileUrl);
     Q_INVOKABLE bool setSelectedLayerShape(const QString& shapeType, double width, double height, double cornerRadius, bool recordUndo = true);
+    Q_INVOKABLE bool setSelectedLayerTrimPath(double trimStart, double trimEnd, double trimOffset, bool recordUndo = true);
     Q_INVOKABLE bool flipLayer(int clipId, bool horizontal);
     Q_INVOKABLE bool fillLayerToCanvas(int clipId, bool stretch = false);
     Q_INVOKABLE QVariantList effectCategories() const;

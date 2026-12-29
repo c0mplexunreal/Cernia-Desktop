@@ -165,6 +165,9 @@ QJsonObject serializeDocument(const ProjectDocument& doc) {
         cObj.insert(QStringLiteral("shapeWidth"), c.shapeWidth);
         cObj.insert(QStringLiteral("shapeHeight"), c.shapeHeight);
         cObj.insert(QStringLiteral("cornerRadius"), c.cornerRadius);
+        cObj.insert(QStringLiteral("trimStart"), c.trimStart);
+        cObj.insert(QStringLiteral("trimEnd"), c.trimEnd);
+        cObj.insert(QStringLiteral("trimOffset"), c.trimOffset);
         cObj.insert(QStringLiteral("scaleY"), c.scaleY);
         cObj.insert(QStringLiteral("scaleLinked"), c.scaleLinked);
         cObj.insert(QStringLiteral("rotationDeg"), c.rotationDeg);
@@ -434,6 +437,9 @@ bool deserializeDocument(const QByteArray& bytes, const QString& projectDir, Pro
         c.shapeWidth = std::clamp(cObj.value(QStringLiteral("shapeWidth")).toDouble(360.0), 16.0, 4096.0);
         c.shapeHeight = std::clamp(cObj.value(QStringLiteral("shapeHeight")).toDouble(360.0), 16.0, 4096.0);
         c.cornerRadius = std::clamp(cObj.value(QStringLiteral("cornerRadius")).toDouble(32.0), 0.0, std::min(c.shapeWidth, c.shapeHeight) * 0.5);
+        c.trimStart = std::clamp(cObj.value(QStringLiteral("trimStart")).toDouble(0.0), 0.0, 1.0);
+        c.trimEnd = std::clamp(cObj.value(QStringLiteral("trimEnd")).toDouble(1.0), 0.0, 1.0);
+        c.trimOffset = std::clamp(cObj.value(QStringLiteral("trimOffset")).toDouble(0.0), -360.0, 360.0);
         c.scaleY = cObj.contains(QStringLiteral("scaleY"))
             ? std::clamp(cObj.value(QStringLiteral("scaleY")).toDouble(c.scale), 0.05, 8.0)
             : c.scale;

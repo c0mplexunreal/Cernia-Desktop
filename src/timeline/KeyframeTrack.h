@@ -37,7 +37,8 @@ inline bool isColorKeyframeProp(const std::string& prop) {
 inline bool isVectorStyleKeyframeProp(const std::string& prop) {
     return prop == "outlineWidth" || prop == "shadowBlur" || prop == "shadowOffsetX" ||
         prop == "shadowOffsetY" || prop == "shapeWidth" || prop == "shapeHeight" ||
-        prop == "cornerRadius" || prop == "fontSize" || prop == "letterSpacing" ||
+        prop == "cornerRadius" || prop == "trimStart" || prop == "trimEnd" || prop == "trimOffset" ||
+        prop == "fontSize" || prop == "letterSpacing" ||
         prop == "lineHeight" || prop == "fillGradientAngle" || prop == "borderWidth" ||
         prop == "shadowAlpha" || isColorKeyframeProp(prop);
 }

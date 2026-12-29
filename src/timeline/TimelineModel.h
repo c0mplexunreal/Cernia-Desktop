@@ -59,6 +59,9 @@ struct TimelineClip {
     double shapeWidth = 360.0;
     double shapeHeight = 360.0;
     double cornerRadius = 32.0;
+    double trimStart = 0.0;
+    double trimEnd = 1.0;
+    double trimOffset = 0.0;
     double scaleY = 1.0;
     bool scaleLinked = true;
     double rotationDeg = 0.0;
@@ -417,6 +420,12 @@ public:
         double width,
         double height,
         double cornerRadius,
+        bool recordUndo = true);
+    Q_INVOKABLE bool updateLayerTrimPath(
+        int clipId,
+        double trimStart,
+        double trimEnd,
+        double trimOffset,
         bool recordUndo = true);
     Q_INVOKABLE bool flipLayer(int clipId, bool horizontal);
     Q_INVOKABLE bool fillLayerToCanvas(int clipId, int seqWidth, int seqHeight, bool stretch = false);

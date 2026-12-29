@@ -582,6 +582,25 @@ QVariantList AppController::waveformBars(int sourceId, qint64 inMs, qint64 durat
     return bars;
 }
 
+QVariantList AppController::clipVolumeEnvelope(int clipId, double visRelStartMs, double visDurMs, int sampleCount) const {
+    const TimelineClip* clip = timelineModel_.clipById(clipId);
+    if (!clip || visDurMs <= 1.0) return {};
+    const auto it = clip->keyframes.find("volume");
+    if (it == clip->keyframes.end() || it->second.empty()) return {};
+    const int n = std::clamp(sampleCount, 4, 128);
+    QVariantList out;
+    out.reserve(n);
+    for (int i = 0; i < n; ++i) {
+        const double frac = static_cast<double>(i) / static_cast<double>(n - 1);
+        const qint64 relMs = std::max<qint64>(0, std::llround(visRelStartMs + visDurMs * frac));
+        const double vol = std::clamp(
+            cernia::timeline::evaluateNumericTrack(it->second, relMs, clip->volume),
+            0.0, 2.0);
+        out.push_back(vol);
+    }
+    return out;
+}
+
 qint64 AppController::positionMs() const {
     return previewMode_ == QStringLiteral("program") ? timelineModel_.positionMs() : sourcePositionMs_;
 }
@@ -1569,7 +1588,7 @@ void AppController::startForwardPlayback(double rate, qint64 explicitStartMs) {
                 vSegs.push_back(cernia::media::DecoderSegment{startMs, c.startMs, std::string(), 0});
             }
             const qint64 segStart = std::max(startMs, c.startMs);
-            const qint64 srcIn = c.inMs + std::llround((segStart - c.startMs) * c.speed);
+            const qint64 srcIn = integrateClipSourceMs(c, segStart);
             vSegs.push_back(cernia::media::DecoderSegment{segStart, clipEnd, pathUtf8, srcIn, c.speed});
             if (clipEnd < endMs) {
                 vSegs.push_back(cernia::media::DecoderSegment{clipEnd, endMs, std::string(), 0});
@@ -1586,14 +1605,30 @@ void AppController::startForwardPlayback(double rate, qint64 explicitStartMs) {
             const qint64 clipEnd = c.startMs + c.durationMs;
             if (clipEnd <= startMs) continue;
             const qint64 segStart = std::max(startMs, c.startMs);
-            const qint64 srcIn = c.inMs + std::llround((segStart - c.startMs) * c.speed);
+            const qint64 srcIn = integrateClipSourceMs(c, segStart);
             const QByteArray u8 = c.sourcePath.toUtf8();
             const std::string pathUtf8(u8.constData(), static_cast<size_t>(u8.size()));
             audioMixer_.setClipVolume(c.id, static_cast<float>(c.volume));
-            mixJob.clipsByTrack[static_cast<size_t>(c.trackIndex)].push_back(cernia::media::MixerAudioClip{
-                c.id, c.trackIndex, segStart, clipEnd, srcIn, pathUtf8, static_cast<float>(c.volume),
-                c.startMs, c.durationMs, c.fadeInMs, c.fadeOutMs, c.speed
-            });
+            cernia::media::MixerAudioClip mac;
+            mac.clipId = c.id;
+            mac.trackIndex = c.trackIndex;
+            mac.timelineStartMs = segStart;
+            mac.timelineEndMs = clipEnd;
+            mac.sourceInMs = srcIn;
+            mac.utf8Path = pathUtf8;
+            mac.volume = static_cast<float>(c.volume);
+            mac.clipStartMs = c.startMs;
+            mac.clipDurationMs = c.durationMs;
+            mac.fadeInMs = c.fadeInMs;
+            mac.fadeOutMs = c.fadeOutMs;
+            mac.speed = c.speed;
+            if (const auto vit = c.keyframes.find("volume"); vit != c.keyframes.end()) {
+                mac.volumeKeyframes = vit->second;
+            }
+            if (const auto sit = c.keyframes.find("speed"); sit != c.keyframes.end()) {
+                mac.speedKeyframes = sit->second;
+            }
+            mixJob.clipsByTrack[static_cast<size_t>(c.trackIndex)].push_back(std::move(mac));
         }
     } else if (selectedBinIndex_ >= 0 && selectedBinIndex_ < static_cast<int>(mediaBin_.size())) {
         const MediaBinEntry& e = mediaBin_[static_cast<size_t>(selectedBinIndex_)];

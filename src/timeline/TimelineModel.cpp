@@ -59,7 +59,7 @@ int keyframeGroupForProp(const std::string& prop) {
     if (prop == "speed") return 7;
     if (prop == "fontSize" || prop == "letterSpacing" || prop == "lineHeight" ||
         prop == "shapeWidth" || prop == "shapeHeight" ||
-        prop == "cornerRadius" || prop == "volume") return 5;
+        prop == "cornerRadius" || prop == "trimStart" || prop == "trimEnd" || prop == "trimOffset" || prop == "volume") return 5;
     if (prop.rfind("fx:", 0) == 0) return 6;
     return 4;
 }
@@ -119,6 +119,9 @@ double keyframePropValue(const TimelineClip& clip, const std::string& prop, QStr
     if (prop == "shapeWidth") return clip.shapeWidth;
     if (prop == "shapeHeight") return clip.shapeHeight;
     if (prop == "cornerRadius") return clip.cornerRadius;
+    if (prop == "trimStart") return clip.trimStart;
+    if (prop == "trimEnd") return clip.trimEnd;
+    if (prop == "trimOffset") return clip.trimOffset;
     if (prop == "fontSize") return clip.fontSize;
     if (prop == "letterSpacing") return clip.letterSpacing;
     if (prop == "lineHeight") return clip.lineHeight;
@@ -260,6 +263,9 @@ TimelineClip evaluateClipAt(const TimelineClip& clip, qint64 timelineMs) {
         num("cornerRadius", clip.cornerRadius),
         0.0,
         std::min(eval.shapeWidth, eval.shapeHeight) * 0.5);
+    eval.trimStart = std::clamp(num("trimStart", clip.trimStart), 0.0, 1.0);
+    eval.trimEnd = std::clamp(num("trimEnd", clip.trimEnd), 0.0, 1.0);
+    eval.trimOffset = std::clamp(num("trimOffset", clip.trimOffset), -360.0, 360.0);
     eval.fontSize = std::clamp(static_cast<int>(std::lround(num("fontSize", clip.fontSize))), 16, 240);
     eval.letterSpacing = std::clamp(num("letterSpacing", clip.letterSpacing), -20.0, 80.0);
     eval.lineHeight = std::clamp(num("lineHeight", clip.lineHeight), 0.6, 3.0);
@@ -2502,6 +2508,40 @@ bool TimelineModel::updateLayerShape(
         upsertIfAnimated(c, "shapeWidth", relMs, nWidth);
         upsertIfAnimated(c, "shapeHeight", relMs, nHeight);
         upsertIfAnimated(c, "cornerRadius", relMs, nRadius);
+    }
+    emit dataChanged(index(row), index(row));
+    emit clipVisualPropsChanged();
+    return true;
+}
+
+bool TimelineModel::updateLayerTrimPath(
+    int clipId,
+    double trimStart,
+    double trimEnd,
+    double trimOffset,
+    bool recordUndo) {
+    const int row = indexOfClip(clipId);
+    if (row < 0) return false;
+    TimelineClip& c = clips_[static_cast<size_t>(row)];
+    if (!c.isShape) return false;
+    const double nStart = std::clamp(trimStart, 0.0, 1.0);
+    const double nEnd = std::clamp(trimEnd, 0.0, 1.0);
+    const double nOff = std::clamp(trimOffset, -360.0, 360.0);
+    const qint64 relMs = std::clamp<qint64>(positionMs_ - c.startMs, 0, c.durationMs);
+    const bool keyed = c.hasKeyframes();
+    if (std::abs(c.trimStart - nStart) < 1e-6 &&
+        std::abs(c.trimEnd - nEnd) < 1e-6 &&
+        std::abs(c.trimOffset - nOff) < 1e-6) {
+        return false;
+    }
+    if (recordUndo || inUndoGroup_) pushUndoSnapshot(captureSnapshot());
+    c.trimStart = nStart;
+    c.trimEnd = nEnd;
+    c.trimOffset = nOff;
+    if (keyed) {
+        upsertIfAnimated(c, "trimStart", relMs, nStart);
+        upsertIfAnimated(c, "trimEnd", relMs, nEnd);
+        upsertIfAnimated(c, "trimOffset", relMs, nOff);
     }
     emit dataChanged(index(row), index(row));
     emit clipVisualPropsChanged();

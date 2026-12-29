@@ -168,6 +168,41 @@ QBrush makeTextGradient(
     return QBrush(gradient);
 }
 
+bool isShapeTrimActive(const TextRenderSpec& spec) {
+    if (!spec.isShape) return false;
+    const double s = std::clamp(spec.trimStart, 0.0, 1.0);
+    const double e = std::clamp(spec.trimEnd, 0.0, 1.0);
+    return std::abs(e - s) < (1.0 - 1e-4);
+}
+
+QPainterPath extractTrimmedSubpath(const QPainterPath& fullPath, double start01, double end01, double offsetDeg) {
+    double s = std::clamp(start01, 0.0, 1.0);
+    double e = std::clamp(end01, 0.0, 1.0);
+    if (s > e) std::swap(s, e);
+    const double span = e - s;
+    if (span <= 1e-4) return QPainterPath();
+    if (span >= 1.0 - 1e-4) return fullPath;
+
+    const qreal totalLen = fullPath.length();
+    if (totalLen <= 1e-3) return QPainterPath();
+
+    double off = std::fmod(offsetDeg / 360.0, 1.0);
+    if (off < 0.0) off += 1.0;
+
+    const int steps = std::clamp(static_cast<int>(std::ceil(totalLen * span / 2.5)), 32, 420);
+    QPainterPath trimmed;
+    for (int i = 0; i <= steps; ++i) {
+        const double u = static_cast<double>(i) / static_cast<double>(steps);
+        double p = std::fmod(s + span * u + off, 1.0);
+        if (p < 0.0) p += 1.0;
+        const qreal pct = fullPath.percentAtLength(std::clamp(p * totalLen, 0.0, totalLen));
+        const QPointF pt = fullPath.pointAtPercent(std::clamp(pct, 0.0, 1.0));
+        if (i == 0) trimmed.moveTo(pt);
+        else trimmed.lineTo(pt);
+    }
+    return trimmed;
+}
+
 }
 
 QImage renderTextLayer(const TextRenderSpec& spec) {
@@ -288,8 +323,12 @@ TightLayerRender renderVectorLayerTight(const TextRenderSpec& spec) {
         : totalH + bgPadY * 2.0;
     if (contentW <= 0.0 || contentH <= 0.0) return {};
 
+    const bool trimActive = isShapeTrimActive(spec);
     const double outlineW = static_cast<double>(std::clamp(spec.outlineWidth, 0, 32));
-    const double strokePad = spec.strokeEnabled ? outlineW + 2.0 : 2.0;
+    const double effectiveTrimStroke = trimActive
+        ? (spec.strokeEnabled && outlineW > 0.0 ? outlineW : 4.0)
+        : outlineW;
+    const double strokePad = (spec.strokeEnabled || trimActive) ? effectiveTrimStroke + 2.0 : 2.0;
     double extraPad = 0.0;
     if (spec.strokeEnabled && spec.strokeStyle == QStringLiteral("offset_square")) {
         extraPad = std::max(extraPad, std::max(5.0, outlineW * 0.75) + outlineW + 2.0);
@@ -324,8 +363,12 @@ TightLayerRender renderVectorLayerTight(const TextRenderSpec& spec) {
         : 0.0;
 
     QPainterPath path;
+    QPainterPath trimmedPath;
     if (spec.isShape) {
         path = buildShapePath(spec, cx, cy);
+        if (trimActive) {
+            trimmedPath = extractTrimmedSubpath(path, spec.trimStart, spec.trimEnd, spec.trimOffset);
+        }
     } else {
         for (int i = 0; i < lines.size(); ++i) {
             const qreal advance = fm->horizontalAdvance(lines[i]);
@@ -351,14 +394,21 @@ TightLayerRender renderVectorLayerTight(const TextRenderSpec& spec) {
                 bgRadius,
                 bgRadius);
         }
-        mp.fillPath(path, Qt::white);
+        if (trimActive) {
+            const double penW = spec.strokeEnabled && spec.outlineWidth > 0 ? spec.outlineWidth * 2.0 : 8.0;
+            mp.setPen(QPen(Qt::white, penW, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+            mp.setBrush(Qt::NoBrush);
+            mp.drawPath(trimmedPath);
+        } else {
+            mp.fillPath(path, Qt::white);
+        }
     }
 
     QPainter painter(&out.image);
     painter.setRenderHint(QPainter::Antialiasing, true);
     painter.setRenderHint(QPainter::TextAntialiasing, true);
 
-    drawDropShadow(painter, path, mask, spec);
+    drawDropShadow(painter, trimActive ? trimmedPath : path, mask, spec);
 
     if (hasBg) {
         painter.setPen(Qt::NoPen);
@@ -367,6 +417,20 @@ TightLayerRender renderVectorLayerTight(const TextRenderSpec& spec) {
             QRectF(blockLeft - bgPadX, blockTop - bgPadY, maxLineW + bgPadX * 2, totalH + bgPadY * 2),
             bgRadius,
             bgRadius);
+    }
+
+    if (trimActive) {
+        if (!trimmedPath.isEmpty()) {
+            const bool useOutline = spec.strokeEnabled && spec.outlineWidth > 0;
+            const double penW = useOutline ? spec.outlineWidth * 2.0 : 8.0;
+            const QColor penCol = useOutline ? QColor(spec.outlineColor) : QColor(spec.textColor);
+            const Qt::PenCapStyle cap = spec.strokeStyle == QStringLiteral("round") ? Qt::RoundCap : Qt::SquareCap;
+            const Qt::PenJoinStyle join = spec.strokeStyle == QStringLiteral("round") ? Qt::RoundJoin : Qt::MiterJoin;
+            painter.setBrush(Qt::NoBrush);
+            painter.setPen(QPen(penCol, penW, Qt::SolidLine, cap, join));
+            painter.drawPath(trimmedPath);
+        }
+        return out;
     }
 
     if (spec.strokeEnabled && spec.outlineWidth > 0) {
@@ -446,6 +510,9 @@ TextRenderSpec textSpecFromClip(const TimelineClip& clip, int canvasWidth, int c
     spec.shapeWidth = clip.shapeWidth;
     spec.shapeHeight = clip.shapeHeight;
     spec.cornerRadius = clip.cornerRadius;
+    spec.trimStart = clip.trimStart;
+    spec.trimEnd = clip.trimEnd;
+    spec.trimOffset = clip.trimOffset;
     spec.fillEnabled = clip.fillEnabled;
     spec.strokeEnabled = clip.strokeEnabled;
     spec.shadowEnabled = clip.shadowEnabled;

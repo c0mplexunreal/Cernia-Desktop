@@ -14,6 +14,7 @@ class WaveformItem : public QQuickItem {
     Q_PROPERTY(QColor barColor READ barColor WRITE setBarColor NOTIFY appearanceChanged)
     Q_PROPERTY(QColor mutedBarColor READ mutedBarColor WRITE setMutedBarColor NOTIFY appearanceChanged)
     Q_PROPERTY(QColor centerLineColor READ centerLineColor WRITE setCenterLineColor NOTIFY appearanceChanged)
+    Q_PROPERTY(QVariantList volumeEnvelope READ volumeEnvelope WRITE setVolumeEnvelope NOTIFY appearanceChanged)
 
 public:
     explicit WaveformItem(QQuickItem* parent = nullptr);
@@ -36,6 +37,9 @@ public:
     QColor centerLineColor() const { return centerLineColor_; }
     void setCenterLineColor(const QColor& c);
 
+    QVariantList volumeEnvelope() const { return envelopeVariant_; }
+    void setVolumeEnvelope(const QVariantList& env);
+
 signals:
     void barsChanged();
     void appearanceChanged();
@@ -46,6 +50,8 @@ protected:
 private:
     QVariantList barsVariant_;
     std::vector<float> bars_;
+    QVariantList envelopeVariant_;
+    std::vector<float> envelope_;
     double volume_ = 1.0;
     bool muted_ = false;
     QColor barColor_{QStringLiteral("#5eead4")};

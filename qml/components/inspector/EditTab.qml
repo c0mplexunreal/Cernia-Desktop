@@ -398,6 +398,85 @@ ColumnLayout {
                 Math.round(v),
                 commit)
         }
+
+        Rectangle {
+            Layout.fillWidth: true
+            Layout.preferredHeight: 1
+            Layout.topMargin: 2
+            color: Theme.borderSubtle
+        }
+
+        Text {
+            text: "TRIM PATH"
+            font.family: Theme.fontSans
+            font.pixelSize: 10
+            font.weight: Font.DemiBold
+            font.letterSpacing: 0.6
+            color: Theme.textMuted
+        }
+
+        AppSlider {
+            Layout.fillWidth: true
+            label: "Start"
+            keyframeProp: "trimStart"
+            from: 0.0
+            to: 1.0
+            displayMultiplier: 100
+            stepSize: 0.01
+            decimals: 0
+            suffix: "%"
+            value: appController.selectedClipTrimStart
+            defaultValue: 0.0
+            onEditStarted: appController.timelineModel.beginUndoGroup()
+            onEditFinished: appController.timelineModel.endUndoGroup()
+            onValueEdited: (v, commit) => appController.setSelectedLayerTrimPath(
+                v,
+                appController.selectedClipTrimEnd,
+                appController.selectedClipTrimOffset,
+                commit)
+        }
+
+        AppSlider {
+            Layout.fillWidth: true
+            label: "End"
+            keyframeProp: "trimEnd"
+            from: 0.0
+            to: 1.0
+            displayMultiplier: 100
+            stepSize: 0.01
+            decimals: 0
+            suffix: "%"
+            value: appController.selectedClipTrimEnd
+            defaultValue: 1.0
+            onEditStarted: appController.timelineModel.beginUndoGroup()
+            onEditFinished: appController.timelineModel.endUndoGroup()
+            onValueEdited: (v, commit) => appController.setSelectedLayerTrimPath(
+                appController.selectedClipTrimStart,
+                v,
+                appController.selectedClipTrimOffset,
+                commit)
+        }
+
+        AppSlider {
+            Layout.fillWidth: true
+            label: "Offset"
+            keyframeProp: "trimOffset"
+            from: -360
+            to: 360
+            stepSize: 1
+            decimals: 0
+            suffix: "°"
+            centeredZero: true
+            value: appController.selectedClipTrimOffset
+            defaultValue: 0.0
+            onEditStarted: appController.timelineModel.beginUndoGroup()
+            onEditFinished: appController.timelineModel.endUndoGroup()
+            onValueEdited: (v, commit) => appController.setSelectedLayerTrimPath(
+                appController.selectedClipTrimStart,
+                appController.selectedClipTrimEnd,
+                Math.round(v),
+                commit)
+        }
     }
 
     ColumnLayout {

@@ -678,9 +678,9 @@ ExportResult runExportJob(
                             }
                         }
                         if (audioMs < c.startMs || audioMs >= c.startMs + c.durationMs) continue;
-                        const double speed = std::clamp(c.speed, 0.05, 4.0);
-                        const int64_t sourceMs = c.inMs +
-                            std::llround((audioMs - c.startMs) * speed);
+                        const TimelineClip evalAudio = evaluateClipAt(c, audioMs);
+                        const double speed = std::clamp(evalAudio.speed, 0.05, 4.0);
+                        const int64_t sourceMs = integrateClipSourceMs(c, audioMs);
                         auto& reader = audioReaders[c.id];
                         if (reader.activeClipId() != c.id) {
                             reader.open(c.sourcePath.toUtf8().toStdString(), c.id, sourceMs);
@@ -691,7 +691,7 @@ ExportResult runExportJob(
                                 tmpBuf.data(), static_cast<size_t>(chunk), speed, reader)
                             : reader.readInterleavedFrames(tmpBuf.data(), static_cast<size_t>(chunk));
                         if (got > 0) {
-                            const double volume = evaluateClipAt(c, audioMs).volume;
+                            const double volume = evalAudio.volume;
                             cernia::media::mixAndClampFloat(
                                 mixInterleaved.data(),
                                 tmpBuf.data(),

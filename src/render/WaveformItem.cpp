@@ -59,6 +59,17 @@ void WaveformItem::setCenterLineColor(const QColor& c) {
     emit appearanceChanged();
 }
 
+void WaveformItem::setVolumeEnvelope(const QVariantList& env) {
+    envelopeVariant_ = env;
+    envelope_.clear();
+    envelope_.reserve(static_cast<size_t>(env.size()));
+    for (const QVariant& v : env) {
+        envelope_.push_back(static_cast<float>(std::clamp(v.toDouble(), 0.0, 2.0)));
+    }
+    update();
+    emit appearanceChanged();
+}
+
 QSGNode* WaveformItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData* data) {
     Q_UNUSED(data);
     if (bars_.empty() || width() <= 1.0 || height() <= 1.0) {
@@ -72,6 +83,9 @@ QSGNode* WaveformItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData* da
     QSGGeometryNode* node = static_cast<QSGGeometryNode*>(root->firstChild());
     QSGGeometryNode* centerNode = node
         ? static_cast<QSGGeometryNode*>(node->nextSibling())
+        : nullptr;
+    QSGGeometryNode* envelopeNode = centerNode
+        ? static_cast<QSGGeometryNode*>(centerNode->nextSibling())
         : nullptr;
     if (!node) {
         node = new QSGGeometryNode;
@@ -100,6 +114,20 @@ QSGNode* WaveformItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData* da
         root->appendChildNode(centerNode);
     }
 
+    if (!envelopeNode) {
+        envelopeNode = new QSGGeometryNode;
+        QSGGeometry* envGeometry = new QSGGeometry(
+            QSGGeometry::defaultAttributes_Point2D(), 0);
+        envGeometry->setDrawingMode(QSGGeometry::DrawLineStrip);
+        envGeometry->setLineWidth(1.5f);
+        envelopeNode->setGeometry(envGeometry);
+        envelopeNode->setFlag(QSGNode::OwnsGeometry);
+        QSGFlatColorMaterial* envMaterial = new QSGFlatColorMaterial;
+        envelopeNode->setMaterial(envMaterial);
+        envelopeNode->setFlag(QSGNode::OwnsMaterial);
+        root->appendChildNode(envelopeNode);
+    }
+
     QSGGeometry* geometry = node->geometry();
     geometry->allocate(static_cast<int>(bars_.size()) * 6);
     QSGGeometry::Point2D* vertices = geometry->vertexDataAsPoint2D();
@@ -108,13 +136,26 @@ QSGNode* WaveformItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData* da
     const float h = static_cast<float>(height());
     const float midY = h * 0.5f;
     const float maxHalfH = std::max(1.0f, (h - 6.0f) * 0.5f);
-    const float vol = muted_ ? 0.25f : static_cast<float>(std::clamp(volume_, 0.0, 2.0));
     const float step = w / static_cast<float>(bars_.size());
     const float gap = step >= 3.0f ? 1.0f : (step >= 1.8f ? 0.6f : 0.0f);
     const float barW = std::max(1.0f, std::min(2.2f, step - gap));
     const float xOffset = (step - barW) * 0.5f;
+    auto sampleEnvelopeVol = [&](size_t idx, size_t count) -> float {
+        if (muted_) return 0.25f;
+        if (envelope_.size() >= 2 && count > 1) {
+            const float u = static_cast<float>(idx) / static_cast<float>(count - 1);
+            const float fpos = u * static_cast<float>(envelope_.size() - 1);
+            const size_t i0 = std::min(envelope_.size() - 1, static_cast<size_t>(std::floor(fpos)));
+            const size_t i1 = std::min(envelope_.size() - 1, i0 + 1);
+            const float frac = fpos - static_cast<float>(i0);
+            return envelope_[i0] * (1.0f - frac) + envelope_[i1] * frac;
+        }
+        return static_cast<float>(std::clamp(volume_, 0.0, 2.0));
+    };
+
     for (size_t i = 0; i < bars_.size(); ++i) {
-        const float scaled = std::clamp(bars_[i] * vol, 0.0f, 1.0f);
+        const float localVol = sampleEnvelopeVol(i, bars_.size());
+        const float scaled = std::clamp(bars_[i] * localVol, 0.0f, 1.0f);
         const float curved = scaled > 0.002f ? std::pow(scaled, 0.85f) : 0.0f;
         const float halfH = std::max(1.0f, curved * maxHalfH);
         const float x0 = static_cast<float>(i) * step + xOffset;
@@ -148,5 +189,24 @@ QSGNode* WaveformItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData* da
     centerGeometry->markVertexDataDirty();
     static_cast<QSGFlatColorMaterial*>(centerNode->material())->setColor(centerLineColor_);
     centerNode->markDirty(QSGNode::DirtyGeometry | QSGNode::DirtyMaterial);
+
+    QSGGeometry* envGeom = envelopeNode->geometry();
+    if (envelope_.size() >= 2) {
+        envGeom->allocate(static_cast<int>(envelope_.size()));
+        QSGGeometry::Point2D* ev = envGeom->vertexDataAsPoint2D();
+        const float usableH = std::max(2.0f, h - 6.0f);
+        for (size_t i = 0; i < envelope_.size(); ++i) {
+            const float x = (static_cast<float>(i) / static_cast<float>(envelope_.size() - 1)) * w;
+            const float normV = std::clamp(envelope_[i] / 2.0f, 0.0f, 1.0f);
+            const float y = (h - 3.0f) - normV * usableH;
+            ev[i].set(x, y);
+        }
+        static_cast<QSGFlatColorMaterial*>(envelopeNode->material())->setColor(
+            muted_ ? QColor(QStringLiteral("#71717a")) : QColor(QStringLiteral("#fbbf24")));
+    } else {
+        envGeom->allocate(0);
+    }
+    envGeom->markVertexDataDirty();
+    envelopeNode->markDirty(QSGNode::DirtyGeometry | QSGNode::DirtyMaterial);
     return root;
 }

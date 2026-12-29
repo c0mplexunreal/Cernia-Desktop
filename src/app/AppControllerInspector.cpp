@@ -252,6 +252,21 @@ double AppController::selectedClipCornerRadius() const {
     return clip ? clip->cornerRadius : 32.0;
 }
 
+double AppController::selectedClipTrimStart() const {
+    const auto clip = evaluatedSelectedClip();
+    return clip ? clip->trimStart : 0.0;
+}
+
+double AppController::selectedClipTrimEnd() const {
+    const auto clip = evaluatedSelectedClip();
+    return clip ? clip->trimEnd : 1.0;
+}
+
+double AppController::selectedClipTrimOffset() const {
+    const auto clip = evaluatedSelectedClip();
+    return clip ? clip->trimOffset : 0.0;
+}
+
 double AppController::selectedClipScaleY() const {
     const auto clip = evaluatedSelectedClip();
     return clip ? clip->scaleY : 1.0;
@@ -886,6 +901,19 @@ bool AppController::setSelectedLayerShape(
     if (id < 0) return false;
     throttleVectorRefresh_ = !recordUndo;
     const bool changed = timelineModel_.updateLayerShape(id, shapeType, width, height, cornerRadius, recordUndo);
+    throttleVectorRefresh_ = false;
+    return changed;
+}
+
+bool AppController::setSelectedLayerTrimPath(
+    double trimStart,
+    double trimEnd,
+    double trimOffset,
+    bool recordUndo) {
+    const int id = timelineModel_.selectedClipId();
+    if (id < 0) return false;
+    throttleVectorRefresh_ = !recordUndo;
+    const bool changed = timelineModel_.updateLayerTrimPath(id, trimStart, trimEnd, trimOffset, recordUndo);
     throttleVectorRefresh_ = false;
     return changed;
 }

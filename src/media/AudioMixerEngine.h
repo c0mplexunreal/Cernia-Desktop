@@ -1,5 +1,6 @@
 #pragma once
 
+#include "timeline/KeyframeTrack.h"
 #include "timeline/LiveTrackFlags.h"
 
 #include <atomic>
@@ -32,7 +33,13 @@ struct MixerAudioClip {
     int64_t fadeInMs = 0;
     int64_t fadeOutMs = 0;
     double speed = 1.0;
+    std::vector<cernia::timeline::Keyframe> volumeKeyframes;
+    std::vector<cernia::timeline::Keyframe> speedKeyframes;
 };
+
+double evaluateMixerClipSpeedAt(const MixerAudioClip& clip, int64_t timelineMs);
+float evaluateMixerClipVolumeAt(const MixerAudioClip& clip, int64_t timelineMs, float fallbackVolume);
+int64_t integrateMixerClipSourceMs(const MixerAudioClip& clip, int64_t timelineMs);
 
 struct MixerJob {
     int64_t startMs = 0;

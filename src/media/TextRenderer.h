@@ -27,6 +27,9 @@ struct TextRenderSpec {
     double shapeWidth = 360.0;
     double shapeHeight = 360.0;
     double cornerRadius = 32.0;
+    double trimStart = 0.0;
+    double trimEnd = 1.0;
+    double trimOffset = 0.0;
     bool fillEnabled = true;
     bool strokeEnabled = true;
     bool shadowEnabled = false;

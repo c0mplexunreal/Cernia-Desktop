@@ -2970,6 +2970,93 @@ void testPhase18SettingsBundleAndUpdater() {
     std::cout << "Phase 18 OK | semver=yes | hw_toggle=yes | font_bundle=yes\n";
 }
 
+void testPhase19AudioSyncAndTrimPath() {
+    // 1. Live AudioMixerEngine volume keyframes + speed ramp audio sync math
+    cernia::media::MixerAudioClip mac;
+    mac.clipId = 1;
+    mac.timelineStartMs = 0;
+    mac.timelineEndMs = 2000;
+    mac.clipStartMs = 0;
+    mac.clipDurationMs = 2000;
+    mac.sourceInMs = 0;
+    mac.volume = 1.0f;
+    mac.speed = 1.0;
+    cernia::timeline::upsertKeyframe(mac.volumeKeyframes, 0, 1.0, {});
+    cernia::timeline::upsertKeyframe(mac.volumeKeyframes, 1000, 0.2, {});
+    cernia::timeline::upsertKeyframe(mac.speedKeyframes, 0, 0.5, {});
+    cernia::timeline::upsertKeyframe(mac.speedKeyframes, 2000, 2.5, {});
+
+    const float volMid = cernia::media::evaluateMixerClipVolumeAt(mac, 500, 1.0f);
+    assert(std::abs(volMid - 0.6f) < 0.02f);
+    const double speedMid = cernia::media::evaluateMixerClipSpeedAt(mac, 1000);
+    assert(std::abs(speedMid - 1.5) < 0.05);
+    const int64_t audioSrcEnd = cernia::media::integrateMixerClipSourceMs(mac, 2000);
+    assert(std::abs(audioSrcEnd - 3000) <= 50);
+
+    // 2. Shape Trim Path rendering, keyframes & persistence
+    TimelineModel model;
+    const int sid = model.addShapeClipAt(QStringLiteral("roundedRect"), 0, 1000, 16.0 / 9.0);
+    assert(model.toggleKeyframe(sid, QStringLiteral("trimEnd"), 0));
+    assert(model.updateLayerTrimPath(sid, 0.0, 0.0, 0.0, true));
+    model.setPositionMs(1000);
+    assert(model.updateLayerTrimPath(sid, 0.0, 1.0, 0.0, true));
+
+    auto countOpaque = [](const QImage& img) -> int {
+        int n = 0;
+        for (int y = 0; y < img.height(); ++y) {
+            const uchar* row = img.constScanLine(y);
+            for (int x = 0; x < img.width(); ++x) {
+                if (row[x * 4 + 3] > 20) ++n;
+            }
+        }
+        return n;
+    };
+
+    const TimelineClip* sc = model.clipById(sid);
+    assert(sc != nullptr);
+    const auto rEmpty = cernia::media::renderVectorLayerTight(
+        cernia::media::textSpecFromClip(evaluateClipAt(*sc, 0), 1920, 1080));
+    const auto rHalf = cernia::media::renderVectorLayerTight(
+        cernia::media::textSpecFromClip(evaluateClipAt(*sc, 500), 1920, 1080));
+    const auto rFull = cernia::media::renderVectorLayerTight(
+        cernia::media::textSpecFromClip(evaluateClipAt(*sc, 1000), 1920, 1080));
+    assert(countOpaque(rEmpty.image) == 0);
+    assert(countOpaque(rHalf.image) > 200);
+    assert(countOpaque(rHalf.image) < countOpaque(rFull.image));
+
+    TimelineClip shifted = evaluateClipAt(*sc, 500);
+    shifted.trimOffset = 90.0;
+    const auto rShifted = cernia::media::renderVectorLayerTight(
+        cernia::media::textSpecFromClip(shifted, 1920, 1080));
+    assert(rShifted.image != rHalf.image);
+
+    {
+        using namespace cernia::project;
+        const QString tempRoot = QDir::tempPath() + QStringLiteral("/cernia_phase19_") +
+                                 QUuid::createUuid().toString(QUuid::Id128).left(8);
+        ProjectStore store(tempRoot, tempRoot + QStringLiteral("/recent.json"));
+        ProjectDocument doc;
+        QString projPath;
+        QString err;
+        assert(store.createProject(QStringLiteral("Phase 19"), 1920, 1080, 30.0, doc, projPath, err));
+        TimelineClip persisted = *sc;
+        persisted.trimStart = 0.15;
+        persisted.trimEnd = 0.75;
+        persisted.trimOffset = 45.0;
+        doc.clips = { persisted };
+        assert(saveProjectDocument(doc, projPath, err));
+        ProjectDocument loaded;
+        assert(loadProjectDocument(projPath, loaded, err));
+        assert(loaded.clips.size() == 1);
+        assert(std::abs(loaded.clips[0].trimStart - 0.15) < 1e-4);
+        assert(std::abs(loaded.clips[0].trimEnd - 0.75) < 1e-4);
+        assert(std::abs(loaded.clips[0].trimOffset - 45.0) < 1e-4);
+        QDir(tempRoot).removeRecursively();
+    }
+
+    std::cout << "Phase 19 OK | audio_vol_kf=yes | audio_speed_ramp=yes | trim_path=yes | persist_19=yes\n";
+}
+
 }
 
 int main(int argc, char* argv[]) {
@@ -3007,6 +3094,7 @@ int main(int argc, char* argv[]) {
     testPhase16BEffectsAndSpeedRamp();
     testPhase17HardwareDecode();
     testPhase18SettingsBundleAndUpdater();
+    testPhase19AudioSyncAndTrimPath();
 
     const auto enc = cernia::media::detectVideoEncoder();
     assert(enc.activeBackend == "NVENC" || enc.activeBackend == "CPU");

@@ -312,6 +312,41 @@ void mixAndClampFloat(float* dst, const float* src, size_t sampleCount, float ga
     }
 }
 
+double evaluateMixerClipSpeedAt(const MixerAudioClip& clip, int64_t timelineMs) {
+    const double base = std::clamp(clip.speed, 0.05, 4.0);
+    if (clip.speedKeyframes.empty()) return base;
+    const int64_t relMs = std::max<int64_t>(0, timelineMs - clip.clipStartMs);
+    return std::clamp(cernia::timeline::evaluateNumericTrack(clip.speedKeyframes, relMs, base), 0.05, 4.0);
+}
+
+float evaluateMixerClipVolumeAt(const MixerAudioClip& clip, int64_t timelineMs, float fallbackVolume) {
+    const float base = std::clamp(fallbackVolume, 0.0f, 2.0f);
+    if (clip.volumeKeyframes.empty()) return base;
+    const int64_t relMs = std::max<int64_t>(0, timelineMs - clip.clipStartMs);
+    return static_cast<float>(std::clamp(
+        cernia::timeline::evaluateNumericTrack(clip.volumeKeyframes, relMs, static_cast<double>(base)),
+        0.0, 2.0));
+}
+
+int64_t integrateMixerClipSourceMs(const MixerAudioClip& clip, int64_t timelineMs) {
+    const int64_t elapsed = std::max<int64_t>(0, timelineMs - clip.timelineStartMs);
+    if (elapsed == 0) return clip.sourceInMs;
+    if (clip.speedKeyframes.empty()) {
+        return clip.sourceInMs + std::llround(static_cast<double>(elapsed) * std::clamp(clip.speed, 0.05, 4.0));
+    }
+    constexpr int kSteps = 32;
+    const double dt = static_cast<double>(elapsed) / static_cast<double>(kSteps);
+    double acc = 0.0;
+    double prev = evaluateMixerClipSpeedAt(clip, clip.timelineStartMs);
+    for (int i = 1; i <= kSteps; ++i) {
+        const int64_t tMs = clip.timelineStartMs + std::llround(dt * static_cast<double>(i));
+        const double cur = evaluateMixerClipSpeedAt(clip, tMs);
+        acc += 0.5 * (prev + cur) * dt;
+        prev = cur;
+    }
+    return clip.sourceInMs + std::llround(acc);
+}
+
 AudioMixerEngine::AudioMixerEngine(
     cernia::audio::WasapiAudioOutput* output,
     std::shared_ptr<cernia::timeline::LiveTrackFlags> trackFlags)
@@ -401,10 +436,7 @@ void AudioMixerEngine::runJob(const MixerJob& job, const std::atomic<bool>& canc
             }
         }
         if (firstClip) {
-            const double speed = std::clamp(firstClip->speed, 0.05, 4.0);
-            const int64_t initSourceMs =
-                firstClip->sourceInMs + std::llround(
-                    std::max<int64_t>(0, job.startMs - firstClip->timelineStartMs) * speed);
+            const int64_t initSourceMs = integrateMixerClipSourceMs(*firstClip, std::max(job.startMs, firstClip->timelineStartMs));
             streams[t].openFor(*firstClip, initSourceMs);
         }
     }
@@ -449,9 +481,7 @@ void AudioMixerEngine::runJob(const MixerJob& job, const std::atomic<bool>& canc
 
             const bool needsReopen = (streams[t].activeClipId != activeClip->clipId) || !wasAudible[t];
             if (needsReopen) {
-                const double speed = std::clamp(activeClip->speed, 0.05, 4.0);
-                const int64_t sourceMs = activeClip->sourceInMs +
-                    std::llround((cursorMs - activeClip->timelineStartMs) * speed);
+                const int64_t sourceMs = integrateMixerClipSourceMs(*activeClip, cursorMs);
                 streams[t].openFor(*activeClip, sourceMs);
             }
             wasAudible[t] = true;
@@ -459,7 +489,7 @@ void AudioMixerEngine::runJob(const MixerJob& job, const std::atomic<bool>& canc
             if (!streams[t].hasAudio) continue;
 
             std::fill_n(trackBuf.data(), blockSamples, 0.0f);
-            const double speed = std::clamp(activeClip->speed, 0.05, 4.0);
+            const double speed = evaluateMixerClipSpeedAt(*activeClip, cursorMs);
             const size_t gotFrames = std::abs(speed - 1.0) > 0.005
                 ? streams[t].readResampled(trackBuf.data(), blockFrames, speed)
                 : streams[t].readFrames(trackBuf.data(), blockFrames);
@@ -475,7 +505,8 @@ void AudioMixerEngine::runJob(const MixerJob& job, const std::atomic<bool>& canc
                     if (sOut > 0 && rem < sOut) fadeFactor = std::min(fadeFactor, static_cast<double>(std::max<int64_t>(0, rem)) / static_cast<double>(sOut));
                     fadeFactor = std::clamp(fadeFactor, 0.0, 1.0);
                 }
-                const float gain = lookupClipVolume(activeClip->clipId, activeClip->volume) * static_cast<float>(fadeFactor);
+                const float liveFallback = lookupClipVolume(activeClip->clipId, activeClip->volume);
+                const float gain = evaluateMixerClipVolumeAt(*activeClip, cursorMs, liveFallback) * static_cast<float>(fadeFactor);
                 mixAndClampFloat(mixBuf.data(), trackBuf.data(), gotFrames * kOutChannels, gain);
             }
         }

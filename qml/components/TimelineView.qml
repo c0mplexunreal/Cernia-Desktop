@@ -1586,6 +1586,17 @@ Rectangle {
                                 barColor: Theme.audioWaveColor
                                 mutedBarColor: Theme.audioWaveMuted
                                 centerLineColor: Theme.audioWaveCenterLine
+                                volumeEnvelope: {
+                                    const _kfs = clipBlock.keyframeTimes
+                                    const _vol = clipBlock.volume
+                                    return visible && _kfs && _kfs.length > 0
+                                        ? appController.clipVolumeEnvelope(
+                                              clipBlock.clipId,
+                                              clipBlock.durationMs * parent.visStartFrac,
+                                              parent.visDurMs,
+                                              36)
+                                        : []
+                                }
                             }
                         }
 
