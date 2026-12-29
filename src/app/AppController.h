@@ -111,6 +111,8 @@ class AppController final : public QObject {
 
     Q_PROPERTY(QVariantList mediaBinItems READ mediaBinItems NOTIFY mediaBinChanged)
     Q_PROPERTY(int selectedBinIndex READ selectedBinIndex NOTIFY mediaBinChanged)
+    Q_PROPERTY(QVariantList selectedBinIndices READ selectedBinIndices NOTIFY mediaBinChanged)
+    Q_PROPERTY(int selectedBinCount READ selectedBinCount NOTIFY mediaBinChanged)
     Q_PROPERTY(TimelineModel* timelineModel READ timelineModel CONSTANT)
 
     Q_PROPERTY(int selectedClipTrack READ selectedClipTrack NOTIFY selectedClipInfoChanged)
@@ -207,6 +209,7 @@ class AppController final : public QObject {
     Q_PROPERTY(double playbackRate READ playbackRate NOTIFY playbackChanged)
 
     Q_PROPERTY(QString encoderBackend READ encoderBackend NOTIFY hardwareChanged)
+    Q_PROPERTY(QString decoderBackend READ decoderBackend NOTIFY hardwareChanged)
     Q_PROPERTY(bool nvencReady READ nvencReady NOTIFY hardwareChanged)
     Q_PROPERTY(QString encoderDetail READ encoderDetail NOTIFY hardwareChanged)
     Q_PROPERTY(QString gpuAdapterName READ gpuAdapterName NOTIFY hardwareChanged)
@@ -269,6 +272,8 @@ public:
 
     QVariantList mediaBinItems() const;
     int selectedBinIndex() const { return selectedBinIndex_; }
+    QVariantList selectedBinIndices() const;
+    int selectedBinCount() const { return static_cast<int>(selectedBinIndices_.size()); }
     TimelineModel* timelineModel() { return &timelineModel_; }
 
     int selectedClipTrack() const;
@@ -365,6 +370,7 @@ public:
     double playbackRate() const { return playbackRate_; }
 
     QString encoderBackend() const { return encoderBackend_; }
+    QString decoderBackend() const { return decoderBackend_; }
     bool nvencReady() const { return nvencReady_; }
     QString encoderDetail() const { return encoderDetail_; }
     QString gpuAdapterName() const { return gpuAdapterName_; }
@@ -418,11 +424,17 @@ public:
     Q_INVOKABLE void openFileUrl(const QUrl& fileUrl);
     Q_INVOKABLE void openFilePath(const QString& localPath);
     Q_INVOKABLE void selectBinItem(int index);
+    Q_INVOKABLE void selectBinItemEx(int index, bool ctrlHeld, bool shiftHeld);
+    Q_INVOKABLE void selectAllBinItems();
+    Q_INVOKABLE void setSelectedBinIndices(const QVariantList& indices);
     Q_INVOKABLE void removeBinItem(int index);
+    Q_INVOKABLE void removeSelectedBinItems();
     Q_INVOKABLE void clearMedia();
 
     Q_INVOKABLE void addBinItemToTimeline(int index);
+    Q_INVOKABLE void addSelectedBinItemsToTimeline();
     Q_INVOKABLE void addPathToTimelineAt(const QString& localPath, int trackIndex, qint64 startMs);
+    Q_INVOKABLE void addPathsToTimelineAt(const QStringList& localPaths, int trackIndex, qint64 startMs);
     Q_INVOKABLE void dropExternalUrlsToTimelineAt(const QList<QUrl>& urls, int trackIndex, qint64 startMs);
     Q_INVOKABLE void addAudioPathToTimelineAt(const QString& localPath, int audioTrackIndex, qint64 startMs);
     Q_INVOKABLE void dropExternalUrlsToAudioTrackAt(const QList<QUrl>& urls, int audioTrackIndex, qint64 startMs);
@@ -672,6 +684,8 @@ private:
     std::optional<TimelineClip> copiedLayerStyle_;
     int nextThumbId_ = 1;
     int selectedBinIndex_ = -1;
+    std::vector<int> selectedBinIndices_;
+    int binSelectionAnchor_ = -1;
     ThumbnailImageProvider* thumbnailProvider_ = nullptr; // non-owning; owned by QQmlEngine
     FilmstripImageProvider* filmstripProvider_ = nullptr; // non-owning; owned by QQmlEngine
     int filmstripRevision_ = 0;
@@ -715,6 +729,7 @@ private:
     qint64 playStartPosMs_ = 0;
 
     QString encoderBackend_ = QStringLiteral("CPU");
+    QString decoderBackend_ = QStringLiteral("CPU");
     bool nvencReady_ = false;
     QString encoderDetail_;
     QString gpuAdapterName_;

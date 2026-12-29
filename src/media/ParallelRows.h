@@ -49,11 +49,11 @@ public:
         localJob.totalRows = totalRows;
         localJob.slices = slices;
 
-        remaining_.store(slices, std::memory_order_release);
-        nextSlice_.store(1, std::memory_order_relaxed);
         {
             std::lock_guard<std::mutex> jobLock(jobMutex_);
             job_ = localJob;
+            nextSlice_ = 1;
+            remaining_.store(slices, std::memory_order_release);
             ++generation_;
         }
         startCv_.notify_all();
@@ -128,10 +128,10 @@ private:
                 });
                 if (stop_) return;
                 seenGeneration = generation_;
+                if (nextSlice_ >= job_.slices) continue;
+                slice = nextSlice_++;
                 job = job_;
-                slice = nextSlice_.fetch_add(1, std::memory_order_acq_rel);
             }
-            if (slice >= job.slices) continue;
             job.invoke(
                 job.ctx,
                 rangeStart(job.totalRows, slice, job.slices),
@@ -148,7 +148,7 @@ private:
     std::condition_variable startCv_;
     std::condition_variable doneCv_;
     std::atomic<int> remaining_{0};
-    std::atomic<int> nextSlice_{0};
+    int nextSlice_ = 0;
     uint64_t generation_ = 0;
     bool stop_ = false;
     Job job_;

@@ -9,6 +9,8 @@ extern "C" {
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
 #include <libavutil/error.h>
+#include <libavutil/hwcontext.h>
+#include <libavutil/log.h>
 #include <libswscale/swscale.h>
 }
 #pragma warning(pop)
@@ -53,6 +55,27 @@ using CodecPtr = std::unique_ptr<AVCodecContext, AvCodecDeleter>;
 using FramePtr = std::unique_ptr<AVFrame, AvFrameDeleter>;
 using PacketPtr = std::unique_ptr<AVPacket, AvPacketDeleter>;
 using SwsPtr = std::unique_ptr<SwsContext, SwsDeleter>;
+
+enum AVPixelFormat selectD3D11Format(AVCodecContext* ctx, const enum AVPixelFormat* pixFmts) {
+    const auto* desired = static_cast<const AVPixelFormat*>(ctx->opaque);
+    for (const enum AVPixelFormat* p = pixFmts; *p != AV_PIX_FMT_NONE; ++p) {
+        if (desired && *p == *desired) return *p;
+    }
+    return avcodec_default_get_format(ctx, pixFmts);
+}
+
+AVPixelFormat findD3D11HwPixFmt(const AVCodec* decoder) {
+    if (!decoder) return AV_PIX_FMT_NONE;
+    for (int i = 0;; ++i) {
+        const AVCodecHWConfig* cfg = avcodec_get_hw_config(decoder, i);
+        if (!cfg) break;
+        if ((cfg->methods & AV_CODEC_HW_CONFIG_METHOD_HW_DEVICE_CTX) &&
+            cfg->device_type == AV_HWDEVICE_TYPE_D3D11VA) {
+            return cfg->pix_fmt;
+        }
+    }
+    return AV_PIX_FMT_NONE;
+}
 
 std::string ffErrorString(int errnum) {
     char buf[AV_ERROR_MAX_STRING_SIZE]{};
@@ -102,10 +125,14 @@ public:
 
     void close() {
         sws_.reset();
+        swFrame_.reset();
         frame_.reset();
         pkt_.reset();
         codec_.reset();
+        hwDeviceHolder_.reset();
         fmt_.reset();
+        hwPixFmt_ = AV_PIX_FMT_NONE;
+        hwActive_ = false;
         videoStreamIdx_ = -1;
         openPath_.clear();
         lastDecodedPtsMs_ = -1;
@@ -118,7 +145,7 @@ public:
         dstH_ = 0;
     }
 
-    bool open(const std::string& utf8Path, std::string& errorOut) {
+    bool open(const std::string& utf8Path, std::string& errorOut, bool allowHw = true) {
         close();
         if (utf8Path.empty()) {
             errorOut = "Empty file path";
@@ -155,34 +182,64 @@ public:
             return false;
         }
 
-        CodecPtr codec(avcodec_alloc_context3(decoder));
-        if (!codec) {
-            errorOut = "Failed to allocate decoder context";
-            close();
-            return false;
+        auto openCodec = [&](bool useHw) -> bool {
+            CodecPtr codec(avcodec_alloc_context3(decoder));
+            if (!codec) {
+                errorOut = "Failed to allocate decoder context";
+                return false;
+            }
+            ret = avcodec_parameters_to_context(codec.get(), stream->codecpar);
+            if (ret < 0) {
+                errorOut = "Failed to copy codec parameters: " + ffErrorString(ret);
+                return false;
+            }
+            hwDeviceHolder_.reset();
+            hwPixFmt_ = AV_PIX_FMT_NONE;
+            hwActive_ = false;
+
+            if (useHw && allowHw) {
+                const AVPixelFormat hwFmt = findD3D11HwPixFmt(decoder);
+                if (hwFmt != AV_PIX_FMT_NONE && isD3D11VaAvailable()) {
+                    auto sharedDev = acquireSharedD3D11VaDevice();
+                    auto* rawHw = static_cast<AVBufferRef*>(sharedDev.get());
+                    if (rawHw) {
+                        hwDeviceHolder_ = std::move(sharedDev);
+                        hwPixFmt_ = hwFmt;
+                        codec->hw_device_ctx = av_buffer_ref(rawHw);
+                        codec->opaque = &hwPixFmt_;
+                        codec->get_format = &selectD3D11Format;
+                        codec->thread_count = 1;
+                        hwActive_ = true;
+                    }
+                }
+            }
+            if (!hwActive_) {
+                codec->thread_count = 0;
+                codec->thread_type = FF_THREAD_FRAME | FF_THREAD_SLICE;
+            }
+            ret = avcodec_open2(codec.get(), decoder, nullptr);
+            if (ret < 0) {
+                hwDeviceHolder_.reset();
+                hwPixFmt_ = AV_PIX_FMT_NONE;
+                hwActive_ = false;
+                errorOut = "Failed to open decoder: " + ffErrorString(ret);
+                return false;
+            }
+            codec_ = std::move(codec);
+            return true;
+        };
+
+        if (!openCodec(true)) {
+            if (!openCodec(false)) {
+                close();
+                return false;
+            }
         }
 
-        ret = avcodec_parameters_to_context(codec.get(), stream->codecpar);
-        if (ret < 0) {
-            errorOut = "Failed to copy codec parameters: " + ffErrorString(ret);
-            close();
-            return false;
-        }
-
-        codec->thread_count = 0;
-        codec->thread_type = FF_THREAD_FRAME | FF_THREAD_SLICE;
-
-        ret = avcodec_open2(codec.get(), decoder, nullptr);
-        if (ret < 0) {
-            errorOut = "Failed to open decoder: " + ffErrorString(ret);
-            close();
-            return false;
-        }
-
-        codec_ = std::move(codec);
         frame_.reset(av_frame_alloc());
+        swFrame_.reset(av_frame_alloc());
         pkt_.reset(av_packet_alloc());
-        if (!frame_ || !pkt_) {
+        if (!frame_ || !swFrame_ || !pkt_) {
             errorOut = "Failed to allocate FFmpeg frame/packet";
             close();
             return false;
@@ -215,24 +272,36 @@ public:
     }
 
     bool scaleFrame(AVFrame* srcFrame, int64_t ptsMs, int maxEdge, DecodedFrame& outFrame, std::string& errorOut) {
-        const auto srcFmt = static_cast<AVPixelFormat>(srcFrame->format);
-        if (!sws_ || swsSrcW_ != srcFrame->width || swsSrcH_ != srcFrame->height ||
+        AVFrame* pixelFrame = srcFrame;
+        bool transferredFromHw = false;
+        if (hwActive_ && hwPixFmt_ != AV_PIX_FMT_NONE && srcFrame->format == hwPixFmt_) {
+            av_frame_unref(swFrame_.get());
+            if (av_hwframe_transfer_data(swFrame_.get(), srcFrame, 0) < 0) {
+                errorOut = "Failed to transfer D3D11VA hardware frame";
+                return false;
+            }
+            pixelFrame = swFrame_.get();
+            transferredFromHw = true;
+        }
+
+        const auto srcFmt = static_cast<AVPixelFormat>(pixelFrame->format);
+        if (!sws_ || swsSrcW_ != pixelFrame->width || swsSrcH_ != pixelFrame->height ||
             swsSrcFmt_ != srcFmt || swsMaxEdge_ != maxEdge) {
-            computeScaledSize(srcFrame->width, srcFrame->height, maxEdge, dstW_, dstH_);
+            computeScaledSize(pixelFrame->width, pixelFrame->height, maxEdge, dstW_, dstH_);
             if (dstW_ <= 0 || dstH_ <= 0) {
                 errorOut = "Invalid video frame dimensions";
                 return false;
             }
             sws_.reset(sws_getContext(
-                srcFrame->width, srcFrame->height, srcFmt,
+                pixelFrame->width, pixelFrame->height, srcFmt,
                 dstW_, dstH_, AV_PIX_FMT_RGBA,
                 SWS_BILINEAR, nullptr, nullptr, nullptr));
             if (!sws_) {
                 errorOut = "Failed to initialize scaler";
                 return false;
             }
-            swsSrcW_ = srcFrame->width;
-            swsSrcH_ = srcFrame->height;
+            swsSrcW_ = pixelFrame->width;
+            swsSrcH_ = pixelFrame->height;
             swsSrcFmt_ = srcFmt;
             swsMaxEdge_ = maxEdge;
         }
@@ -243,11 +312,12 @@ public:
 
         uint8_t* dstData[4] = { buffer->data(), nullptr, nullptr, nullptr };
         int dstLinesize[4] = { dstW_ * 4, 0, 0, 0 };
-        sws_scale(sws_.get(), srcFrame->data, srcFrame->linesize, 0, srcFrame->height, dstData, dstLinesize);
+        sws_scale(sws_.get(), pixelFrame->data, pixelFrame->linesize, 0, pixelFrame->height, dstData, dstLinesize);
 
         outFrame.width = dstW_;
         outFrame.height = dstH_;
         outFrame.ptsMs = ptsMs;
+        outFrame.hwDecoded = transferredFromHw;
         outFrame.sourcePath = openPath_;
         outFrame.rgba = std::move(buffer);
         return true;
@@ -408,10 +478,14 @@ public:
 
 private:
     FmtPtr fmt_;
+    std::shared_ptr<void> hwDeviceHolder_;
     CodecPtr codec_;
     FramePtr frame_;
+    FramePtr swFrame_;
     PacketPtr pkt_;
     SwsPtr sws_;
+    AVPixelFormat hwPixFmt_ = AV_PIX_FMT_NONE;
+    bool hwActive_ = false;
     int videoStreamIdx_ = -1;
     std::string openPath_;
     int64_t lastDecodedPtsMs_ = -1;
@@ -732,14 +806,50 @@ void FrameDecoder::workerLoop() {
     scrubSession.close();
 }
 
+bool isD3D11VaAvailable() {
+    static std::once_flag once;
+    static bool available = false;
+    std::call_once(once, []() {
+        const int prevLevel = av_log_get_level();
+        av_log_set_level(AV_LOG_QUIET);
+        AVBufferRef* hw = nullptr;
+        if (av_hwdevice_ctx_create(&hw, AV_HWDEVICE_TYPE_D3D11VA, nullptr, nullptr, 0) >= 0 && hw) {
+            available = true;
+            av_buffer_unref(&hw);
+        }
+        av_log_set_level(prevLevel);
+    });
+    return available;
+}
+
+std::shared_ptr<void> acquireSharedD3D11VaDevice() {
+    static std::mutex sMutex;
+    static std::weak_ptr<void> sWeakDev;
+    std::lock_guard<std::mutex> lock(sMutex);
+    if (auto existing = sWeakDev.lock()) {
+        return existing;
+    }
+    AVBufferRef* rawHw = nullptr;
+    if (av_hwdevice_ctx_create(&rawHw, AV_HWDEVICE_TYPE_D3D11VA, nullptr, nullptr, 0) < 0 || !rawHw) {
+        return {};
+    }
+    std::shared_ptr<void> holder(rawHw, [](void* p) {
+        auto* buf = static_cast<AVBufferRef*>(p);
+        if (buf) av_buffer_unref(&buf);
+    });
+    sWeakDev = holder;
+    return holder;
+}
+
 bool decodeSingleFrameSync(
     const std::string& utf8Path,
     int64_t targetMs,
     DecodedFrame& outFrame,
     std::string& errorOut,
-    int maxEdge) {
+    int maxEdge,
+    bool allowHw) {
     DecoderSession session;
-    if (!session.open(utf8Path, errorOut)) {
+    if (!session.open(utf8Path, errorOut, allowHw)) {
         return false;
     }
     return session.decodeAt(targetMs, maxEdge, {}, outFrame, errorOut);

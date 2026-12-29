@@ -2991,6 +2991,35 @@ void TimelineModel::selectClipRangeTo(int clipId) {
     emit selectedClipIdChanged();
 }
 
+void TimelineModel::selectClipsByIds(const QVariantList& ids) {
+    std::vector<int> next;
+    next.reserve(static_cast<size_t>(ids.size()));
+    for (const QVariant& v : ids) {
+        const int id = v.toInt();
+        if (clipById(id) && std::find(next.begin(), next.end(), id) == next.end()) {
+            next.push_back(id);
+        }
+    }
+    const int nextPrimary = next.empty() ? -1 : next.back();
+    if (selectedClipId_ == nextPrimary && selectedClipIds_ == next) return;
+    selectedClipIds_ = std::move(next);
+    selectedClipId_ = nextPrimary;
+    emit selectedClipIdChanged();
+}
+
+void TimelineModel::selectAllClips() {
+    std::vector<int> next;
+    next.reserve(clips_.size());
+    for (const TimelineClip& c : clips_) {
+        next.push_back(c.id);
+    }
+    const int nextPrimary = next.empty() ? -1 : next.back();
+    if (selectedClipId_ == nextPrimary && selectedClipIds_ == next) return;
+    selectedClipIds_ = std::move(next);
+    selectedClipId_ = nextPrimary;
+    emit selectedClipIdChanged();
+}
+
 bool TimelineModel::isClipSelected(int clipId) const {
     return std::find(selectedClipIds_.begin(), selectedClipIds_.end(), clipId) != selectedClipIds_.end();
 }

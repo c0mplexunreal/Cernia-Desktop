@@ -1323,6 +1323,101 @@ Rectangle {
                     }
                 }
 
+                MouseArea {
+                    id: lanesMarqueeArea
+                    anchors.fill: parent
+                    z: 0
+                    hoverEnabled: root.editTool === "razor"
+                    cursorShape: root.editTool === "razor" ? Qt.SplitHCursor : Qt.ArrowCursor
+                    property real startX: 0
+                    property real startY: 0
+                    property real curX: 0
+                    property real curY: 0
+                    property bool isMarquee: false
+                    property var baseSelection: []
+
+                    function updateMarqueeSelection() {
+                        const x0 = Math.min(startX, curX)
+                        const x1 = Math.max(startX, curX)
+                        const y0 = Math.min(startY, curY)
+                        const y1 = Math.max(startY, curY)
+                        const hitIds = []
+                        for (let k = 0; k < baseSelection.length; ++k) hitIds.push(baseSelection[k])
+                        for (let i = 0; i < clipRepeater.count; ++i) {
+                            const item = clipRepeater.itemAt(i)
+                            if (!item) continue
+                            const ix0 = item.x
+                            const ix1 = item.x + item.width
+                            const iy0 = item.y
+                            const iy1 = item.y + item.height
+                            if (ix1 >= x0 && ix0 <= x1 && iy1 >= y0 && iy0 <= y1) {
+                                if (hitIds.indexOf(item.clipId) < 0) hitIds.push(item.clipId)
+                            }
+                        }
+                        appController.timelineModel.selectClipsByIds(hitIds)
+                    }
+
+                    onPressed: (mouse) => {
+                        appController.setActivePane("timeline")
+                        startX = mouse.x
+                        startY = mouse.y
+                        curX = mouse.x
+                        curY = mouse.y
+                        isMarquee = false
+                        const addMod = (mouse.modifiers & (Qt.ControlModifier | Qt.ShiftModifier)) !== 0
+                        baseSelection = addMod ? appController.timelineModel.selectedClipIds.slice() : []
+                    }
+
+                    onPositionChanged: (mouse) => {
+                        if (root.editTool === "razor") {
+                            root.razorHoverMs = root.xToMs(mouse.x)
+                            return
+                        }
+                        if (!pressed) return
+                        curX = mouse.x
+                        curY = mouse.y
+                        if (!isMarquee && Math.hypot(curX - startX, curY - startY) >= 5) {
+                            isMarquee = true
+                        }
+                        if (isMarquee) {
+                            updateMarqueeSelection()
+                        }
+                    }
+
+                    onExited: {
+                        if (root.editTool === "razor") root.razorHoverMs = -1
+                    }
+
+                    onReleased: (mouse) => {
+                        if (isMarquee) {
+                            isMarquee = false
+                            if (appController.timelineModel.selectedClipCount > 0) root.layerSelected()
+                            return
+                        }
+                        if (root.editTool === "select") {
+                            const addMod = (mouse.modifiers & (Qt.ControlModifier | Qt.ShiftModifier)) !== 0
+                            if (!addMod) appController.timelineModel.setSelectedClipId(-1)
+                            appController.seekToMs(root.xToMs(mouse.x))
+                        }
+                    }
+
+                    onCanceled: isMarquee = false
+                }
+
+                Rectangle {
+                    id: timelineMarqueeBox
+                    visible: lanesMarqueeArea.isMarquee
+                    x: Math.min(lanesMarqueeArea.startX, lanesMarqueeArea.curX)
+                    y: Math.min(lanesMarqueeArea.startY, lanesMarqueeArea.curY)
+                    width: Math.abs(lanesMarqueeArea.curX - lanesMarqueeArea.startX)
+                    height: Math.abs(lanesMarqueeArea.curY - lanesMarqueeArea.startY)
+                    color: Theme.accentSoft
+                    border.width: 1
+                    border.color: Theme.accent
+                    radius: 2
+                    z: 28
+                }
+
                 Repeater {
                     id: clipRepeater
                     model: appController.timelineModel
@@ -1974,11 +2069,16 @@ Rectangle {
                         root.dropGuideMs = -1
                     }
                     onDropped: (drop) => {
+                        const paths = drop.source && drop.source.mediaPaths ? drop.source.mediaPaths : []
                         const path = drop.source ? drop.source.mediaPath : ""
-                        if (path && path.length > 0) {
+                        const targetMs = root.computeDropStartMs(drop.x)
+                        if (paths && paths.length > 1) {
+                            root.dropGuideMs = -1
+                            appController.addPathsToTimelineAt(paths, 0, targetMs)
+                            drop.acceptProposedAction()
+                        } else if (path && path.length > 0) {
                             root.dropGuideMs = -1
                             const audioOnly = drop.source && drop.source.mediaIsAudioOnly === true
-                            const targetMs = root.computeDropStartMs(drop.x)
                             if (audioOnly) appController.addAudioPathToTimelineAt(path, 0, targetMs)
                             else appController.addPathToTimelineAt(path, 0, targetMs)
                             drop.acceptProposedAction()

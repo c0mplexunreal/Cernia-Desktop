@@ -5,7 +5,7 @@ Item {
     id: root
     property real valueMs: 0
     property real durationMs: 0
-    property bool enabled: durationMs > 0
+    enabled: durationMs > 0
 
     signal seekRequested(real ms)
 

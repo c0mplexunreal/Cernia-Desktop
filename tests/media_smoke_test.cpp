@@ -1,6 +1,10 @@
+#ifdef NDEBUG
+#undef NDEBUG
+#endif
 #include "audio/WasapiAudioOutput.h"
 #include "export/ExportCompositor.h"
 #include "export/ExportEngine.h"
+#include "export/ExportMediaIO.h"
 #include "media/AudioMixerEngine.h"
 #include "media/EncoderDetector.h"
 #include "media/FilmstripWorker.h"
@@ -2866,6 +2870,52 @@ void testPhase16BEffectsAndSpeedRamp() {
               << " | multi_param=yes | time_driven=yes | speed_ramp=yes | persist_16b=yes\n";
 }
 
+void testPhase17HardwareDecode() {
+    const bool d3dAvail = cernia::media::isD3D11VaAvailable();
+    const QString tempDir = QDir::tempPath() + QStringLiteral("/cernia_phase17_") +
+                            QUuid::createUuid().toString(QUuid::Id128).left(8);
+    QDir().mkpath(tempDir);
+    const QString mp4Path = tempDir + QStringLiteral("/hw_decode_test.mp4");
+    const auto ffmpegExe = findFfmpegExe();
+    assert(makeSourceVideo(mp4Path, 640, 360, QStringLiteral("#2266cc"), L"0x2266cc", 440, ffmpegExe));
+
+    cernia::media::DecodedFrame frame;
+    std::string err;
+    assert(cernia::media::decodeSingleFrameSync(mp4Path.toUtf8().toStdString(), 200, frame, err, 1280, true));
+    assert(frame.width == 640 && frame.height == 360 && frame.rgba && frame.rgba->size() == 640u * 360u * 4u);
+    // Verify decoded pixels are close to #2266cc (blue channel dominant)
+    const size_t centerIdx = (180u * 640u + 320u) * 4u;
+    assert((*frame.rgba)[centerIdx + 2] > (*frame.rgba)[centerIdx + 0] + 60);
+
+    cernia::exporter::SequentialVideoReader reader;
+    assert(reader.open(mp4Path.toUtf8().toStdString(), 1, 0));
+    QImage exportFrame;
+    assert(reader.readFrameAt(200, exportFrame, 33));
+    assert(!exportFrame.isNull() && exportFrame.width() == 640 && exportFrame.height() == 360);
+    const QColor px = exportFrame.pixelColor(320, 180);
+    assert(px.blue() > px.red() + 60);
+    reader.close();
+
+    QDir(tempDir).removeRecursively();
+
+    // Verify batch marquee/select-all selection helpers on TimelineModel
+    TimelineModel selModel;
+    const int c1 = selModel.addShapeClipAt(QStringLiteral("rect"), 0, 1000, 16.0 / 9.0);
+    const int c2 = selModel.addShapeClipAt(QStringLiteral("ellipse"), 500, 1000, 16.0 / 9.0);
+    const int c3 = selModel.addTextClipAt(QStringLiteral("Hi"), 1000, 1000);
+    selModel.selectClipsByIds({ c1, c3, c1, 99999 });
+    assert(selModel.selectedClipCount() == 2);
+    assert(selModel.isClipSelected(c1) && !selModel.isClipSelected(c2) && selModel.isClipSelected(c3));
+    selModel.selectAllClips();
+    assert(selModel.selectedClipCount() == 3);
+    selModel.selectClipsByIds({});
+    assert(selModel.selectedClipCount() == 0 && selModel.selectedClipId() == -1);
+
+    std::cout << "Phase 17 OK | d3d11va_avail=" << (d3dAvail ? "yes" : "no")
+              << " | hw_decoded=" << (frame.hwDecoded ? "yes" : "no")
+              << " | export_reader=yes | marquee_select=yes\n";
+}
+
 }
 
 int main(int argc, char* argv[]) {
@@ -2901,6 +2951,7 @@ int main(int argc, char* argv[]) {
     testPhase15B2GroupsAndMotionBlur();
     testPhase16AFontsBlendAndPng();
     testPhase16BEffectsAndSpeedRamp();
+    testPhase17HardwareDecode();
 
     const auto enc = cernia::media::detectVideoEncoder();
     assert(enc.activeBackend == "NVENC" || enc.activeBackend == "CPU");

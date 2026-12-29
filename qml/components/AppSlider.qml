@@ -17,7 +17,7 @@ ColumnLayout {
     property real displayMultiplier: 1.0
     property string suffix: ""
     property int decimals: 0
-    property bool enabled: true
+    enabled: true
     property string keyframeProp: ""
     property int kfRev: 0
 

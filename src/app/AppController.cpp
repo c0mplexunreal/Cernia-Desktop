@@ -645,8 +645,8 @@ void AppController::setEditTool(const QString& tool) {
 }
 
 void AppController::deleteActiveSelection() {
-    if (activePane_ == QStringLiteral("mediaBin") && selectedBinIndex_ >= 0) {
-        removeBinItem(selectedBinIndex_);
+    if (activePane_ == QStringLiteral("mediaBin") && (!selectedBinIndices_.empty() || selectedBinIndex_ >= 0)) {
+        removeSelectedBinItems();
         return;
     }
     if (activePane_ == QStringLiteral("timeline") && timelineModel_.selectedClipId() >= 0) {
@@ -720,7 +720,11 @@ int AppController::ensureBinEntry(const QString& localPath, bool selectAdded) {
     const QString key = normalizePathKey(localPath);
     for (size_t i = 0; i < mediaBin_.size(); ++i) {
         if (mediaBin_[i].pathKey == key) {
-            if (selectAdded) selectedBinIndex_ = static_cast<int>(i);
+            if (selectAdded) {
+                selectedBinIndex_ = static_cast<int>(i);
+                selectedBinIndices_ = { selectedBinIndex_ };
+                binSelectionAnchor_ = selectedBinIndex_;
+            }
             errorMessage_.clear();
             return static_cast<int>(i);
         }
@@ -783,7 +787,11 @@ int AppController::ensureBinEntry(const QString& localPath, bool selectAdded) {
     const int sourceId = entry.sourceId;
     mediaBin_.push_back(std::move(entry));
     const int newIdx = static_cast<int>(mediaBin_.size()) - 1;
-    if (selectAdded) selectedBinIndex_ = newIdx;
+    if (selectAdded) {
+        selectedBinIndex_ = newIdx;
+        selectedBinIndices_ = { newIdx };
+        binSelectionAnchor_ = newIdx;
+    }
     errorMessage_.clear();
 
     if (hasVid) thumbnailWorker_.enqueue(utf8Str, durForThumb);
@@ -835,11 +843,20 @@ void AppController::applyInspectorFromBinIndex(int index) {
     emit sequenceChanged();
 }
 
+QVariantList AppController::selectedBinIndices() const {
+    QVariantList out;
+    out.reserve(static_cast<qsizetype>(selectedBinIndices_.size()));
+    for (int idx : selectedBinIndices_) out.push_back(idx);
+    return out;
+}
+
 void AppController::selectBinItem(int index) {
     if (index < 0 || index >= static_cast<int>(mediaBin_.size())) return;
     setActivePane(QStringLiteral("mediaBin"));
     pauseInternal(false);
     selectedBinIndex_ = index;
+    selectedBinIndices_ = { index };
+    binSelectionAnchor_ = index;
     sourcePositionMs_ = 0;
     applyInspectorFromBinIndex(index);
     if (previewMode_ != QStringLiteral("source")) {
@@ -850,6 +867,82 @@ void AppController::selectBinItem(int index) {
     emit mediaBinChanged();
     emit playbackChanged();
     refreshScrubPreview();
+}
+
+void AppController::selectBinItemEx(int index, bool ctrlHeld, bool shiftHeld) {
+    const int n = static_cast<int>(mediaBin_.size());
+    if (index < 0 || index >= n) return;
+    if (!ctrlHeld && !shiftHeld) {
+        selectBinItem(index);
+        return;
+    }
+    setActivePane(QStringLiteral("mediaBin"));
+    pauseInternal(false);
+    if (shiftHeld) {
+        const int anchor = (binSelectionAnchor_ >= 0 && binSelectionAnchor_ < n)
+            ? binSelectionAnchor_
+            : (selectedBinIndex_ >= 0 && selectedBinIndex_ < n ? selectedBinIndex_ : index);
+        const int lo = std::min(anchor, index);
+        const int hi = std::max(anchor, index);
+        selectedBinIndices_.clear();
+        for (int i = lo; i <= hi; ++i) selectedBinIndices_.push_back(i);
+        selectedBinIndex_ = index;
+    } else {
+        const auto it = std::find(selectedBinIndices_.begin(), selectedBinIndices_.end(), index);
+        if (it != selectedBinIndices_.end()) {
+            selectedBinIndices_.erase(it);
+        } else {
+            selectedBinIndices_.push_back(index);
+            std::sort(selectedBinIndices_.begin(), selectedBinIndices_.end());
+        }
+        binSelectionAnchor_ = index;
+        selectedBinIndex_ = selectedBinIndices_.empty() ? -1 : selectedBinIndices_.back();
+    }
+    sourcePositionMs_ = 0;
+    applyInspectorFromBinIndex(selectedBinIndex_);
+    if (selectedBinIndex_ >= 0 && previewMode_ != QStringLiteral("source")) {
+        previewMode_ = QStringLiteral("source");
+        emit previewModeChanged();
+        emit sequenceChanged();
+    }
+    emit mediaBinChanged();
+    emit playbackChanged();
+    refreshScrubPreview();
+}
+
+void AppController::selectAllBinItems() {
+    if (mediaBin_.empty()) return;
+    setActivePane(QStringLiteral("mediaBin"));
+    selectedBinIndices_.clear();
+    selectedBinIndices_.reserve(mediaBin_.size());
+    for (int i = 0; i < static_cast<int>(mediaBin_.size()); ++i) selectedBinIndices_.push_back(i);
+    if (selectedBinIndex_ < 0 || selectedBinIndex_ >= static_cast<int>(mediaBin_.size())) {
+        selectedBinIndex_ = 0;
+    }
+    binSelectionAnchor_ = selectedBinIndex_;
+    emit mediaBinChanged();
+}
+
+void AppController::setSelectedBinIndices(const QVariantList& indices) {
+    const int n = static_cast<int>(mediaBin_.size());
+    std::vector<int> next;
+    next.reserve(static_cast<size_t>(indices.size()));
+    for (const QVariant& v : indices) {
+        const int idx = v.toInt();
+        if (idx >= 0 && idx < n && std::find(next.begin(), next.end(), idx) == next.end()) {
+            next.push_back(idx);
+        }
+    }
+    std::sort(next.begin(), next.end());
+    const int nextPrimary = next.empty() ? -1 : next.back();
+    if (selectedBinIndices_ == next && selectedBinIndex_ == nextPrimary) return;
+    selectedBinIndices_ = std::move(next);
+    selectedBinIndex_ = nextPrimary;
+    if (selectedBinIndex_ >= 0) {
+        binSelectionAnchor_ = selectedBinIndex_;
+        applyInspectorFromBinIndex(selectedBinIndex_);
+    }
+    emit mediaBinChanged();
 }
 
 void AppController::removeBinItem(int index) {
@@ -867,11 +960,55 @@ void AppController::removeBinItem(int index) {
 
     if (mediaBin_.empty()) {
         selectedBinIndex_ = -1;
+        selectedBinIndices_.clear();
+        binSelectionAnchor_ = -1;
         sourcePositionMs_ = 0;
-    } else if (selectedBinIndex_ >= static_cast<int>(mediaBin_.size())) {
-        selectedBinIndex_ = static_cast<int>(mediaBin_.size()) - 1;
-        sourcePositionMs_ = 0;
+    } else {
+        if (selectedBinIndex_ >= static_cast<int>(mediaBin_.size())) {
+            selectedBinIndex_ = static_cast<int>(mediaBin_.size()) - 1;
+            sourcePositionMs_ = 0;
+        }
+        selectedBinIndices_ = selectedBinIndex_ >= 0 ? std::vector<int>{ selectedBinIndex_ } : std::vector<int>{};
+        binSelectionAnchor_ = selectedBinIndex_;
     }
+    applyInspectorFromBinIndex(selectedBinIndex_);
+    markDirty();
+    emit mediaBinChanged();
+    emit playbackChanged();
+    refreshScrubPreview();
+}
+
+void AppController::removeSelectedBinItems() {
+    std::vector<int> targets = selectedBinIndices_;
+    if (targets.empty() && selectedBinIndex_ >= 0) targets.push_back(selectedBinIndex_);
+    const int n = static_cast<int>(mediaBin_.size());
+    targets.erase(std::remove_if(targets.begin(), targets.end(), [n](int idx) { return idx < 0 || idx >= n; }), targets.end());
+    if (targets.empty()) return;
+    std::sort(targets.begin(), targets.end(), std::greater<int>());
+    targets.erase(std::unique(targets.begin(), targets.end()), targets.end());
+
+    pauseInternal(false);
+    for (int idx : targets) {
+        const QString removedPath = mediaBin_[static_cast<size_t>(idx)].filePath;
+        const QString removedThumbId = mediaBin_[static_cast<size_t>(idx)].thumbId;
+        const int removedSourceId = mediaBin_[static_cast<size_t>(idx)].sourceId;
+        if (thumbnailProvider_) thumbnailProvider_->removeThumbnail(removedThumbId);
+        if (filmstripProvider_) filmstripProvider_->removeSourcePrefix(QStringLiteral("fs_%1_").arg(removedSourceId));
+        waveformPeaks_.erase(removedSourceId);
+        mediaBin_.erase(mediaBin_.begin() + idx);
+        timelineModel_.removeClipsBySourcePath(removedPath);
+    }
+
+    if (mediaBin_.empty()) {
+        selectedBinIndex_ = -1;
+        selectedBinIndices_.clear();
+        binSelectionAnchor_ = -1;
+    } else {
+        selectedBinIndex_ = std::clamp(targets.back(), 0, static_cast<int>(mediaBin_.size()) - 1);
+        selectedBinIndices_ = { selectedBinIndex_ };
+        binSelectionAnchor_ = selectedBinIndex_;
+    }
+    sourcePositionMs_ = 0;
     applyInspectorFromBinIndex(selectedBinIndex_);
     markDirty();
     emit mediaBinChanged();
@@ -891,6 +1028,8 @@ void AppController::clearMedia() {
     emit waveformRevisionChanged();
     timelineModel_.clear();
     selectedBinIndex_ = -1;
+    selectedBinIndices_.clear();
+    binSelectionAnchor_ = -1;
     sourcePositionMs_ = 0;
     errorMessage_.clear();
     applyInspectorFromBinIndex(-1);
@@ -925,6 +1064,33 @@ void AppController::addBinItemToTimeline(int index) {
         emit sequenceChanged();
     }
     emit playbackChanged();
+}
+
+void AppController::addSelectedBinItemsToTimeline() {
+    std::vector<int> targets = selectedBinIndices_;
+    if (targets.empty() && selectedBinIndex_ >= 0) targets.push_back(selectedBinIndex_);
+    std::sort(targets.begin(), targets.end());
+    targets.erase(std::unique(targets.begin(), targets.end()), targets.end());
+    QStringList paths;
+    for (int idx : targets) {
+        if (idx >= 0 && idx < static_cast<int>(mediaBin_.size()) && !mediaBin_[static_cast<size_t>(idx)].missing) {
+            paths.push_back(mediaBin_[static_cast<size_t>(idx)].filePath);
+        }
+    }
+    if (paths.isEmpty()) return;
+    const qint64 startMs = timelineModel_.count() == 0 ? 0 : timelineModel_.positionMs();
+    addPathsToTimelineAt(paths, 0, startMs);
+}
+
+void AppController::addPathsToTimelineAt(const QStringList& localPaths, int trackIndex, qint64 startMs) {
+    QList<QUrl> urls;
+    urls.reserve(localPaths.size());
+    for (const QString& p : localPaths) {
+        if (!p.isEmpty()) urls.push_back(QUrl::fromLocalFile(p));
+    }
+    if (!urls.isEmpty()) {
+        dropExternalUrlsToTimelineAt(urls, trackIndex, startMs);
+    }
 }
 
 void AppController::addPathToTimelineAt(const QString& localPath, int trackIndex, qint64 startMs) {
@@ -1924,6 +2090,9 @@ void AppController::clearPreview(const QString& errorText) {
 void AppController::reprobeHardware() {
     const auto enc = cernia::media::detectVideoEncoder();
     encoderBackend_ = QString::fromStdString(enc.activeBackend);
+    decoderBackend_ = cernia::media::isD3D11VaAvailable()
+        ? QStringLiteral("D3D11VA (GPU)")
+        : QStringLiteral("CPU");
     nvencReady_ = enc.nvencAvailable;
     encoderDetail_ = QString::fromStdString(enc.detailMessage);
     emit hardwareChanged();

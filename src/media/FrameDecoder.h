@@ -21,6 +21,7 @@ struct DecodedFrame {
     int64_t timelinePtsMs = 0;
     uint64_t generation = 0;
     uint64_t frameId = 0;
+    bool hwDecoded = false;
     std::string sourcePath;
     std::shared_ptr<std::vector<uint8_t>> rgba;
 };
@@ -102,11 +103,15 @@ private:
     std::thread worker_;
 };
 
+bool isD3D11VaAvailable();
+std::shared_ptr<void> acquireSharedD3D11VaDevice();
+
 bool decodeSingleFrameSync(
     const std::string& utf8Path,
     int64_t targetMs,
     DecodedFrame& outFrame,
     std::string& errorOut,
-    int maxEdge = 1920);
+    int maxEdge = 1920,
+    bool allowHw = false);
 
 }

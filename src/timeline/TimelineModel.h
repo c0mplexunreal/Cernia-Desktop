@@ -497,6 +497,8 @@ public:
 
     Q_INVOKABLE void toggleSelectClipId(int clipId);
     Q_INVOKABLE void selectClipRangeTo(int clipId);
+    Q_INVOKABLE void selectClipsByIds(const QVariantList& ids);
+    Q_INVOKABLE void selectAllClips();
     Q_INVOKABLE bool isClipSelected(int clipId) const;
     Q_INVOKABLE int removeSelectedClips();
     Q_INVOKABLE int duplicateSelectedClips();

@@ -1,6 +1,7 @@
 #include "export/ExportMediaIO.h"
 
 #include "media/AudioMixerEngine.h"
+#include "media/FrameDecoder.h"
 
 #include <algorithm>
 #include <cmath>
@@ -13,6 +14,7 @@ extern "C" {
 #include <libavformat/avformat.h>
 #include <libavutil/channel_layout.h>
 #include <libavutil/error.h>
+#include <libavutil/hwcontext.h>
 #include <libswresample/swresample.h>
 #include <libswscale/swscale.h>
 }
@@ -47,6 +49,27 @@ using PacketPtr = std::unique_ptr<AVPacket, AvPacketDeleter>;
 using SwsPtr = std::unique_ptr<SwsContext, SwsDeleter>;
 using SwrPtr = std::unique_ptr<SwrContext, SwrDeleter>;
 
+enum AVPixelFormat selectExportD3D11Format(AVCodecContext* ctx, const enum AVPixelFormat* pixFmts) {
+    const auto* desired = static_cast<const AVPixelFormat*>(ctx->opaque);
+    for (const enum AVPixelFormat* p = pixFmts; *p != AV_PIX_FMT_NONE; ++p) {
+        if (desired && *p == *desired) return *p;
+    }
+    return avcodec_default_get_format(ctx, pixFmts);
+}
+
+AVPixelFormat findExportD3D11PixFmt(const AVCodec* decoder) {
+    if (!decoder) return AV_PIX_FMT_NONE;
+    for (int i = 0;; ++i) {
+        const AVCodecHWConfig* cfg = avcodec_get_hw_config(decoder, i);
+        if (!cfg) break;
+        if ((cfg->methods & AV_CODEC_HW_CONFIG_METHOD_HW_DEVICE_CTX) &&
+            cfg->device_type == AV_HWDEVICE_TYPE_D3D11VA) {
+            return cfg->pix_fmt;
+        }
+    }
+    return AV_PIX_FMT_NONE;
+}
+
 int64_t framePtsMs(const AVFrame* frame, const AVStream* stream) {
     if (!frame || !stream) return -1;
     int64_t pts = frame->best_effort_timestamp;
@@ -66,10 +89,14 @@ int64_t streamTsForMs(const AVStream* stream, int64_t ms) {
 
 struct SequentialVideoReader::Impl {
     FmtPtr fmt_;
+    std::shared_ptr<void> hwDeviceHolder_;
     CodecPtr codec_;
     FramePtr frame_;
+    FramePtr swFrame_;
     PacketPtr pkt_;
     SwsPtr sws_;
+    AVPixelFormat hwPixFmt_ = AV_PIX_FMT_NONE;
+    bool hwActive_ = false;
     int videoStreamIdx_ = -1;
     int activeClipId_ = -1;
     int srcW_ = 0;
@@ -84,9 +111,13 @@ struct SequentialVideoReader::Impl {
     void resetResources() {
         sws_.reset();
         pkt_.reset();
+        swFrame_.reset();
         frame_.reset();
         codec_.reset();
+        hwDeviceHolder_.reset();
         fmt_.reset();
+        hwPixFmt_ = AV_PIX_FMT_NONE;
+        hwActive_ = false;
         videoStreamIdx_ = -1;
         srcW_ = 0;
         srcH_ = 0;
@@ -122,25 +153,31 @@ struct SequentialVideoReader::Impl {
 
     bool convertFrameToRgba(const AVFrame* frame) {
         if (!frame || frame->width <= 0 || frame->height <= 0 || frame->format < 0) return false;
-        if (lastDecodedFrame_.width() != frame->width || lastDecodedFrame_.height() != frame->height) {
-            lastDecodedFrame_ = QImage(frame->width, frame->height, QImage::Format_RGBA8888);
+        const AVFrame* pixelFrame = frame;
+        if (hwActive_ && hwPixFmt_ != AV_PIX_FMT_NONE && frame->format == hwPixFmt_) {
+            av_frame_unref(swFrame_.get());
+            if (av_hwframe_transfer_data(swFrame_.get(), frame, 0) < 0) return false;
+            pixelFrame = swFrame_.get();
+        }
+        if (lastDecodedFrame_.width() != pixelFrame->width || lastDecodedFrame_.height() != pixelFrame->height) {
+            lastDecodedFrame_ = QImage(pixelFrame->width, pixelFrame->height, QImage::Format_RGBA8888);
             if (lastDecodedFrame_.isNull()) return false;
         }
-        if (!sws_ || swsW_ != frame->width || swsH_ != frame->height || swsFormat_ != frame->format) {
+        if (!sws_ || swsW_ != pixelFrame->width || swsH_ != pixelFrame->height || swsFormat_ != pixelFrame->format) {
             sws_.reset(sws_getContext(
-                frame->width, frame->height, static_cast<AVPixelFormat>(frame->format),
-                frame->width, frame->height, AV_PIX_FMT_RGBA,
+                pixelFrame->width, pixelFrame->height, static_cast<AVPixelFormat>(pixelFrame->format),
+                pixelFrame->width, pixelFrame->height, AV_PIX_FMT_RGBA,
                 SWS_BILINEAR, nullptr, nullptr, nullptr));
             if (!sws_) return false;
-            swsW_ = frame->width;
-            swsH_ = frame->height;
-            swsFormat_ = frame->format;
+            swsW_ = pixelFrame->width;
+            swsH_ = pixelFrame->height;
+            swsFormat_ = pixelFrame->format;
         }
 
         uint8_t* dstData[4] = { lastDecodedFrame_.bits(), nullptr, nullptr, nullptr };
         int dstLinesize[4] = { static_cast<int>(lastDecodedFrame_.bytesPerLine()), 0, 0, 0 };
         const int scaled = sws_scale(
-            sws_.get(), frame->data, frame->linesize, 0, frame->height, dstData, dstLinesize);
+            sws_.get(), pixelFrame->data, pixelFrame->linesize, 0, pixelFrame->height, dstData, dstLinesize);
         return scaled > 0;
     }
 
@@ -173,21 +210,52 @@ struct SequentialVideoReader::Impl {
             return false;
         }
 
-        CodecPtr codec(avcodec_alloc_context3(decoder));
-        if (!codec || avcodec_parameters_to_context(codec.get(), stream->codecpar) < 0) {
-            resetResources();
-            return false;
-        }
-        codec->thread_count = 0;
-        codec->thread_type = FF_THREAD_FRAME | FF_THREAD_SLICE;
-        if (avcodec_open2(codec.get(), decoder, nullptr) < 0) {
+        auto openVideoCodec = [&](bool useHw) -> CodecPtr {
+            CodecPtr ctx(avcodec_alloc_context3(decoder));
+            if (!ctx || avcodec_parameters_to_context(ctx.get(), stream->codecpar) < 0) return {};
+            hwDeviceHolder_.reset();
+            hwPixFmt_ = AV_PIX_FMT_NONE;
+            hwActive_ = false;
+            if (useHw) {
+                const AVPixelFormat hwFmt = findExportD3D11PixFmt(decoder);
+                if (hwFmt != AV_PIX_FMT_NONE && cernia::media::isD3D11VaAvailable()) {
+                    auto sharedDev = cernia::media::acquireSharedD3D11VaDevice();
+                    auto* rawHw = static_cast<AVBufferRef*>(sharedDev.get());
+                    if (rawHw) {
+                        hwDeviceHolder_ = std::move(sharedDev);
+                        hwPixFmt_ = hwFmt;
+                        ctx->hw_device_ctx = av_buffer_ref(rawHw);
+                        ctx->opaque = &hwPixFmt_;
+                        ctx->get_format = &selectExportD3D11Format;
+                        ctx->thread_count = 1;
+                        hwActive_ = true;
+                    }
+                }
+            }
+            if (!hwActive_) {
+                ctx->thread_count = 0;
+                ctx->thread_type = FF_THREAD_FRAME | FF_THREAD_SLICE;
+            }
+            if (avcodec_open2(ctx.get(), decoder, nullptr) < 0) {
+                hwDeviceHolder_.reset();
+                hwPixFmt_ = AV_PIX_FMT_NONE;
+                hwActive_ = false;
+                return {};
+            }
+            return ctx;
+        };
+
+        CodecPtr codec = openVideoCodec(true);
+        if (!codec) codec = openVideoCodec(false);
+        if (!codec) {
             resetResources();
             return false;
         }
 
         FramePtr frame(av_frame_alloc());
+        FramePtr swFrame(av_frame_alloc());
         PacketPtr packet(av_packet_alloc());
-        if (!frame || !packet) {
+        if (!frame || !swFrame || !packet) {
             resetResources();
             return false;
         }
@@ -206,6 +274,7 @@ struct SequentialVideoReader::Impl {
 
         codec_ = std::move(codec);
         frame_ = std::move(frame);
+        swFrame_ = std::move(swFrame);
         pkt_ = std::move(packet);
         videoStreamIdx_ = streamIndex;
         srcW_ = width;

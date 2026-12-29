@@ -229,6 +229,15 @@ ApplicationWindow {
     Shortcut { sequence: "Ctrl+D"; context: Qt.ApplicationShortcut; enabled: window.editorActive && appController.timelineModel.selectedClipId >= 0 && !window.exportDialogOpen; onActivated: appController.duplicateSelectedClip() }
     Shortcut { sequence: "Ctrl+G"; context: Qt.ApplicationShortcut; enabled: window.editorActive && appController.timelineModel.selectedClipCount >= 2 && !window.exportDialogOpen; onActivated: appController.groupSelectedLayers(false) }
     Shortcut { sequence: "Ctrl+Shift+G"; context: Qt.ApplicationShortcut; enabled: window.editorActive && appController.selectedClipGroupId > 0 && !window.exportDialogOpen; onActivated: appController.ungroupSelectedLayers() }
+    Shortcut {
+        sequence: "Ctrl+A"
+        context: Qt.ApplicationShortcut
+        enabled: window.editorActive && !window.exportDialogOpen
+        onActivated: {
+            if (appController.activePane === "mediaBin") appController.selectAllBinItems()
+            else appController.timelineModel.selectAllClips()
+        }
+    }
     Shortcut { sequence: "\\"; context: Qt.ApplicationShortcut; enabled: window.editorActive && !window.exportDialogOpen; onActivated: timelineView.fitZoom() }
     Shortcut { sequence: "M"; context: Qt.ApplicationShortcut; enabled: window.editorActive && !window.exportDialogOpen; onActivated: appController.toggleMuteActive() }
     Shortcut { sequence: "B"; context: Qt.ApplicationShortcut; enabled: window.editorActive && !window.exportDialogOpen; onActivated: appController.toggleMarkerAtPlayhead() }
@@ -311,9 +320,21 @@ ApplicationWindow {
 
     FileDialog {
         id: fileDialog
-        title: "Import Video"
-        nameFilters: ["Media files (*.mp4 *.mkv *.mov *.avi *.webm *.m4v *.ts *.flv *.mp3 *.wav *.aac *.flac *.ogg)", "All files (*)"]
-        onAccepted: appController.openFileUrl(selectedFile)
+        title: "Import Media"
+        fileMode: FileDialog.OpenFiles
+        nameFilters: [
+            "Media files (*.mp4 *.mkv *.mov *.avi *.webm *.m4v *.ts *.flv *.png *.jpg *.jpeg *.webp *.bmp *.mp3 *.wav *.aac *.flac *.ogg)",
+            "All files (*)"
+        ]
+        onAccepted: {
+            if (selectedFiles && selectedFiles.length > 0) {
+                for (let i = 0; i < selectedFiles.length; ++i) {
+                    appController.openFileUrl(selectedFiles[i])
+                }
+            } else if (selectedFile) {
+                appController.openFileUrl(selectedFile)
+            }
+        }
     }
 
     FileDialog {
@@ -388,6 +409,7 @@ ApplicationWindow {
     Rectangle {
         id: dragProxy
         property string mediaPath: ""
+        property var mediaPaths: []
         property string mediaName: ""
         property bool mediaIsAudioOnly: false
 
@@ -542,6 +564,7 @@ ApplicationWindow {
                             }
 
                             InfoRow { label: "Encoder"; value: appController.encoderBackend; labelWidth: 72 }
+                            InfoRow { label: "Decoder"; value: appController.decoderBackend; labelWidth: 72 }
                             InfoRow { label: "Probe"; value: appController.encoderDetail; monospace: false; labelWidth: 72 }
                             InfoRow { label: "GPU"; value: appController.gpuAdapterName; monospace: false; labelWidth: 72 }
                             InfoRow { label: "Renderer"; value: appController.renderBackendName; monospace: false; labelWidth: 72 }
@@ -798,16 +821,41 @@ ApplicationWindow {
 
                                 RowLayout {
                                     Layout.fillWidth: true
+                                    spacing: 4
                                     Text {
                                         Layout.fillWidth: true
                                         text: appController.mediaBinItems.length > 0
-                                            ? (appController.mediaBinItems.length + (appController.mediaBinItems.length === 1 ? " item" : " items"))
+                                            ? (appController.selectedBinCount > 1
+                                                ? (appController.selectedBinCount + " / " + appController.mediaBinItems.length + " selected")
+                                                : (appController.mediaBinItems.length + (appController.mediaBinItems.length === 1 ? " item" : " items")))
                                             : "MEDIA BIN"
                                         font.family: Theme.fontSans
                                         font.pixelSize: Theme.fontSizeXs
                                         font.weight: Font.DemiBold
                                         font.letterSpacing: 0.4
-                                        color: Theme.textMuted
+                                        color: appController.selectedBinCount > 1 ? Theme.accentText : Theme.textMuted
+                                    }
+
+                                    AppButton {
+                                        visible: appController.selectedBinCount > 1
+                                        implicitHeight: 24
+                                        iconSource: "qrc:/qt/qml/Cernia/resources/icons/ic_plus.svg"
+                                        iconSize: 11
+                                        text: "Add"
+                                        variant: "secondary"
+                                        tooltipText: "Add selected files to Timeline"
+                                        onClicked: appController.addSelectedBinItemsToTimeline()
+                                    }
+
+                                    AppButton {
+                                        visible: appController.selectedBinCount > 1
+                                        implicitWidth: 24
+                                        implicitHeight: 24
+                                        iconSource: "qrc:/qt/qml/Cernia/resources/icons/ic_trash.svg"
+                                        iconSize: 12
+                                        variant: "ghost"
+                                        tooltipText: "Remove selected files (Del)"
+                                        onClicked: appController.removeSelectedBinItems()
                                     }
 
                                     AppButton {
@@ -816,7 +864,7 @@ ApplicationWindow {
                                         iconSize: 12
                                         text: "Import"
                                         variant: "secondary"
-                                        tooltipText: "Import video file"
+                                        tooltipText: "Import video, image or audio files (multi-select supported)"
                                         onClicked: fileDialog.open()
                                     }
                                 }
@@ -937,6 +985,75 @@ ApplicationWindow {
                                     spacing: Theme.spaceSm
                                     model: appController.mediaBinItems
 
+                                    MouseArea {
+                                        id: binMarqueeArea
+                                        anchors.fill: parent
+                                        z: -1
+                                        property real startX: 0
+                                        property real startY: 0
+                                        property real curX: 0
+                                        property real curY: 0
+                                        property bool isMarquee: false
+                                        property var baseSelection: []
+
+                                        function updateBinMarquee() {
+                                            const topY = Math.min(startY, curY) + binList.contentY
+                                            const botY = Math.max(startY, curY) + binList.contentY
+                                            const hit = []
+                                            for (let k = 0; k < baseSelection.length; ++k) hit.push(baseSelection[k])
+                                            const rowStep = 54 + binList.spacing
+                                            const total = appController.mediaBinItems.length
+                                            for (let i = 0; i < total; ++i) {
+                                                const y0 = i * rowStep
+                                                const y1 = y0 + 54
+                                                if (y1 >= topY && y0 <= botY) {
+                                                    if (hit.indexOf(i) < 0) hit.push(i)
+                                                }
+                                            }
+                                            appController.setSelectedBinIndices(hit)
+                                        }
+
+                                        onPressed: (mouse) => {
+                                            appController.setActivePane("mediaBin")
+                                            startX = mouse.x
+                                            startY = mouse.y
+                                            curX = mouse.x
+                                            curY = mouse.y
+                                            isMarquee = false
+                                            const addMod = (mouse.modifiers & (Qt.ControlModifier | Qt.ShiftModifier)) !== 0
+                                            baseSelection = addMod ? appController.selectedBinIndices.slice() : []
+                                        }
+                                        onPositionChanged: (mouse) => {
+                                            if (!pressed) return
+                                            curX = mouse.x
+                                            curY = mouse.y
+                                            if (!isMarquee && Math.hypot(curX - startX, curY - startY) >= 5) {
+                                                isMarquee = true
+                                            }
+                                            if (isMarquee) updateBinMarquee()
+                                        }
+                                        onReleased: {
+                                            if (!isMarquee && baseSelection.length === 0) {
+                                                appController.setSelectedBinIndices([])
+                                            }
+                                            isMarquee = false
+                                        }
+                                        onCanceled: isMarquee = false
+                                    }
+
+                                    Rectangle {
+                                        visible: binMarqueeArea.isMarquee
+                                        x: Math.min(binMarqueeArea.startX, binMarqueeArea.curX)
+                                        y: Math.min(binMarqueeArea.startY, binMarqueeArea.curY)
+                                        width: Math.abs(binMarqueeArea.curX - binMarqueeArea.startX)
+                                        height: Math.abs(binMarqueeArea.curY - binMarqueeArea.startY)
+                                        color: Theme.accentSoft
+                                        border.width: 1
+                                        border.color: Theme.accent
+                                        radius: 2
+                                        z: 50
+                                    }
+
                                     ScrollBar.vertical: ScrollBar {
                                         id: binScrollBar
                                         policy: ScrollBar.AsNeeded
@@ -953,7 +1070,7 @@ ApplicationWindow {
                                         required property int index
                                         required property var modelData
 
-                                        readonly property bool selected: index === appController.selectedBinIndex
+                                        readonly property bool selected: appController.selectedBinIndices.indexOf(index) >= 0
 
                                         width: Math.max(120, binList.width - (binScrollBar.visible ? 10 : 0))
                                         implicitHeight: 54
@@ -974,11 +1091,21 @@ ApplicationWindow {
                                             cursorShape: pressed ? Qt.ClosedHandCursor : Qt.PointingHandCursor
                                             property point pressPos: Qt.point(0, 0)
                                             property bool dragging: false
+                                            property bool pendingPlainSelect: false
 
                                             onPressed: (mouse) => {
                                                 pressPos = Qt.point(mouse.x, mouse.y)
                                                 dragging = false
-                                                appController.selectBinItem(binCard.index)
+                                                pendingPlainSelect = false
+                                                const ctrl = (mouse.modifiers & Qt.ControlModifier) !== 0
+                                                const shift = (mouse.modifiers & Qt.ShiftModifier) !== 0
+                                                if (ctrl || shift) {
+                                                    appController.selectBinItemEx(binCard.index, ctrl, shift)
+                                                } else if (binCard.selected && appController.selectedBinCount > 1) {
+                                                    pendingPlainSelect = true
+                                                } else {
+                                                    appController.selectBinItem(binCard.index)
+                                                }
                                             }
 
                                             onPositionChanged: (mouse) => {
@@ -987,10 +1114,26 @@ ApplicationWindow {
                                                 const dy = Math.abs(mouse.y - pressPos.y)
                                                 if (!dragging && (dx > 6 || dy > 6)) {
                                                     dragging = true
+                                                    pendingPlainSelect = false
                                                     const pt = cardDragArea.mapToItem(window.contentItem, mouse.x, mouse.y)
-                                                    dragProxy.mediaPath = binCard.modelData.filePath
-                                                    dragProxy.mediaName = binCard.modelData.fileName
-                                                    dragProxy.mediaIsAudioOnly = !binCard.modelData.hasVideo && binCard.modelData.hasAudio
+                                                    const paths = []
+                                                    if (binCard.selected && appController.selectedBinCount > 1) {
+                                                        const sel = appController.selectedBinIndices
+                                                        const items = appController.mediaBinItems
+                                                        for (let i = 0; i < sel.length; ++i) {
+                                                            const idx = sel[i]
+                                                            if (idx >= 0 && idx < items.length && !items[idx].missing && (items[idx].hasVideo || items[idx].hasAudio)) {
+                                                                paths.push(items[idx].filePath)
+                                                            }
+                                                        }
+                                                    }
+                                                    if (paths.length === 0) paths.push(binCard.modelData.filePath)
+                                                    dragProxy.mediaPath = paths[0]
+                                                    dragProxy.mediaPaths = paths
+                                                    dragProxy.mediaName = paths.length > 1
+                                                        ? (binCard.modelData.fileName + " (+" + (paths.length - 1) + ")")
+                                                        : binCard.modelData.fileName
+                                                    dragProxy.mediaIsAudioOnly = paths.length === 1 && !binCard.modelData.hasVideo && binCard.modelData.hasAudio
                                                     dragProxy.x = pt.x - dragProxy.width * 0.5
                                                     dragProxy.y = pt.y - dragProxy.height * 0.5
                                                     dragProxy.Drag.active = true
@@ -1007,7 +1150,10 @@ ApplicationWindow {
                                                     dragProxy.Drag.drop()
                                                     dragProxy.Drag.active = false
                                                     dragging = false
+                                                } else if (pendingPlainSelect) {
+                                                    appController.selectBinItem(binCard.index)
                                                 }
+                                                pendingPlainSelect = false
                                             }
 
                                             onCanceled: {
@@ -1015,6 +1161,7 @@ ApplicationWindow {
                                                     dragProxy.Drag.active = false
                                                     dragging = false
                                                 }
+                                                pendingPlainSelect = false
                                             }
                                         }
 

@@ -53,6 +53,8 @@ void AppController::teardownEditorSession() {
     waveformRevision_ += 1;
     emit waveformRevisionChanged();
     selectedBinIndex_ = -1;
+    selectedBinIndices_.clear();
+    binSelectionAnchor_ = -1;
     sourcePositionMs_ = 0;
     errorMessage_.clear();
     timelineModel_.loadProjectState({ TrackState{}, TrackState{} }, {}, 0, 1, { TrackState{}, TrackState{} });
@@ -323,6 +325,8 @@ bool AppController::openProjectFile(const QString& projectFilePath) {
 
     if (!mediaBin_.empty()) {
         selectedBinIndex_ = 0;
+        selectedBinIndices_ = { 0 };
+        binSelectionAnchor_ = 0;
         applyInspectorFromBinIndex(0);
     }
 
