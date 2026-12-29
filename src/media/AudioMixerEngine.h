@@ -31,6 +31,7 @@ struct MixerAudioClip {
     int64_t clipDurationMs = 0;
     int64_t fadeInMs = 0;
     int64_t fadeOutMs = 0;
+    double speed = 1.0;
 };
 
 struct MixerJob {

@@ -16,8 +16,72 @@ struct LayerEffect {
     bool operator==(const LayerEffect&) const = default;
 };
 
+struct EffectCategoryMeta {
+    QString id;
+    QString name;
+    QString description;
+    QString illustrationPath;
+};
+
+struct EffectParamMeta {
+    QString label;
+    double minVal = 0.0;
+    double maxVal = 1.0;
+    double defaultVal = 0.0;
+    double stepSize = 0.0;
+    double displayMultiplier = 1.0;
+    int decimals = 0;
+    QString suffix;
+    bool centeredZero = false;
+    bool isToggle = false;
+};
+
+struct EffectMeta {
+    QString type;
+    QString name;
+    QString categoryId;
+    QString description;
+    EffectParamMeta param1;
+    bool hasParam2 = true;
+    EffectParamMeta param2;
+};
+
+const std::vector<EffectCategoryMeta>& allEffectCategories();
+const std::vector<EffectMeta>& allEffectCatalog();
+const EffectMeta* findEffectMeta(const QString& type);
+
+struct LayerStyleSpec {
+    QString fillMode = QStringLiteral("default");
+    QString fillColor = QStringLiteral("#ffffff");
+    QString fillColor2 = QStringLiteral("#71717a");
+    QString fillGradientType = QStringLiteral("linear");
+    double fillGradientAngle = 90.0;
+    bool strokeEnabled = false;
+    QString strokeColor = QStringLiteral("#000000");
+    int strokeWidth = 4;
+    QString strokeStyle = QStringLiteral("square");
+    bool borderEnabled = false;
+    QString borderColor = QStringLiteral("#ffffff");
+    int borderWidth = 4;
+    QString borderAlign = QStringLiteral("inside");
+    bool shadowEnabled = false;
+    QString shadowColor = QStringLiteral("#000000");
+    double shadowAlpha = 0.6;
+    int shadowBlur = 12;
+    double shadowOffsetX = 6.0;
+    double shadowOffsetY = 6.0;
+    bool operator==(const LayerStyleSpec&) const = default;
+};
+
+struct StyledImageResult {
+    QImage image;
+    double scaleFactor = 1.0;
+};
+
 LayerEffect makeDefaultLayerEffect(int id, const QString& type);
 bool hasEnabledEffects(const std::vector<LayerEffect>& effects);
 QImage applyLayerEffects(const QImage& input, const std::vector<LayerEffect>& effects, bool previewDownscale = false);
+bool hasActiveRasterStyle(const LayerStyleSpec& style);
+StyledImageResult applyRasterLayerStyle(const QImage& input, const LayerStyleSpec& style);
 
 }

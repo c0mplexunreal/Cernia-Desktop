@@ -115,6 +115,8 @@ qt_add_qml_module(cernia
         qml/components/PreviewTransformOverlay.qml
         qml/components/ColorPickerPopover.qml
         qml/components/EasingCurvePopover.qml
+        qml/components/RotationDial.qml
+        qml/components/EffectBrowserDialog.qml
     RESOURCES
         qml/theme/qmldir
         resources/icons/cernia_logo.svg
@@ -166,6 +168,9 @@ qt_add_qml_module(cernia
         resources/icons/ic_unlock.svg
         resources/icons/ic_keyframe.svg
         resources/icons/ic_curve.svg
+        resources/icons/ic_reverse.svg
+        resources/icons/ic_bounce.svg
+        resources/icons/ic_steps.svg
         resources/icons/ic_text.svg
         resources/icons/ic_video.svg
         resources/icons/ic_rotate.svg
@@ -174,6 +179,30 @@ qt_add_qml_module(cernia
         resources/icons/ic_flip_h.svg
         resources/icons/ic_flip_v.svg
         resources/icons/ic_fit.svg
+        resources/icons/ic_turtle.svg
+        resources/icons/ic_rabbit.svg
+        resources/icons/ic_speed.svg
+        resources/icons/ic_skew.svg
+        resources/icons/ic_fill_empty.svg
+        resources/icons/ic_fill_solid.svg
+        resources/icons/ic_fill_gradient.svg
+        resources/icons/ic_fill_media.svg
+        resources/icons/ic_stroke_square.svg
+        resources/icons/ic_stroke_round.svg
+        resources/icons/ic_stroke_offset.svg
+        resources/icons/ic_shadow.svg
+        resources/icons/fx_cat_color_light.svg
+        resources/icons/fx_cat_drawing_edge.svg
+        resources/icons/fx_cat_blur.svg
+        resources/icons/fx_cat_distortion.svg
+        resources/icons/fx_cat_procedural.svg
+        resources/icons/fx_cat_3d.svg
+        resources/icons/fx_cat_move_transform.svg
+        resources/icons/fx_cat_repeat.svg
+        resources/icons/fx_cat_matte_mask.svg
+        resources/icons/fx_cat_opacity.svg
+        resources/icons/fx_cat_text.svg
+        resources/icons/fx_cat_other.svg
 )
 
 target_compile_definitions(cernia PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)

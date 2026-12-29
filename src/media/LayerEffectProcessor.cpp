@@ -1,5 +1,14 @@
 #include "media/LayerEffectProcessor.h"
 
+#include <QBrush>
+#include <QColor>
+#include <QLinearGradient>
+#include <QPainter>
+#include <QPen>
+#include <QPointF>
+#include <QRadialGradient>
+#include <QtMath>
+
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -202,26 +211,585 @@ void tiles(QImage& image, double crop, bool mirror) {
     image = std::move(out);
 }
 
+void exposureGamma(QImage& image, double exposure, double gamma) {
+    const double gain = std::pow(2.0, std::clamp(exposure, -2.0, 2.0));
+    const double invGamma = 1.0 / std::clamp(gamma, 0.05, 4.0);
+    uchar lut[256];
+    for (int i = 0; i < 256; ++i) {
+        const double linear = std::clamp(static_cast<double>(i) / 255.0 * gain, 0.0, 1.0);
+        lut[i] = static_cast<uchar>(std::lround(std::pow(linear, invGamma) * 255.0));
+    }
+    for (int y = 0; y < image.height(); ++y) {
+        uchar* pixels = image.scanLine(y);
+        for (int x = 0; x < image.width(); ++x) {
+            uchar* p = pixels + x * 4;
+            p[0] = lut[p[0]];
+            p[1] = lut[p[1]];
+            p[2] = lut[p[2]];
+        }
+    }
+}
+
+void invertColor(QImage& image, double strength, bool preserveLuma) {
+    const double alpha = std::clamp(strength, 0.0, 1.0);
+    for (int y = 0; y < image.height(); ++y) {
+        uchar* pixels = image.scanLine(y);
+        for (int x = 0; x < image.width(); ++x) {
+            uchar* p = pixels + x * 4;
+            if (p[3] == 0) continue;
+            const double r = p[0] / 255.0;
+            const double g = p[1] / 255.0;
+            const double b = p[2] / 255.0;
+            double ir = 1.0 - r;
+            double ig = 1.0 - g;
+            double ib = 1.0 - b;
+            if (preserveLuma) {
+                const double luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+                const double invLuma = 0.2126 * ir + 0.7152 * ig + 0.0722 * ib;
+                const double shift = luma - invLuma;
+                ir = std::clamp(ir + shift, 0.0, 1.0);
+                ig = std::clamp(ig + shift, 0.0, 1.0);
+                ib = std::clamp(ib + shift, 0.0, 1.0);
+            }
+            p[0] = static_cast<uchar>(std::lround(std::clamp(r + (ir - r) * alpha, 0.0, 1.0) * 255.0));
+            p[1] = static_cast<uchar>(std::lround(std::clamp(g + (ig - g) * alpha, 0.0, 1.0) * 255.0));
+            p[2] = static_cast<uchar>(std::lround(std::clamp(b + (ib - b) * alpha, 0.0, 1.0) * 255.0));
+        }
+    }
+}
+
+void edgeGlow(QImage& image, double strength, double threshold) {
+    const int width = image.width();
+    const int height = image.height();
+    if (width < 3 || height < 3) return;
+    std::vector<double> luma(static_cast<size_t>(width) * static_cast<size_t>(height));
+    for (int y = 0; y < height; ++y) {
+        const uchar* pixels = image.constScanLine(y);
+        for (int x = 0; x < width; ++x) {
+            const uchar* p = pixels + x * 4;
+            luma[static_cast<size_t>(y) * width + x] =
+                (0.2126 * p[0] + 0.7152 * p[1] + 0.0722 * p[2]) / 255.0;
+        }
+    }
+    const auto sample = [&](int x, int y) {
+        return luma[static_cast<size_t>(std::clamp(y, 0, height - 1)) * width +
+                    std::clamp(x, 0, width - 1)];
+    };
+    const double thresh = std::clamp(threshold, 0.0, 1.0);
+    for (int y = 0; y < height; ++y) {
+        uchar* pixels = image.scanLine(y);
+        for (int x = 0; x < width; ++x) {
+            const double gx = -sample(x - 1, y - 1) - 2.0 * sample(x - 1, y) - sample(x - 1, y + 1)
+                + sample(x + 1, y - 1) + 2.0 * sample(x + 1, y) + sample(x + 1, y + 1);
+            const double gy = -sample(x - 1, y - 1) - 2.0 * sample(x, y - 1) - sample(x + 1, y - 1)
+                + sample(x - 1, y + 1) + 2.0 * sample(x, y + 1) + sample(x + 1, y + 1);
+            const double magnitude = std::hypot(gx, gy) / 4.0;
+            if (magnitude <= thresh) continue;
+            const double amount = std::clamp(
+                (magnitude - thresh) / std::max(0.05, 1.0 - thresh) * strength, 0.0, 1.0);
+            uchar* p = pixels + x * 4;
+            for (int c = 0; c < 3; ++c) {
+                p[c] = static_cast<uchar>(std::lround(p[c] + (255 - p[c]) * amount));
+            }
+        }
+    }
+}
+
+void directionalBlur(QImage& image, double length, double angleDeg, double scale) {
+    const double radius = std::clamp(length, 0.0, 40.0) * scale;
+    const double rad = qDegreesToRadians(angleDeg);
+    const double dx = std::cos(rad) * radius;
+    const double dy = std::sin(rad) * radius;
+    const int width = image.width();
+    const int height = image.height();
+    QImage out(image.size(), image.format());
+    for (int y = 0; y < height; ++y) {
+        uchar* dst = out.scanLine(y);
+        for (int x = 0; x < width; ++x) {
+            int sum[4] = { 0, 0, 0, 0 };
+            for (int tap = 0; tap < 9; ++tap) {
+                const double t = (tap - 4) / 4.0;
+                const int sx = std::clamp(static_cast<int>(std::lround(x + dx * t)), 0, width - 1);
+                const int sy = std::clamp(static_cast<int>(std::lround(y + dy * t)), 0, height - 1);
+                const uchar* src = image.constScanLine(sy) + sx * 4;
+                for (int c = 0; c < 4; ++c) sum[c] += src[c];
+            }
+            uchar* p = dst + x * 4;
+            for (int c = 0; c < 4; ++c) p[c] = static_cast<uchar>(sum[c] / 9);
+        }
+    }
+    image = std::move(out);
+}
+
+void waveWarp(QImage& image, double amplitude, double frequency, double scale) {
+    const int width = image.width();
+    const int height = image.height();
+    const double amp = std::clamp(amplitude, 0.0, 60.0) * scale;
+    const double freq = std::clamp(frequency, 0.0, 24.0);
+    QImage out(image.size(), image.format());
+    for (int y = 0; y < height; ++y) {
+        const double dx = amp * std::sin(2.0 * 3.14159265358979323846 * freq * static_cast<double>(y) / std::max(1, height));
+        uchar* dst = out.scanLine(y);
+        for (int x = 0; x < width; ++x) {
+            const int sx = std::clamp(static_cast<int>(std::lround(x + dx)), 0, width - 1);
+            const uchar* src = image.constScanLine(y) + sx * 4;
+            uchar* p = dst + x * 4;
+            for (int c = 0; c < 4; ++c) p[c] = src[c];
+        }
+    }
+    image = std::move(out);
+}
+
+void pinchBulge(QImage& image, double strength, double radius) {
+    const int width = image.width();
+    const int height = image.height();
+    const double cx = (width - 1) * 0.5;
+    const double cy = (height - 1) * 0.5;
+    const double maxR = std::max(1.0, 0.5 * std::min(width, height));
+    const double radiusPx = maxR * std::clamp(radius, 0.05, 1.0);
+    QImage out(image.size(), image.format());
+    for (int y = 0; y < height; ++y) {
+        uchar* dst = out.scanLine(y);
+        for (int x = 0; x < width; ++x) {
+            const double ox = x - cx;
+            const double oy = y - cy;
+            const double dist = std::hypot(ox, oy);
+            double sx = x;
+            double sy = y;
+            if (dist < radiusPx && dist > 0.0) {
+                const double t = dist / radiusPx;
+                const double warp = 1.0 - strength * (1.0 - t * t);
+                sx = cx + ox * warp;
+                sy = cy + oy * warp;
+            }
+            const int px = std::clamp(static_cast<int>(std::lround(sx)), 0, width - 1);
+            const int py = std::clamp(static_cast<int>(std::lround(sy)), 0, height - 1);
+            const uchar* src = image.constScanLine(py) + px * 4;
+            uchar* p = dst + x * 4;
+            for (int c = 0; c < 4; ++c) p[c] = src[c];
+        }
+    }
+    image = std::move(out);
+}
+
+uint32_t grainHash(uint32_t x, uint32_t y, uint32_t seed) {
+    uint32_t h = x * 374761393u + y * 668265263u + seed * 2147483647u;
+    h = (h ^ (h >> 13)) * 1274126177u;
+    return h ^ (h >> 16);
+}
+
+void noiseGrain(QImage& image, double amount, bool monochrome) {
+    const double amp = std::clamp(amount, 0.0, 1.0) * 255.0;
+    if (amp <= 0.0) return;
+    for (int y = 0; y < image.height(); ++y) {
+        uchar* pixels = image.scanLine(y);
+        for (int x = 0; x < image.width(); ++x) {
+            uchar* p = pixels + x * 4;
+            if (p[3] == 0) continue;
+            if (monochrome) {
+                const double n = ((grainHash(static_cast<uint32_t>(x), static_cast<uint32_t>(y), 1) & 0xffffu) / 65535.0 * 2.0 - 1.0) * amp;
+                for (int c = 0; c < 3; ++c) {
+                    p[c] = static_cast<uchar>(std::clamp(std::lround(p[c] + n), 0L, 255L));
+                }
+            } else {
+                for (int c = 0; c < 3; ++c) {
+                    const double n = ((grainHash(static_cast<uint32_t>(x), static_cast<uint32_t>(y), static_cast<uint32_t>(c + 2)) & 0xffffu) / 65535.0 * 2.0 - 1.0) * amp;
+                    p[c] = static_cast<uchar>(std::clamp(std::lround(p[c] + n), 0L, 255L));
+                }
+            }
+        }
+    }
+}
+
+void perspectiveTilt(QImage& image, double tiltX, double tiltY) {
+    const int width = image.width();
+    const int height = image.height();
+    QImage out(image.size(), image.format());
+    out.fill(Qt::transparent);
+    for (int y = 0; y < height; ++y) {
+        const double v = (y + 0.5) / height * 2.0 - 1.0;
+        uchar* dst = out.scanLine(y);
+        for (int x = 0; x < width; ++x) {
+            const double u = (x + 0.5) / width * 2.0 - 1.0;
+            const double denomX = 1.0 + tiltX * v;
+            const double denomY = 1.0 + tiltY * u;
+            if (std::abs(denomX) < 0.15 || std::abs(denomY) < 0.15) continue;
+            const double sx = (u / denomX + 1.0) * 0.5 * width - 0.5;
+            const double sy = (v / denomY + 1.0) * 0.5 * height - 0.5;
+            if (sx < 0.0 || sy < 0.0 || sx >= width - 0.5 || sy >= height - 0.5) continue;
+            const int px = std::clamp(static_cast<int>(std::lround(sx)), 0, width - 1);
+            const int py = std::clamp(static_cast<int>(std::lround(sy)), 0, height - 1);
+            const uchar* src = image.constScanLine(py) + px * 4;
+            uchar* p = dst + x * 4;
+            for (int c = 0; c < 4; ++c) p[c] = src[c];
+        }
+    }
+    image = std::move(out);
+}
+
+void oscillateShift(QImage& image, double shiftX, double shiftY) {
+    const int width = image.width();
+    const int height = image.height();
+    const int dx = static_cast<int>(std::lround(shiftX));
+    const int dy = static_cast<int>(std::lround(shiftY));
+    QImage out(image.size(), image.format());
+    for (int y = 0; y < height; ++y) {
+        const int sy = ((y - dy) % height + height) % height;
+        const uchar* src = image.constScanLine(sy);
+        uchar* dst = out.scanLine(y);
+        for (int x = 0; x < width; ++x) {
+            const int sx = ((x - dx) % width + width) % width;
+            const uchar* p = src + sx * 4;
+            uchar* t = dst + x * 4;
+            for (int c = 0; c < 4; ++c) t[c] = p[c];
+        }
+    }
+    image = std::move(out);
+}
+
+void mirrorRepeat(QImage& image, bool mirrorH, bool mirrorV) {
+    const int width = image.width();
+    const int height = image.height();
+    if (!mirrorH && !mirrorV) return;
+    QImage out(image.size(), image.format());
+    for (int y = 0; y < height; ++y) {
+        const int sy = (mirrorV && y >= height / 2) ? height - 1 - y : y;
+        const uchar* src = image.constScanLine(sy);
+        uchar* dst = out.scanLine(y);
+        for (int x = 0; x < width; ++x) {
+            const int sx = (mirrorH && x >= width / 2) ? width - 1 - x : x;
+            const uchar* p = src + sx * 4;
+            uchar* t = dst + x * 4;
+            for (int c = 0; c < 4; ++c) t[c] = p[c];
+        }
+    }
+    image = std::move(out);
+}
+
+void chromaKey(QImage& image, double targetHue, double tolerance) {
+    const double tol = std::clamp(tolerance, 0.0, 1.0);
+    if (tol <= 0.0) return;
+    const double inner = tol * 0.65;
+    for (int y = 0; y < image.height(); ++y) {
+        uchar* pixels = image.scanLine(y);
+        for (int x = 0; x < image.width(); ++x) {
+            uchar* p = pixels + x * 4;
+            if (p[3] == 0) continue;
+            double h = 0.0;
+            double s = 0.0;
+            double v = 0.0;
+            rgbToHsv(p[0] / 255.0, p[1] / 255.0, p[2] / 255.0, h, s, v);
+            if (s < 0.08) continue;
+            double hueDist = std::abs(h - targetHue);
+            if (hueDist > 180.0) hueDist = 360.0 - hueDist;
+            const double d = hueDist / 360.0;
+            if (d >= tol) continue;
+            const double factor = d <= inner ? 0.0 : std::clamp((d - inner) / (tol - inner), 0.0, 1.0);
+            p[3] = static_cast<uchar>(std::lround(p[3] * factor));
+        }
+    }
+}
+
+void alphaFade(QImage& image, double opacity, double lumaKey) {
+    const double op = std::clamp(opacity, 0.0, 1.0);
+    const double key = std::clamp(lumaKey, 0.0, 1.0);
+    for (int y = 0; y < image.height(); ++y) {
+        uchar* pixels = image.scanLine(y);
+        for (int x = 0; x < image.width(); ++x) {
+            uchar* p = pixels + x * 4;
+            const double luma = (0.2126 * p[0] + 0.7152 * p[1] + 0.0722 * p[2]) / 255.0;
+            const double factor = op * (1.0 - key * luma);
+            p[3] = static_cast<uchar>(std::lround(std::clamp(p[3] * factor, 0.0, 255.0)));
+        }
+    }
+}
+
+void outlineHighlight(QImage& image, double strength, double width, double scale) {
+    const int w = image.width();
+    const int h = image.height();
+    const int radius = std::max(1, static_cast<int>(std::lround(std::clamp(width, 1.0, 10.0) * scale)));
+    const double alpha = std::clamp(strength, 0.0, 1.0);
+    QImage source = image;
+    const auto alphaAt = [&](int x, int y) -> int {
+        if (x < 0 || y < 0 || x >= w || y >= h) return 0;
+        return source.constScanLine(y)[x * 4 + 3];
+    };
+    for (int y = 0; y < h; ++y) {
+        uchar* pixels = image.scanLine(y);
+        for (int x = 0; x < w; ++x) {
+            const int a = alphaAt(x, y);
+            const bool opaqueEdge = a > 128 && (
+                alphaAt(x - radius, y) < 128 || alphaAt(x + radius, y) < 128 ||
+                alphaAt(x, y - radius) < 128 || alphaAt(x, y + radius) < 128);
+            const bool transparentEdge = a <= 128 && (
+                alphaAt(x - radius, y) > 128 || alphaAt(x + radius, y) > 128 ||
+                alphaAt(x, y - radius) > 128 || alphaAt(x, y + radius) > 128);
+            if (!opaqueEdge && !transparentEdge) continue;
+            uchar* p = pixels + x * 4;
+            if (opaqueEdge) {
+                for (int c = 0; c < 3; ++c) {
+                    p[c] = static_cast<uchar>(std::lround(p[c] + (255 - p[c]) * alpha));
+                }
+            } else {
+                p[0] = 255;
+                p[1] = 255;
+                p[2] = 255;
+                p[3] = static_cast<uchar>(std::max(a, static_cast<int>(std::lround(alpha * 255.0))));
+            }
+        }
+    }
+}
+
+void pixelate(QImage& image, double blockSize, double mix, double scale) {
+    const int width = image.width();
+    const int height = image.height();
+    const int block = std::max(1, static_cast<int>(std::lround(std::clamp(blockSize, 1.0, 128.0) * scale)));
+    const double blend = std::clamp(mix, 0.0, 1.0);
+    if (blend <= 0.0) return;
+    QImage out = image;
+    for (int by = 0; by < height; by += block) {
+        const int yEnd = std::min(height, by + block);
+        for (int bx = 0; bx < width; bx += block) {
+            const int xEnd = std::min(width, bx + block);
+            long long sum[4] = { 0, 0, 0, 0 };
+            int count = 0;
+            for (int y = by; y < yEnd; ++y) {
+                const uchar* src = image.constScanLine(y);
+                for (int x = bx; x < xEnd; ++x) {
+                    const uchar* p = src + x * 4;
+                    for (int c = 0; c < 4; ++c) sum[c] += p[c];
+                    ++count;
+                }
+            }
+            if (count == 0) continue;
+            const double avg[4] = {
+                static_cast<double>(sum[0]) / count,
+                static_cast<double>(sum[1]) / count,
+                static_cast<double>(sum[2]) / count,
+                static_cast<double>(sum[3]) / count
+            };
+            for (int y = by; y < yEnd; ++y) {
+                const uchar* src = image.constScanLine(y);
+                uchar* dst = out.scanLine(y);
+                for (int x = bx; x < xEnd; ++x) {
+                    const uchar* p = src + x * 4;
+                    uchar* t = dst + x * 4;
+                    for (int c = 0; c < 4; ++c) {
+                        t[c] = static_cast<uchar>(std::lround(p[c] + (avg[c] - p[c]) * blend));
+                    }
+                }
+            }
+        }
+    }
+    image = std::move(out);
+}
+
+void rgbSplit(QImage& image, double shift, double angleDeg, double scale) {
+    const double dist = std::clamp(shift, 0.0, 40.0) * scale;
+    const double rad = qDegreesToRadians(angleDeg);
+    const int dx = static_cast<int>(std::lround(std::cos(rad) * dist));
+    const int dy = static_cast<int>(std::lround(std::sin(rad) * dist));
+    if (dx == 0 && dy == 0) return;
+    const int width = image.width();
+    const int height = image.height();
+    QImage out(image.size(), image.format());
+    const auto sample = [&](int x, int y, int channel) -> uchar {
+        x = std::clamp(x, 0, width - 1);
+        y = std::clamp(y, 0, height - 1);
+        return image.constScanLine(y)[x * 4 + channel];
+    };
+    for (int y = 0; y < height; ++y) {
+        uchar* dst = out.scanLine(y);
+        for (int x = 0; x < width; ++x) {
+            uchar* p = dst + x * 4;
+            p[0] = sample(x - dx, y - dy, 0);
+            p[1] = sample(x, y, 1);
+            p[2] = sample(x + dx, y + dy, 2);
+            p[3] = sample(x, y, 3);
+        }
+    }
+    image = std::move(out);
+}
+
+void posterize(QImage& image, double levels, double mix) {
+    const int count = std::clamp(static_cast<int>(std::lround(levels)), 2, 16);
+    const double steps = count - 1;
+    const double blend = std::clamp(mix, 0.0, 1.0);
+    uchar lut[256];
+    for (int i = 0; i < 256; ++i) {
+        const double q = std::round(static_cast<double>(i) / 255.0 * steps) / steps * 255.0;
+        lut[i] = static_cast<uchar>(std::lround(std::clamp(q, 0.0, 255.0)));
+    }
+    for (int y = 0; y < image.height(); ++y) {
+        uchar* pixels = image.scanLine(y);
+        for (int x = 0; x < image.width(); ++x) {
+            uchar* p = pixels + x * 4;
+            for (int c = 0; c < 3; ++c) {
+                const double q = lut[p[c]];
+                p[c] = static_cast<uchar>(std::lround(p[c] + (q - p[c]) * blend));
+            }
+        }
+    }
+}
+
+}
+
+const std::vector<EffectCategoryMeta>& allEffectCategories() {
+    static const std::vector<EffectCategoryMeta> categories = {
+        { QStringLiteral("color_light"), QStringLiteral("Color & Light"),
+          QStringLiteral("Exposure tone and color inversion"), QStringLiteral("qrc:/qt/qml/Cernia/resources/icons/fx_cat_color_light.svg") },
+        { QStringLiteral("drawing_edge"), QStringLiteral("Drawing & Edge"),
+          QStringLiteral("Edge detection and glowing contours"), QStringLiteral("qrc:/qt/qml/Cernia/resources/icons/fx_cat_drawing_edge.svg") },
+        { QStringLiteral("blur"), QStringLiteral("Blur"),
+          QStringLiteral("Soft Gaussian and directional blur"), QStringLiteral("qrc:/qt/qml/Cernia/resources/icons/fx_cat_blur.svg") },
+        { QStringLiteral("distortion"), QStringLiteral("Distortion / Warp"),
+          QStringLiteral("Tiles wave and radial warps"), QStringLiteral("qrc:/qt/qml/Cernia/resources/icons/fx_cat_distortion.svg") },
+        { QStringLiteral("procedural"), QStringLiteral("Procedural"),
+          QStringLiteral("Generated grain and pattern noise"), QStringLiteral("qrc:/qt/qml/Cernia/resources/icons/fx_cat_procedural.svg") },
+        { QStringLiteral("3d"), QStringLiteral("3D"),
+          QStringLiteral("Perspective tilt and depth warp"), QStringLiteral("qrc:/qt/qml/Cernia/resources/icons/fx_cat_3d.svg") },
+        { QStringLiteral("move_transform"), QStringLiteral("Move / Transform"),
+          QStringLiteral("Shift and offset transforms"), QStringLiteral("qrc:/qt/qml/Cernia/resources/icons/fx_cat_move_transform.svg") },
+        { QStringLiteral("repeat"), QStringLiteral("Repeat"),
+          QStringLiteral("Mirror and kaleidoscope repeats"), QStringLiteral("qrc:/qt/qml/Cernia/resources/icons/fx_cat_repeat.svg") },
+        { QStringLiteral("matte_mask"), QStringLiteral("Matte / Mask / Key"),
+          QStringLiteral("Vignette mattes and chroma key"), QStringLiteral("qrc:/qt/qml/Cernia/resources/icons/fx_cat_matte_mask.svg") },
+        { QStringLiteral("opacity"), QStringLiteral("Opacity / Visibility"),
+          QStringLiteral("Alpha fade and luma key"), QStringLiteral("qrc:/qt/qml/Cernia/resources/icons/fx_cat_opacity.svg") },
+        { QStringLiteral("text"), QStringLiteral("Text"),
+          QStringLiteral("Typography outline highlight"), QStringLiteral("qrc:/qt/qml/Cernia/resources/icons/fx_cat_text.svg") },
+        { QStringLiteral("other"), QStringLiteral("Other"),
+          QStringLiteral("Pixelate RGB split and posterize"), QStringLiteral("qrc:/qt/qml/Cernia/resources/icons/fx_cat_other.svg") }
+    };
+    return categories;
+}
+
+const std::vector<EffectMeta>& allEffectCatalog() {
+    const auto p = [](const QString& label,
+                      double minVal,
+                      double maxVal,
+                      double defaultVal,
+                      double stepSize = 0.0,
+                      double displayMultiplier = 1.0,
+                      int decimals = 0,
+                      const QString& suffix = {},
+                      bool centeredZero = false,
+                      bool isToggle = false) {
+        EffectParamMeta meta;
+        meta.label = label;
+        meta.minVal = minVal;
+        meta.maxVal = maxVal;
+        meta.defaultVal = defaultVal;
+        meta.stepSize = stepSize;
+        meta.displayMultiplier = displayMultiplier;
+        meta.decimals = decimals;
+        meta.suffix = suffix;
+        meta.centeredZero = centeredZero;
+        meta.isToggle = isToggle;
+        return meta;
+    };
+    static const std::vector<EffectMeta> catalog = {
+        { QStringLiteral("brightness_contrast"), QStringLiteral("Brightness / Contrast"),
+          QStringLiteral("color_light"), QStringLiteral("Adjust brightness and contrast"),
+          p(QStringLiteral("Brightness"), -1.0, 1.0, 0.0, 0.0, 100.0, 0, QStringLiteral("%"), true),
+          true, p(QStringLiteral("Contrast"), -1.0, 1.0, 0.0, 0.0, 100.0, 0, QStringLiteral("%"), true) },
+        { QStringLiteral("hue_saturation"), QStringLiteral("Hue / Saturation"),
+          QStringLiteral("color_light"), QStringLiteral("Rotate hue and boost saturation"),
+          p(QStringLiteral("Hue"), -180.0, 180.0, 0.0, 0.0, 1.0, 0, QStringLiteral("\u00B0"), true),
+          true, p(QStringLiteral("Saturation"), -1.0, 1.0, 0.0, 0.0, 100.0, 0, QStringLiteral("%"), true) },
+        { QStringLiteral("exposure_gamma"), QStringLiteral("Exposure / Gamma"),
+          QStringLiteral("color_light"), QStringLiteral("Photographic exposure and gamma curve"),
+          p(QStringLiteral("Exposure"), -2.0, 2.0, 0.4, 0.0, 1.0, 2, QStringLiteral(" EV"), true),
+          true, p(QStringLiteral("Gamma"), 0.2, 3.0, 1.0, 0.0, 1.0, 2) },
+        { QStringLiteral("invert_color"), QStringLiteral("Invert Color"),
+          QStringLiteral("color_light"), QStringLiteral("Invert colors with luma preservation"),
+          p(QStringLiteral("Strength"), 0.0, 1.0, 1.0, 0.0, 100.0, 0, QStringLiteral("%")),
+          true, p(QStringLiteral("Preserve Luma"), 0.0, 1.0, 0.0, 1.0, 100.0, 0, {}, false, true) },
+        { QStringLiteral("edge_glow"), QStringLiteral("Edge Glow"),
+          QStringLiteral("drawing_edge"), QStringLiteral("Detect edges and blend a bright glow"),
+          p(QStringLiteral("Strength"), 0.0, 2.0, 1.0, 0.0, 100.0, 0, QStringLiteral("%")),
+          true, p(QStringLiteral("Threshold"), 0.0, 1.0, 0.2, 0.0, 100.0, 0, QStringLiteral("%")) },
+        { QStringLiteral("gaussian_blur"), QStringLiteral("Gaussian Blur"),
+          QStringLiteral("blur"), QStringLiteral("Soft blur with adjustable radius"),
+          p(QStringLiteral("Radius"), 0.0, 40.0, 8.0, 0.0, 1.0, 0, QStringLiteral("px")),
+          false, {} },
+        { QStringLiteral("directional_blur"), QStringLiteral("Directional Blur"),
+          QStringLiteral("blur"), QStringLiteral("Streak blur along a chosen angle"),
+          p(QStringLiteral("Length"), 0.0, 40.0, 12.0, 0.0, 1.0, 0, QStringLiteral("px")),
+          true, p(QStringLiteral("Angle"), 0.0, 360.0, 0.0, 0.0, 1.0, 0, QStringLiteral("\u00B0")) },
+        { QStringLiteral("tiles"), QStringLiteral("Tiles / Mirror"),
+          QStringLiteral("distortion"), QStringLiteral("Tile and mirror the frame crop"),
+          p(QStringLiteral("Crop"), 1.0, 4.0, 1.5, 0.0, 1.0, 2, QStringLiteral("x")),
+          true, p(QStringLiteral("Mirror"), 0.0, 1.0, 1.0, 1.0, 100.0, 0, {}, false, true) },
+        { QStringLiteral("wave_warp"), QStringLiteral("Wave Warp"),
+          QStringLiteral("distortion"), QStringLiteral("Sinusoidal horizontal wave displacement"),
+          p(QStringLiteral("Amplitude"), 0.0, 60.0, 16.0, 0.0, 1.0, 0, QStringLiteral("px")),
+          true, p(QStringLiteral("Frequency"), 1.0, 20.0, 4.0, 0.0, 1.0, 1) },
+        { QStringLiteral("pinch_bulge"), QStringLiteral("Pinch / Bulge"),
+          QStringLiteral("distortion"), QStringLiteral("Radial bulge or pinch warp"),
+          p(QStringLiteral("Strength"), -1.0, 1.0, 0.45, 0.0, 100.0, 0, QStringLiteral("%"), true),
+          true, p(QStringLiteral("Radius"), 0.1, 1.0, 0.7, 0.0, 100.0, 0, QStringLiteral("%")) },
+        { QStringLiteral("noise_grain"), QStringLiteral("Noise Grain"),
+          QStringLiteral("procedural"), QStringLiteral("Deterministic film grain noise"),
+          p(QStringLiteral("Amount"), 0.0, 1.0, 0.25, 0.0, 100.0, 0, QStringLiteral("%")),
+          true, p(QStringLiteral("Monochrome"), 0.0, 1.0, 1.0, 1.0, 100.0, 0, {}, false, true) },
+        { QStringLiteral("perspective_tilt"), QStringLiteral("Perspective Tilt"),
+          QStringLiteral("3d"), QStringLiteral("Trapezoid perspective warp"),
+          p(QStringLiteral("Tilt X"), -1.0, 1.0, 0.35, 0.0, 100.0, 0, QStringLiteral("%"), true),
+          true, p(QStringLiteral("Tilt Y"), -1.0, 1.0, 0.0, 0.0, 100.0, 0, QStringLiteral("%"), true) },
+        { QStringLiteral("oscillate_shift"), QStringLiteral("Oscillate Shift"),
+          QStringLiteral("move_transform"), QStringLiteral("Offset pixels with wrapping"),
+          p(QStringLiteral("Shift X"), -200.0, 200.0, 24.0, 0.0, 1.0, 0, QStringLiteral("px"), true),
+          true, p(QStringLiteral("Shift Y"), -200.0, 200.0, 0.0, 0.0, 1.0, 0, QStringLiteral("px"), true) },
+        { QStringLiteral("mirror_repeat"), QStringLiteral("Mirror Repeat"),
+          QStringLiteral("repeat"), QStringLiteral("Kaleidoscope half mirror repeat"),
+          p(QStringLiteral("Mirror H"), 0.0, 1.0, 1.0, 1.0, 100.0, 0, {}, false, true),
+          true, p(QStringLiteral("Mirror V"), 0.0, 1.0, 0.0, 1.0, 100.0, 0, {}, false, true) },
+        { QStringLiteral("vignette"), QStringLiteral("Vignette"),
+          QStringLiteral("matte_mask"), QStringLiteral("Darken the frame edges"),
+          p(QStringLiteral("Size"), 0.1, 1.0, 0.65, 0.0, 100.0, 0, QStringLiteral("%")),
+          true, p(QStringLiteral("Strength"), 0.0, 1.0, 0.5, 0.0, 100.0, 0, QStringLiteral("%")) },
+        { QStringLiteral("chroma_key"), QStringLiteral("Chroma Key"),
+          QStringLiteral("matte_mask"), QStringLiteral("Key out a target hue with soft edge"),
+          p(QStringLiteral("Target Hue"), 0.0, 360.0, 120.0, 0.0, 1.0, 0, QStringLiteral("\u00B0")),
+          true, p(QStringLiteral("Tolerance"), 0.05, 0.6, 0.22, 0.0, 100.0, 0, QStringLiteral("%")) },
+        { QStringLiteral("alpha_fade"), QStringLiteral("Alpha Fade"),
+          QStringLiteral("opacity"), QStringLiteral("Scale opacity and key by luminance"),
+          p(QStringLiteral("Opacity"), 0.0, 1.0, 0.5, 0.0, 100.0, 0, QStringLiteral("%")),
+          true, p(QStringLiteral("Luma Key"), 0.0, 1.0, 0.0, 0.0, 100.0, 0, QStringLiteral("%")) },
+        { QStringLiteral("outline_highlight"), QStringLiteral("Outline Highlight"),
+          QStringLiteral("text"), QStringLiteral("Add a crisp highlight on alpha contours"),
+          p(QStringLiteral("Strength"), 0.0, 1.0, 0.75, 0.0, 100.0, 0, QStringLiteral("%")),
+          true, p(QStringLiteral("Width"), 1.0, 10.0, 3.0, 0.0, 1.0, 0, QStringLiteral("px")) },
+        { QStringLiteral("pixelate"), QStringLiteral("Pixelate"),
+          QStringLiteral("other"), QStringLiteral("Average pixels into square blocks"),
+          p(QStringLiteral("Block Size"), 2.0, 64.0, 12.0, 0.0, 1.0, 0, QStringLiteral("px")),
+          true, p(QStringLiteral("Mix"), 0.0, 1.0, 1.0, 0.0, 100.0, 0, QStringLiteral("%")) },
+        { QStringLiteral("rgb_split"), QStringLiteral("RGB Split"),
+          QStringLiteral("other"), QStringLiteral("Chromatic aberration channel offset"),
+          p(QStringLiteral("Shift"), 0.0, 40.0, 8.0, 0.0, 1.0, 0, QStringLiteral("px")),
+          true, p(QStringLiteral("Angle"), 0.0, 360.0, 0.0, 0.0, 1.0, 0, QStringLiteral("\u00B0")) },
+        { QStringLiteral("posterize"), QStringLiteral("Posterize"),
+          QStringLiteral("other"), QStringLiteral("Reduce color levels for banding"),
+          p(QStringLiteral("Levels"), 2.0, 16.0, 5.0, 1.0, 1.0, 0),
+          true, p(QStringLiteral("Mix"), 0.0, 1.0, 1.0, 0.0, 100.0, 0, QStringLiteral("%")) }
+    };
+    return catalog;
+}
+
+const EffectMeta* findEffectMeta(const QString& type) {
+    for (const EffectMeta& meta : allEffectCatalog()) {
+        if (meta.type == type) return &meta;
+    }
+    return nullptr;
 }
 
 LayerEffect makeDefaultLayerEffect(int id, const QString& type) {
     LayerEffect effect{ id, type };
-    if (type == QStringLiteral("gaussian_blur")) {
-        effect.param1 = 8.0;
-        effect.param2 = 0.0;
-    } else if (type == QStringLiteral("brightness_contrast")) {
-        effect.param1 = 0.0;
-        effect.param2 = 0.0;
-    } else if (type == QStringLiteral("hue_saturation")) {
-        effect.param1 = 0.0;
-        effect.param2 = 0.0;
-    } else if (type == QStringLiteral("vignette")) {
-        effect.param1 = 0.65;
-        effect.param2 = 0.5;
-    } else if (type == QStringLiteral("tiles")) {
-        effect.param1 = 1.5;
-        effect.param2 = 1.0;
-    }
+    const EffectMeta* meta = findEffectMeta(type);
+    if (!meta) return effect;
+    effect.param1 = meta->param1.defaultVal;
+    effect.param2 = meta->hasParam2 ? meta->param2.defaultVal : 0.0;
     return effect;
 }
 
@@ -237,7 +805,9 @@ QImage applyLayerEffects(const QImage& input, const std::vector<LayerEffect>& ef
     QImage image = input.convertToFormat(QImage::Format_RGBA8888);
     double scale = 1.0;
     const bool hasBlur = std::any_of(effects.begin(), effects.end(), [](const LayerEffect& effect) {
-        return effect.enabled && effect.type == QStringLiteral("gaussian_blur");
+        return effect.enabled &&
+            (effect.type == QStringLiteral("gaussian_blur") ||
+             effect.type == QStringLiteral("directional_blur"));
     });
     if (previewDownscale && hasBlur && (image.width() > 960 || image.height() > 540)) {
         const int originalWidth = image.width();
@@ -268,9 +838,225 @@ QImage applyLayerEffects(const QImage& input, const std::vector<LayerEffect>& ef
         } else if (effect.type == QStringLiteral("tiles")) {
             const double crop = std::clamp(effect.param1, 1.0, 4.0);
             tiles(image, crop, effect.param2 >= 0.5);
+        } else if (effect.type == QStringLiteral("exposure_gamma")) {
+            exposureGamma(image, std::clamp(effect.param1, -2.0, 2.0), std::clamp(effect.param2, 0.2, 3.0));
+        } else if (effect.type == QStringLiteral("invert_color")) {
+            invertColor(image, std::clamp(effect.param1, 0.0, 1.0), effect.param2 >= 0.5);
+        } else if (effect.type == QStringLiteral("edge_glow")) {
+            edgeGlow(image, std::clamp(effect.param1, 0.0, 2.0), std::clamp(effect.param2, 0.0, 1.0));
+        } else if (effect.type == QStringLiteral("directional_blur")) {
+            directionalBlur(image, std::clamp(effect.param1, 0.0, 40.0), effect.param2, scale);
+        } else if (effect.type == QStringLiteral("wave_warp")) {
+            waveWarp(image, std::clamp(effect.param1, 0.0, 60.0), std::clamp(effect.param2, 1.0, 20.0), scale);
+        } else if (effect.type == QStringLiteral("pinch_bulge")) {
+            pinchBulge(image, std::clamp(effect.param1, -1.0, 1.0), std::clamp(effect.param2, 0.1, 1.0));
+        } else if (effect.type == QStringLiteral("noise_grain")) {
+            noiseGrain(image, std::clamp(effect.param1, 0.0, 1.0), effect.param2 >= 0.5);
+        } else if (effect.type == QStringLiteral("perspective_tilt")) {
+            perspectiveTilt(image, std::clamp(effect.param1, -1.0, 1.0), std::clamp(effect.param2, -1.0, 1.0));
+        } else if (effect.type == QStringLiteral("oscillate_shift")) {
+            oscillateShift(image, std::clamp(effect.param1, -200.0, 200.0), std::clamp(effect.param2, -200.0, 200.0));
+        } else if (effect.type == QStringLiteral("mirror_repeat")) {
+            mirrorRepeat(image, effect.param1 >= 0.5, effect.param2 >= 0.5);
+        } else if (effect.type == QStringLiteral("chroma_key")) {
+            chromaKey(image, effect.param1, std::clamp(effect.param2, 0.05, 0.6));
+        } else if (effect.type == QStringLiteral("alpha_fade")) {
+            alphaFade(image, std::clamp(effect.param1, 0.0, 1.0), std::clamp(effect.param2, 0.0, 1.0));
+        } else if (effect.type == QStringLiteral("outline_highlight")) {
+            outlineHighlight(image, std::clamp(effect.param1, 0.0, 1.0), std::clamp(effect.param2, 1.0, 10.0), scale);
+        } else if (effect.type == QStringLiteral("pixelate")) {
+            pixelate(image, std::clamp(effect.param1, 2.0, 64.0), std::clamp(effect.param2, 0.0, 1.0), scale);
+        } else if (effect.type == QStringLiteral("rgb_split")) {
+            rgbSplit(image, std::clamp(effect.param1, 0.0, 40.0), effect.param2, scale);
+        } else if (effect.type == QStringLiteral("posterize")) {
+            posterize(image, effect.param1, std::clamp(effect.param2, 0.0, 1.0));
         }
     }
     return image;
+}
+
+namespace {
+
+QBrush makeRasterGradient(
+    const QString& type,
+    const QRectF& rect,
+    const QString& color1,
+    const QString& color2,
+    double angle) {
+    const QColor c1(color1);
+    const QColor c2(color2);
+    if (type == QStringLiteral("radial")) {
+        QRadialGradient gradient(rect.center(), std::max(rect.width(), rect.height()) * 0.5);
+        gradient.setColorAt(0.0, c1);
+        gradient.setColorAt(1.0, c2);
+        return QBrush(gradient);
+    }
+    const double rad = qDegreesToRadians(angle);
+    const double dx = std::cos(rad);
+    const double dy = std::sin(rad);
+    const QPointF center = rect.center();
+    const double half = (std::abs(rect.width() * dx) + std::abs(rect.height() * dy)) * 0.5;
+    QLinearGradient gradient(
+        center.x() - dx * half,
+        center.y() - dy * half,
+        center.x() + dx * half,
+        center.y() + dy * half);
+    gradient.setColorAt(0.0, c1);
+    gradient.setColorAt(1.0, c2);
+    return QBrush(gradient);
+}
+
+}
+
+bool hasActiveRasterStyle(const LayerStyleSpec& style) {
+    return style.fillMode != QStringLiteral("default") ||
+        (style.strokeEnabled && style.strokeWidth > 0) ||
+        (style.borderEnabled && style.borderWidth > 0) ||
+        style.shadowEnabled;
+}
+
+StyledImageResult applyRasterLayerStyle(const QImage& input, const LayerStyleSpec& style) {
+    if (input.isNull() || !hasActiveRasterStyle(style)) {
+        return { input, 1.0 };
+    }
+
+    QImage base = input.convertToFormat(QImage::Format_RGBA8888_Premultiplied);
+    if (style.fillMode == QStringLiteral("none")) {
+        base.fill(Qt::transparent);
+    } else if (style.fillMode == QStringLiteral("solid")) {
+        QPainter p(&base);
+        p.setCompositionMode(QPainter::CompositionMode_SourceIn);
+        p.fillRect(base.rect(), QColor(style.fillColor));
+    } else if (style.fillMode == QStringLiteral("gradient")) {
+        QPainter p(&base);
+        p.setCompositionMode(QPainter::CompositionMode_SourceIn);
+        p.fillRect(
+            base.rect(),
+            makeRasterGradient(
+                style.fillGradientType,
+                QRectF(base.rect()),
+                style.fillColor,
+                style.fillColor2,
+                style.fillGradientAngle));
+    }
+
+    const int inW = base.width();
+    const int inH = base.height();
+    int reqPad = 0;
+    if (style.strokeEnabled && style.strokeStyle == QStringLiteral("offset_square")) {
+        reqPad = std::max(reqPad, std::max(6, style.strokeWidth) + style.strokeWidth + 4);
+    }
+    if (style.borderEnabled && style.borderAlign != QStringLiteral("inside")) {
+        reqPad = std::max(reqPad, style.borderWidth + 2);
+    }
+    if (style.shadowEnabled) {
+        const int shadowMargin =
+            std::clamp(style.shadowBlur, 0, 32) +
+            static_cast<int>(std::ceil(std::max(std::abs(style.shadowOffsetX), std::abs(style.shadowOffsetY)))) + 2;
+        reqPad = std::max(reqPad, shadowMargin);
+    }
+    reqPad = std::clamp(reqPad, 0, 96);
+
+    int outW = inW;
+    int outH = inH;
+    int padX = 0;
+    int padY = 0;
+    double scaleFactor = 1.0;
+    if (reqPad > 0) {
+        const double scale = 1.0 + (2.0 * reqPad) / std::max(1, std::min(inW, inH));
+        outW = static_cast<int>(std::lround(inW * scale));
+        outH = static_cast<int>(std::lround(inH * scale));
+        padX = (outW - inW) / 2;
+        padY = (outH - inH) / 2;
+        scaleFactor = static_cast<double>(outW) / static_cast<double>(inW);
+    }
+
+    QImage out(outW, outH, QImage::Format_RGBA8888_Premultiplied);
+    out.fill(Qt::transparent);
+    QPainter painter(&out);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+
+    if (style.shadowEnabled && style.shadowAlpha > 0.001) {
+        QImage mask(base.size(), QImage::Format_RGBA8888);
+        for (int y = 0; y < inH; ++y) {
+            const uchar* src = base.constScanLine(y);
+            uchar* dst = mask.scanLine(y);
+            for (int x = 0; x < inW; ++x) {
+                dst[x * 4 + 0] = 255;
+                dst[x * 4 + 1] = 255;
+                dst[x * 4 + 2] = 255;
+                dst[x * 4 + 3] = src[x * 4 + 3];
+            }
+        }
+        const int radius = std::clamp(style.shadowBlur, 0, 32);
+        if (radius > 0) gaussianBlur(mask, radius);
+        const QColor shadowColor(style.shadowColor);
+        const int effectiveAlpha = std::clamp(
+            static_cast<int>(std::lround(
+                shadowColor.alphaF() * std::clamp(style.shadowAlpha, 0.0, 1.0) * 255.0)),
+            0,
+            255);
+        QImage shadow(inW, inH, QImage::Format_RGBA8888_Premultiplied);
+        shadow.fill(Qt::transparent);
+        for (int y = 0; y < inH; ++y) {
+            const uchar* maskLine = mask.constScanLine(y);
+            uchar* dst = shadow.scanLine(y);
+            for (int x = 0; x < inW; ++x) {
+                const int a = (maskLine[x * 4 + 3] * effectiveAlpha) / 255;
+                dst[x * 4 + 0] = static_cast<uchar>((shadowColor.red() * a) / 255);
+                dst[x * 4 + 1] = static_cast<uchar>((shadowColor.green() * a) / 255);
+                dst[x * 4 + 2] = static_cast<uchar>((shadowColor.blue() * a) / 255);
+                dst[x * 4 + 3] = static_cast<uchar>(a);
+            }
+        }
+        painter.drawImage(
+            QPointF(padX + style.shadowOffsetX, padY + style.shadowOffsetY),
+            shadow);
+    }
+
+    painter.drawImage(padX, padY, base);
+
+    const QRectF contentRect(padX, padY, inW, inH);
+    if (style.strokeEnabled && style.strokeWidth > 0) {
+        const double sw = static_cast<double>(style.strokeWidth);
+        QPen pen(QColor(style.strokeColor), sw);
+        pen.setJoinStyle(Qt::MiterJoin);
+        if (style.strokeStyle == QStringLiteral("round")) {
+            pen.setCapStyle(Qt::RoundCap);
+            pen.setJoinStyle(Qt::RoundJoin);
+            const double radius = std::clamp(std::min(inW, inH) * 0.06, 6.0, 28.0);
+            painter.setPen(pen);
+            painter.setBrush(Qt::NoBrush);
+            painter.drawRoundedRect(contentRect.adjusted(sw * 0.5, sw * 0.5, -sw * 0.5, -sw * 0.5), radius, radius);
+        } else if (style.strokeStyle == QStringLiteral("offset_square")) {
+            const double gap = std::max(6.0, sw * 0.75) + sw * 0.5;
+            pen.setCapStyle(Qt::SquareCap);
+            painter.setPen(pen);
+            painter.setBrush(Qt::NoBrush);
+            painter.drawRect(contentRect.adjusted(-gap, -gap, gap, gap));
+        } else {
+            pen.setCapStyle(Qt::SquareCap);
+            painter.setPen(pen);
+            painter.setBrush(Qt::NoBrush);
+            painter.drawRect(contentRect.adjusted(sw * 0.5, sw * 0.5, -sw * 0.5, -sw * 0.5));
+        }
+    }
+
+    if (style.borderEnabled && style.borderWidth > 0) {
+        const double bw = static_cast<double>(style.borderWidth);
+        QPen pen(QColor(style.borderColor), bw, Qt::SolidLine, Qt::SquareCap, Qt::MiterJoin);
+        painter.setPen(pen);
+        painter.setBrush(Qt::NoBrush);
+        QRectF rect = contentRect;
+        if (style.borderAlign == QStringLiteral("inside")) {
+            rect = contentRect.adjusted(bw * 0.5, bw * 0.5, -bw * 0.5, -bw * 0.5);
+        } else if (style.borderAlign == QStringLiteral("outside")) {
+            rect = contentRect.adjusted(-bw * 0.5, -bw * 0.5, bw * 0.5, bw * 0.5);
+        }
+        painter.drawRect(rect);
+    }
+
+    return { out, scaleFactor };
 }
 
 }

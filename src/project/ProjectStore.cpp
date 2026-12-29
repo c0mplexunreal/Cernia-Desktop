@@ -148,7 +148,7 @@ QJsonObject serializeDocument(const ProjectDocument& doc) {
             cObj.insert(QStringLiteral("bgColor"), c.bgColor);
             cObj.insert(QStringLiteral("textAlign"), c.textAlign);
         }
-        if (c.isText || c.isShape) {
+        if (!c.isAudio) {
             cObj.insert(QStringLiteral("textColor"), c.textColor);
             cObj.insert(QStringLiteral("outlineColor"), c.outlineColor);
             cObj.insert(QStringLiteral("outlineWidth"), c.outlineWidth);
@@ -167,6 +167,10 @@ QJsonObject serializeDocument(const ProjectDocument& doc) {
         cObj.insert(QStringLiteral("rotationDeg"), c.rotationDeg);
         cObj.insert(QStringLiteral("pivotX"), c.pivotX);
         cObj.insert(QStringLiteral("pivotY"), c.pivotY);
+        cObj.insert(QStringLiteral("offsetZ"), c.offsetZ);
+        cObj.insert(QStringLiteral("skewX"), c.skewX);
+        cObj.insert(QStringLiteral("skewY"), c.skewY);
+        cObj.insert(QStringLiteral("speed"), c.speed);
         cObj.insert(QStringLiteral("flipH"), c.flipH);
         cObj.insert(QStringLiteral("flipV"), c.flipV);
         cObj.insert(QStringLiteral("fillEnabled"), c.fillEnabled);
@@ -176,6 +180,16 @@ QJsonObject serializeDocument(const ProjectDocument& doc) {
         cObj.insert(QStringLiteral("shadowBlur"), c.shadowBlur);
         cObj.insert(QStringLiteral("shadowOffsetX"), c.shadowOffsetX);
         cObj.insert(QStringLiteral("shadowOffsetY"), c.shadowOffsetY);
+        cObj.insert(QStringLiteral("fillMode"), c.fillMode);
+        cObj.insert(QStringLiteral("fillColor2"), c.fillColor2);
+        cObj.insert(QStringLiteral("fillGradientType"), c.fillGradientType);
+        cObj.insert(QStringLiteral("fillGradientAngle"), c.fillGradientAngle);
+        cObj.insert(QStringLiteral("strokeStyle"), c.strokeStyle);
+        cObj.insert(QStringLiteral("borderEnabled"), c.borderEnabled);
+        cObj.insert(QStringLiteral("borderColor"), c.borderColor);
+        cObj.insert(QStringLiteral("borderWidth"), c.borderWidth);
+        cObj.insert(QStringLiteral("borderAlign"), c.borderAlign);
+        cObj.insert(QStringLiteral("shadowAlpha"), c.shadowAlpha);
         cObj.insert(QStringLiteral("blendMode"), c.blendMode);
         cObj.insert(QStringLiteral("linkGroupId"), c.linkGroupId);
         cObj.insert(QStringLiteral("fadeInMs"), static_cast<double>(c.fadeInMs));
@@ -206,6 +220,12 @@ QJsonObject serializeDocument(const ProjectDocument& doc) {
                     kfObj.insert(QStringLiteral("y1"), kf.easeY1);
                     kfObj.insert(QStringLiteral("x2"), kf.easeX2);
                     kfObj.insert(QStringLiteral("y2"), kf.easeY2);
+                    if (kf.easeType != QLatin1String("bezier")) {
+                        kfObj.insert(QStringLiteral("et"), kf.easeType);
+                    }
+                    if (kf.easeParam1 != 3.0) kfObj.insert(QStringLiteral("ep1"), kf.easeParam1);
+                    if (kf.easeParam2 != 0.5) kfObj.insert(QStringLiteral("ep2"), kf.easeParam2);
+                    if (kf.easeReversed) kfObj.insert(QStringLiteral("er"), true);
                     trackArr.append(kfObj);
                 }
                 keyframesObj.insert(QString::fromStdString(entry.first), trackArr);
@@ -367,19 +387,16 @@ bool deserializeDocument(const QByteArray& bytes, const QString& projectDir, Pro
             ? std::clamp(cObj.value(QStringLiteral("scaleY")).toDouble(c.scale), 0.05, 8.0)
             : c.scale;
         c.scaleLinked = cObj.value(QStringLiteral("scaleLinked")).toBool(true);
-        c.rotationDeg = std::clamp(cObj.value(QStringLiteral("rotationDeg")).toDouble(0.0), -3600.0, 3600.0);
+        c.rotationDeg = std::clamp(cObj.value(QStringLiteral("rotationDeg")).toDouble(0.0), -36000.0, 36000.0);
         c.pivotX = std::clamp(cObj.value(QStringLiteral("pivotX")).toDouble(0.0), -4096.0, 4096.0);
         c.pivotY = std::clamp(cObj.value(QStringLiteral("pivotY")).toDouble(0.0), -4096.0, 4096.0);
+        c.offsetZ = std::clamp(cObj.value(QStringLiteral("offsetZ")).toDouble(0.0), -2000.0, 900.0);
+        c.skewX = std::clamp(cObj.value(QStringLiteral("skewX")).toDouble(0.0), -75.0, 75.0);
+        c.skewY = std::clamp(cObj.value(QStringLiteral("skewY")).toDouble(0.0), -75.0, 75.0);
+        c.speed = std::clamp(cObj.value(QStringLiteral("speed")).toDouble(1.0), 0.05, 4.0);
         c.flipH = cObj.value(QStringLiteral("flipH")).toBool(false);
         c.flipV = cObj.value(QStringLiteral("flipV")).toBool(false);
         c.fillEnabled = cObj.value(QStringLiteral("fillEnabled")).toBool(true);
-        c.strokeEnabled = cObj.value(QStringLiteral("strokeEnabled")).toBool(c.outlineWidth > 0);
-        c.shadowEnabled = cObj.value(QStringLiteral("shadowEnabled")).toBool(false);
-        c.shadowColor = cObj.value(QStringLiteral("shadowColor")).toString(QStringLiteral("#99000000"));
-        c.shadowBlur = std::clamp(cObj.value(QStringLiteral("shadowBlur")).toInt(12), 0, 32);
-        c.shadowOffsetX = std::clamp(cObj.value(QStringLiteral("shadowOffsetX")).toDouble(6.0), -4096.0, 4096.0);
-        c.shadowOffsetY = std::clamp(cObj.value(QStringLiteral("shadowOffsetY")).toDouble(6.0), -4096.0, 4096.0);
-        c.blendMode = cObj.value(QStringLiteral("blendMode")).toString(QStringLiteral("normal"));
         if (c.isText) {
             c.textContent = cObj.value(QStringLiteral("textContent")).toString(QStringLiteral("Title"));
             c.fontFamily = cObj.value(QStringLiteral("fontFamily")).toString(QStringLiteral("Segoe UI"));
@@ -388,12 +405,33 @@ bool deserializeDocument(const QByteArray& bytes, const QString& projectDir, Pro
             c.bgColor = cObj.value(QStringLiteral("bgColor")).toString(QStringLiteral("transparent"));
             c.textAlign = std::clamp(cObj.value(QStringLiteral("textAlign")).toInt(1), 0, 2);
         }
-        if (c.isText || c.isShape) {
+        if (!c.isAudio) {
             c.textColor = cObj.value(QStringLiteral("textColor")).toString(
-                c.isText ? QStringLiteral("#ffffff") : QStringLiteral("#e4e4e7"));
+                c.isText ? QStringLiteral("#ffffff") : (c.isShape ? QStringLiteral("#e4e4e7") : QStringLiteral("#ffffff")));
             c.outlineColor = cObj.value(QStringLiteral("outlineColor")).toString(QStringLiteral("#000000"));
-            c.outlineWidth = std::clamp(cObj.value(QStringLiteral("outlineWidth")).toInt(4), 0, 16);
+            c.outlineWidth = std::clamp(cObj.value(QStringLiteral("outlineWidth")).toInt(4), 0, 32);
         }
+        const QString defaultFillMode = (c.isText || c.isShape)
+            ? (c.fillEnabled ? QStringLiteral("solid") : QStringLiteral("none"))
+            : QStringLiteral("default");
+        c.fillMode = cObj.value(QStringLiteral("fillMode")).toString(defaultFillMode);
+        c.fillColor2 = cObj.value(QStringLiteral("fillColor2")).toString(QStringLiteral("#71717a"));
+        c.fillGradientType = cObj.value(QStringLiteral("fillGradientType")).toString(QStringLiteral("linear"));
+        c.fillGradientAngle = std::clamp(cObj.value(QStringLiteral("fillGradientAngle")).toDouble(90.0), 0.0, 360.0);
+        c.strokeStyle = cObj.value(QStringLiteral("strokeStyle")).toString(QStringLiteral("square"));
+        c.strokeEnabled = cObj.value(QStringLiteral("strokeEnabled")).toBool(
+            (c.isText || c.isShape) ? (c.outlineWidth > 0) : false);
+        c.borderEnabled = cObj.value(QStringLiteral("borderEnabled")).toBool(false);
+        c.borderColor = cObj.value(QStringLiteral("borderColor")).toString(QStringLiteral("#ffffff"));
+        c.borderWidth = std::clamp(cObj.value(QStringLiteral("borderWidth")).toInt(4), 0, 32);
+        c.borderAlign = cObj.value(QStringLiteral("borderAlign")).toString(QStringLiteral("inside"));
+        c.shadowEnabled = cObj.value(QStringLiteral("shadowEnabled")).toBool(false);
+        c.shadowColor = cObj.value(QStringLiteral("shadowColor")).toString(QStringLiteral("#99000000"));
+        c.shadowAlpha = std::clamp(cObj.value(QStringLiteral("shadowAlpha")).toDouble(0.6), 0.0, 1.0);
+        c.shadowBlur = std::clamp(cObj.value(QStringLiteral("shadowBlur")).toInt(12), 0, 32);
+        c.shadowOffsetX = std::clamp(cObj.value(QStringLiteral("shadowOffsetX")).toDouble(6.0), -4096.0, 4096.0);
+        c.shadowOffsetY = std::clamp(cObj.value(QStringLiteral("shadowOffsetY")).toDouble(6.0), -4096.0, 4096.0);
+        c.blendMode = cObj.value(QStringLiteral("blendMode")).toString(QStringLiteral("normal"));
         const QJsonArray effectsArr = cObj.value(QStringLiteral("effects")).toArray();
         int maxEffectId = 0;
         for (const QJsonValue& effectVal : effectsArr) {
@@ -428,6 +466,10 @@ bool deserializeDocument(const QByteArray& bytes, const QString& projectDir, Pro
                 kf.easeY1 = kfObj.value(QStringLiteral("y1")).toDouble(0.0);
                 kf.easeX2 = kfObj.value(QStringLiteral("x2")).toDouble(1.0);
                 kf.easeY2 = kfObj.value(QStringLiteral("y2")).toDouble(1.0);
+                kf.easeType = kfObj.value(QStringLiteral("et")).toString(QStringLiteral("bezier"));
+                kf.easeParam1 = kfObj.value(QStringLiteral("ep1")).toDouble(3.0);
+                kf.easeParam2 = kfObj.value(QStringLiteral("ep2")).toDouble(0.5);
+                kf.easeReversed = kfObj.value(QStringLiteral("er")).toBool(false);
                 track.push_back(std::move(kf));
             }
             std::sort(track.begin(), track.end(), [](const auto& a, const auto& b) {

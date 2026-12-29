@@ -127,6 +127,80 @@ bool encodeAndWritePackets(
     }
 }
 
+struct ExportAudioResampler {
+    std::vector<float> buffer;
+    double pos = 0.0;
+
+    size_t read(float* dst, size_t wantFrames, double speed, SequentialAudioReader& reader) {
+        speed = std::clamp(speed, 0.05, 4.0);
+        if (wantFrames == 0) return 0;
+        const int channels = SequentialAudioReader::kChannels;
+        const size_t needFrames = static_cast<size_t>(
+            std::floor(pos + static_cast<double>(wantFrames - 1) * speed)) + 2;
+        while (buffer.size() / channels < needFrames) {
+            const size_t missing = needFrames - buffer.size() / channels;
+            std::vector<float> tmp(missing * channels);
+            const size_t got = reader.readInterleavedFrames(tmp.data(), missing);
+            if (got == 0) break;
+            buffer.insert(buffer.end(), tmp.begin(), tmp.begin() + got * channels);
+            if (got < missing) break;
+        }
+        const size_t avail = buffer.size() / channels;
+        for (size_t f = 0; f < wantFrames; ++f) {
+            const double p = pos + static_cast<double>(f) * speed;
+            const size_t i0 = static_cast<size_t>(std::floor(p));
+            const double frac = p - static_cast<double>(i0);
+            for (int ch = 0; ch < channels; ++ch) {
+                dst[f * channels + ch] = i0 + 1 >= avail
+                    ? 0.0f
+                    : static_cast<float>(
+                        buffer[i0 * channels + ch] * (1.0 - frac) +
+                        buffer[(i0 + 1) * channels + ch] * frac);
+            }
+        }
+        const double advance = pos + static_cast<double>(wantFrames) * speed;
+        const size_t consume = static_cast<size_t>(std::floor(advance));
+        pos = advance - static_cast<double>(consume);
+        if (consume > 0) {
+            const size_t n = std::min(consume, avail);
+            buffer.erase(buffer.begin(), buffer.begin() + n * channels);
+            if (n < consume) pos = 0.0;
+        }
+        return wantFrames;
+    }
+};
+
+bool isStaticImagePath(const QString& path) {
+    const QString suffix = QFileInfo(path).suffix().toLower();
+    return suffix == QStringLiteral("png") || suffix == QStringLiteral("jpg") ||
+           suffix == QStringLiteral("jpeg") || suffix == QStringLiteral("webp") ||
+           suffix == QStringLiteral("bmp");
+}
+
+cernia::media::LayerStyleSpec makeRasterStyleSpec(const TimelineClip& clip) {
+    cernia::media::LayerStyleSpec style;
+    style.fillMode = clip.fillMode;
+    style.fillColor = clip.textColor;
+    style.fillColor2 = clip.fillColor2;
+    style.fillGradientType = clip.fillGradientType;
+    style.fillGradientAngle = clip.fillGradientAngle;
+    style.strokeEnabled = clip.strokeEnabled;
+    style.strokeColor = clip.outlineColor;
+    style.strokeWidth = clip.outlineWidth;
+    style.strokeStyle = clip.strokeStyle;
+    style.borderEnabled = clip.borderEnabled;
+    style.borderColor = clip.borderColor;
+    style.borderWidth = clip.borderWidth;
+    style.borderAlign = clip.borderAlign;
+    style.shadowEnabled = clip.shadowEnabled;
+    style.shadowColor = clip.shadowColor;
+    style.shadowAlpha = clip.shadowAlpha;
+    style.shadowBlur = clip.shadowBlur;
+    style.shadowOffsetX = clip.shadowOffsetX;
+    style.shadowOffsetY = clip.shadowOffsetY;
+    return style;
+}
+
 }
 
 AvailableEncoders probeExportEncoders() {
@@ -343,7 +417,9 @@ ExportResult runExportJob(
             const bool useSplitAudio = hasAudioClip || !spec.audioTracks.empty();
             const size_t trackCount = spec.tracks.size();
             std::unordered_map<int, SequentialVideoReader> videoReaders;
+            std::unordered_map<int, QImage> staticImages;
             std::unordered_map<int, SequentialAudioReader> audioReaders;
+            std::unordered_map<int, ExportAudioResampler> audioResamplers;
             ExportCompositor compositor(
                 outW, outH, spec.sequenceWidth, spec.sequenceHeight, spec.background);
 
@@ -409,6 +485,9 @@ ExportResult runExportJob(
                         layer.rotationDeg = eval.rotationDeg;
                         layer.pivotX = eval.pivotX;
                         layer.pivotY = eval.pivotY;
+                        layer.offsetZ = eval.offsetZ;
+                        layer.skewX = eval.skewX;
+                        layer.skewY = eval.skewY;
                         layer.flipH = eval.flipH;
                         layer.flipV = eval.flipV;
                         layer.blendMode = eval.blendMode;
@@ -459,31 +538,53 @@ ExportResult runExportJob(
                         }
                         continue;
                     }
-                    const int64_t sourceMs = (tMs - active->startMs) + active->inMs;
-                    auto& reader = videoReaders[active->id];
-                    if (reader.activeClipId() != active->id) {
-                        reader.open(active->sourcePath.toUtf8().toStdString(), active->id, sourceMs);
-                    }
                     QImage img;
-                    if (reader.readFrameAt(sourceMs, img, frameStepMs) && !img.isNull()) {
-                        CompositeLayer layer;
-                        layer.trackIndex = active->trackIndex;
-                        layer.image = std::move(img);
-                        layer.scale = eval.scale;
-                        layer.scaleY = eval.scaleY;
-                        layer.offsetX = eval.offsetX;
-                        layer.offsetY = eval.offsetY;
-                        layer.opacity = opacity;
-                        layer.layerOrder = active->layerOrder;
-                        layer.rotationDeg = eval.rotationDeg;
-                        layer.pivotX = eval.pivotX;
-                        layer.pivotY = eval.pivotY;
-                        layer.flipH = eval.flipH;
-                        layer.flipV = eval.flipV;
-                        layer.blendMode = eval.blendMode;
-                        applyEffects(layer.image);
-                        layers.push_back(std::move(layer));
+                    if (isStaticImagePath(active->sourcePath)) {
+                        auto imgIt = staticImages.find(active->id);
+                        if (imgIt == staticImages.end()) {
+                            const QImage loaded = QImage(active->sourcePath)
+                                .convertToFormat(QImage::Format_RGBA8888_Premultiplied);
+                            imgIt = staticImages.emplace(active->id, loaded).first;
+                        }
+                        if (imgIt->second.isNull()) continue;
+                        img = imgIt->second;
+                    } else {
+                        const double speed = std::clamp(eval.speed, 0.05, 4.0);
+                        const int64_t sourceMs = active->inMs +
+                            std::llround((tMs - active->startMs) * speed);
+                        auto& reader = videoReaders[active->id];
+                        if (reader.activeClipId() != active->id) {
+                            reader.open(active->sourcePath.toUtf8().toStdString(), active->id, sourceMs);
+                        }
+                        if (!reader.readFrameAt(sourceMs, img, frameStepMs) || img.isNull()) continue;
                     }
+                    CompositeLayer layer;
+                    layer.trackIndex = active->trackIndex;
+                    layer.image = std::move(img);
+                    layer.scale = eval.scale;
+                    layer.scaleY = eval.scaleY;
+                    layer.offsetX = eval.offsetX;
+                    layer.offsetY = eval.offsetY;
+                    layer.opacity = opacity;
+                    layer.layerOrder = active->layerOrder;
+                    layer.rotationDeg = eval.rotationDeg;
+                    layer.pivotX = eval.pivotX;
+                    layer.pivotY = eval.pivotY;
+                    layer.offsetZ = eval.offsetZ;
+                    layer.skewX = eval.skewX;
+                    layer.skewY = eval.skewY;
+                    layer.flipH = eval.flipH;
+                    layer.flipV = eval.flipV;
+                    layer.blendMode = eval.blendMode;
+                    const auto style = makeRasterStyleSpec(eval);
+                    if (cernia::media::hasActiveRasterStyle(style)) {
+                        auto styled = cernia::media::applyRasterLayerStyle(layer.image, style);
+                        layer.image = std::move(styled.image);
+                        layer.scale *= styled.scaleFactor;
+                        layer.scaleY *= styled.scaleFactor;
+                    }
+                    applyEffects(layer.image);
+                    layers.push_back(std::move(layer));
                 }
 
                 const QImage& composed = compositor.composeFrame(layers);
@@ -535,13 +636,18 @@ ExportResult runExportJob(
                             }
                         }
                         if (audioMs < c.startMs || audioMs >= c.startMs + c.durationMs) continue;
-                        const int64_t sourceMs = (audioMs - c.startMs) + c.inMs;
+                        const double speed = std::clamp(c.speed, 0.05, 4.0);
+                        const int64_t sourceMs = c.inMs +
+                            std::llround((audioMs - c.startMs) * speed);
                         auto& reader = audioReaders[c.id];
                         if (reader.activeClipId() != c.id) {
                             reader.open(c.sourcePath.toUtf8().toStdString(), c.id, sourceMs);
+                            audioResamplers[c.id] = ExportAudioResampler{};
                         }
-                        const size_t got = reader.readInterleavedFrames(
-                            tmpBuf.data(), static_cast<size_t>(chunk));
+                        const size_t got = std::abs(speed - 1.0) > 0.005
+                            ? audioResamplers[c.id].read(
+                                tmpBuf.data(), static_cast<size_t>(chunk), speed, reader)
+                            : reader.readInterleavedFrames(tmpBuf.data(), static_cast<size_t>(chunk));
                         if (got > 0) {
                             const double volume = evaluateClipAt(c, audioMs).volume;
                             cernia::media::mixAndClampFloat(

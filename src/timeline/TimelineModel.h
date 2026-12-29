@@ -61,6 +61,10 @@ struct TimelineClip {
     double rotationDeg = 0.0;
     double pivotX = 0.0;
     double pivotY = 0.0;
+    double offsetZ = 0.0;
+    double skewX = 0.0;
+    double skewY = 0.0;
+    double speed = 1.0;
     bool flipH = false;
     bool flipV = false;
     bool fillEnabled = true;
@@ -70,6 +74,16 @@ struct TimelineClip {
     int shadowBlur = 12;
     double shadowOffsetX = 6.0;
     double shadowOffsetY = 6.0;
+    QString fillMode = QStringLiteral("default");
+    QString fillColor2 = QStringLiteral("#71717a");
+    QString fillGradientType = QStringLiteral("linear");
+    double fillGradientAngle = 90.0;
+    QString strokeStyle = QStringLiteral("square");
+    bool borderEnabled = false;
+    QString borderColor = QStringLiteral("#ffffff");
+    int borderWidth = 4;
+    QString borderAlign = QStringLiteral("inside");
+    double shadowAlpha = 0.6;
     QString blendMode = QStringLiteral("normal");
     std::vector<cernia::media::LayerEffect> effects;
     int nextEffectId = 1;
@@ -113,6 +127,10 @@ struct ActiveClipLookup {
     double rotationDeg = 0.0;
     double pivotX = 0.0;
     double pivotY = 0.0;
+    double offsetZ = 0.0;
+    double skewX = 0.0;
+    double skewY = 0.0;
+    double speed = 1.0;
     bool flipH = false;
     bool flipV = false;
     QString blendMode = QStringLiteral("normal");
@@ -132,6 +150,7 @@ struct PlaybackSegment {
     qint64 fadeOutMs = 0;
     qint64 clipStartMs = 0;
     qint64 clipDurationMs = 0;
+    double speed = 1.0;
 };
 
 double normalizeSequenceFps(double fps);
@@ -196,6 +215,7 @@ public:
         IsShapeRole,
         ShapeTypeRole,
         KeyframeTimesRole,
+        KeyframeEntriesRole,
     };
 
     explicit TimelineModel(QObject* parent = nullptr);
@@ -295,6 +315,13 @@ public:
         double opacity,
         const QString& blendMode,
         bool recordUndo = true);
+    Q_INVOKABLE bool updateLayerExtraTransform(
+        int clipId,
+        double offsetZ,
+        double skewX,
+        double skewY,
+        bool recordUndo = true);
+    Q_INVOKABLE bool updateClipSpeed(int clipId, double newSpeed, bool recordUndo = true);
     Q_INVOKABLE bool updateLayerStyle(
         int clipId,
         bool fillEnabled,
@@ -308,6 +335,43 @@ public:
         double shadowOffsetX,
         double shadowOffsetY,
         bool recordUndo = true);
+    Q_INVOKABLE bool updateLayerFill(
+        int clipId,
+        const QString& fillMode,
+        const QString& fillColor,
+        const QString& fillColor2,
+        const QString& gradientType,
+        double gradientAngle,
+        bool recordUndo = true);
+    Q_INVOKABLE bool updateLayerStroke(
+        int clipId,
+        bool enabled,
+        const QString& color,
+        int width,
+        const QString& style,
+        bool recordUndo = true);
+    Q_INVOKABLE bool updateLayerBorder(
+        int clipId,
+        bool enabled,
+        const QString& color,
+        int width,
+        const QString& align,
+        bool recordUndo = true);
+    Q_INVOKABLE bool updateLayerShadow(
+        int clipId,
+        bool enabled,
+        const QString& color,
+        double alpha,
+        int blur,
+        double offsetX,
+        double offsetY,
+        bool recordUndo = true);
+    Q_INVOKABLE bool replaceClipMediaSource(
+        int clipId,
+        const QString& newSourcePath,
+        const QString& newFileName,
+        qint64 newSourceDurationMs,
+        double newAspectRatio);
     Q_INVOKABLE bool updateLayerShape(
         int clipId,
         const QString& shapeType,
@@ -377,6 +441,29 @@ public:
         double y1,
         double x2,
         double y2);
+    Q_INVOKABLE bool setKeyframeEasingSpec(
+        int clipId,
+        const QString& propName,
+        qint64 timelineMs,
+        const QString& easeType,
+        double x1,
+        double y1,
+        double x2,
+        double y2,
+        double p1,
+        double p2,
+        bool reversed);
+    Q_INVOKABLE bool applyEasingToAllKeyframes(
+        int clipId,
+        const QString& propName,
+        const QString& easeType,
+        double x1,
+        double y1,
+        double x2,
+        double y2,
+        double p1,
+        double p2,
+        bool reversed);
     Q_INVOKABLE bool moveKeyframeTime(int clipId, qint64 oldRelMs, qint64 newRelMs);
 
     Q_INVOKABLE void beginUndoGroup();

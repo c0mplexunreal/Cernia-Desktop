@@ -10,6 +10,8 @@
 namespace cernia::exporter {
 namespace {
 
+constexpr double kDegToRad = 3.14159265358979323846 / 180.0;
+
 QColor parseExportBackground(const QString& bg) {
     const QString trimmed = bg.trimmed().toLower();
     if (trimmed.isEmpty() || trimmed == QStringLiteral("transparent")) {
@@ -97,9 +99,13 @@ const QImage& ExportCompositor::composeFrame(const std::vector<CompositeLayer>& 
         if (std::abs(layer->rotationDeg) > 1e-4) {
             painter.rotate(layer->rotationDeg);
         }
-        const double sx = std::clamp(layer->scale, 0.05, 8.0);
-        const double sy = std::clamp(layer->scaleY, 0.05, 8.0);
+        const double zScale = 1000.0 / std::clamp(1000.0 - layer->offsetZ, 80.0, 4000.0);
+        const double sx = std::clamp(layer->scale, 0.05, 8.0) * zScale;
+        const double sy = std::clamp(layer->scaleY, 0.05, 8.0) * zScale;
         painter.scale((layer->flipH ? -1.0 : 1.0) * sx, (layer->flipV ? -1.0 : 1.0) * sy);
+        if (std::abs(layer->skewX) > 1e-4 || std::abs(layer->skewY) > 1e-4) {
+            painter.shear(std::tan(layer->skewX * kDegToRad), std::tan(layer->skewY * kDegToRad));
+        }
         painter.translate(-(cx + layer->pivotX * mapX), -(cy + layer->pivotY * mapY));
         painter.drawImage(rect, layer->image);
         painter.restore();

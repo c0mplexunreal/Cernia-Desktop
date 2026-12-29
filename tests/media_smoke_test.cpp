@@ -1655,6 +1655,666 @@ void testPhase10CEffectsAndBlend() {
     std::cout << "Phase 10C-1 OK | effects_math=yes | fx_keyframes=yes | fx_persist=yes | blend_export=yes\n";
 }
 
+void testPhase11AAdvancedEasing() {
+    using cernia::timeline::Keyframe;
+    using cernia::timeline::evalKeyframeEasing;
+
+    const auto makeKf = [](const QString& type, double p1, double p2, bool reversed = false) {
+        Keyframe kf;
+        kf.easeType = type;
+        kf.easeParam1 = p1;
+        kf.easeParam2 = p2;
+        kf.easeReversed = reversed;
+        return kf;
+    };
+
+    const char* const modes[] = {"bounce", "elastic", "cycle", "random", "steps", "steps_elastic"};
+    for (const char* rawMode : modes) {
+        const QString mode = QString::fromLatin1(rawMode);
+        const bool random = mode == QStringLiteral("random");
+        const Keyframe kf = makeKf(mode, random ? 6.0 : 4.0, random ? 7.0 : 0.5);
+        for (int i = 0; i <= 20; ++i) {
+            assert(std::isfinite(evalKeyframeEasing(i / 20.0, kf)));
+        }
+        if (mode != QStringLiteral("cycle")) {
+            assert(std::abs(evalKeyframeEasing(0.0, kf)) < 1e-9);
+            assert(std::abs(evalKeyframeEasing(1.0, kf) - 1.0) < 1e-9);
+        }
+    }
+
+    const Keyframe stepsKf = makeKf(QStringLiteral("steps"), 4.0, 0.5);
+    assert(std::abs(evalKeyframeEasing(0.1, stepsKf) - evalKeyframeEasing(0.2, stepsKf)) < 1e-9);
+    assert(std::abs(evalKeyframeEasing(0.3, stepsKf) - evalKeyframeEasing(0.4, stepsKf)) < 1e-9);
+    assert(evalKeyframeEasing(0.3, stepsKf) > evalKeyframeEasing(0.2, stepsKf));
+
+    const Keyframe randomKf = makeKf(QStringLiteral("random"), 6.0, 7.0);
+    const double r1 = evalKeyframeEasing(0.37, randomKf);
+    const double r2 = evalKeyframeEasing(0.37, randomKf);
+    assert(r1 == r2 && std::isfinite(r1));
+    assert(evalKeyframeEasing(0.37, makeKf(QStringLiteral("random"), 6.0, 8.0)) != r1);
+
+    const Keyframe bounceFwd = makeKf(QStringLiteral("bounce"), 4.0, 0.5);
+    const Keyframe bounceRev = makeKf(QStringLiteral("bounce"), 4.0, 0.5, true);
+    assert(std::abs(evalKeyframeEasing(0.25, bounceFwd) + evalKeyframeEasing(0.75, bounceRev) - 1.0) < 1e-9);
+
+    TimelineModel model;
+    const int id = model.addShapeClipAt(QStringLiteral("roundedRect"), 0, 4000, 16.0 / 9.0);
+    assert(id > 0);
+    assert(model.toggleKeyframe(id, QStringLiteral("offsetX"), 0));
+    model.setPositionMs(2000);
+    assert(model.updateLayerTransform(
+        id, 1.0, 1.0, true, 200.0, 0.0, 0.0, 0.0, 0.0, 1.0, QStringLiteral("normal")));
+    assert(model.toggleKeyframe(id, QStringLiteral("fx:1:p1"), 0));
+
+    const QVariantList entries = model.data(model.index(0), TimelineModel::KeyframeEntriesRole).toList();
+    bool foundOffsetGroup4 = false;
+    bool foundFxGroup6 = false;
+    for (const QVariant& entryVal : entries) {
+        const QVariantMap entry = entryVal.toMap();
+        const QVariantList groups = entry.value(QStringLiteral("groups")).toList();
+        if (entry.value(QStringLiteral("timeMs")).toDouble() == 0.0 && groups.contains(4)) foundOffsetGroup4 = true;
+        if (groups.contains(6)) foundFxGroup6 = true;
+    }
+    assert(foundOffsetGroup4 && foundFxGroup6);
+
+    assert(model.applyEasingToAllKeyframes(
+        id, QStringLiteral("offsetX"), QStringLiteral("bounce"), 0.0, 0.0, 1.0, 1.0, 5.0, 0.4, false));
+    const auto* clip = model.clipById(id);
+    assert(clip != nullptr);
+    const auto& offsetTrack = clip->keyframes.at("offsetX");
+    assert(offsetTrack.size() == 2);
+    for (const auto& kf : offsetTrack) {
+        assert(kf.easeType == QStringLiteral("bounce"));
+        assert(std::abs(kf.easeParam1 - 5.0) < 1e-9);
+        assert(std::abs(kf.easeParam2 - 0.4) < 1e-9);
+    }
+    assert(clip->keyframes.at("fx:1:p1").front().easeType == QStringLiteral("bezier"));
+    assert(model.undo());
+    const auto* restored = model.clipById(id);
+    assert(restored != nullptr && restored->keyframes.at("offsetX").front().easeType == QStringLiteral("bezier"));
+
+    const QString tempRoot = QDir::tempPath() + QStringLiteral("/cernia_phase11a_") +
+                             QUuid::createUuid().toString(QUuid::Id128).left(8);
+    cernia::project::ProjectStore store(tempRoot, tempRoot + QStringLiteral("/recent_projects.json"));
+    cernia::project::ProjectDocument doc;
+    QString projPath;
+    QString err;
+    assert(store.createProject(QStringLiteral("Phase 11A"), 1920, 1080, 30.0, doc, projPath, err));
+    doc.clips.clear();
+    TimelineClip saved = *restored;
+    saved.id = 1;
+    saved.keyframes.clear();
+    Keyframe eased = makeKf(QStringLiteral("random"), 8.0, 13.0, true);
+    eased.timeMs = 0;
+    eased.value = 12.0;
+    saved.keyframes["offsetX"] = { eased };
+    doc.clips.push_back(saved);
+    assert(cernia::project::saveProjectDocument(doc, projPath, err));
+    cernia::project::ProjectDocument loaded;
+    assert(cernia::project::loadProjectDocument(projPath, loaded, err));
+    assert(loaded.clips.size() == 1);
+    const auto& loadedTrack = loaded.clips.front().keyframes.at("offsetX");
+    assert(loadedTrack.size() == 1);
+    assert(loadedTrack.front().easeType == QStringLiteral("random"));
+    assert(std::abs(loadedTrack.front().easeParam1 - 8.0) < 1e-9);
+    assert(std::abs(loadedTrack.front().easeParam2 - 13.0) < 1e-9);
+    assert(loadedTrack.front().easeReversed);
+
+    std::cout << "Phase 11A OK | easing_6modes=yes | reverse_all=yes | kf_groups=yes | easing_persist=yes\n";
+}
+
+void testPhase11BTransformAndSpeed() {
+    using cernia::timeline::Keyframe;
+
+    TimelineModel model;
+    const int shapeId = model.addShapeClipAt(QStringLiteral("roundedRect"), 0, 4000, 16.0 / 9.0);
+    assert(shapeId > 0);
+    assert(model.updateLayerExtraTransform(shapeId, 400.0, 25.0, -15.0));
+    const TimelineClip* shape = model.clipById(shapeId);
+    assert(shape && std::abs(shape->offsetZ - 400.0) < 1e-6);
+    assert(std::abs(shape->skewX - 25.0) < 1e-6 && std::abs(shape->skewY + 15.0) < 1e-6);
+
+    assert(model.toggleKeyframe(shapeId, QStringLiteral("offsetZ"), 0));
+    assert(model.toggleKeyframe(shapeId, QStringLiteral("skewX"), 0));
+    assert(model.toggleKeyframe(shapeId, QStringLiteral("skewY"), 0));
+    model.setPositionMs(1000);
+    assert(model.updateLayerExtraTransform(shapeId, 500.0, 30.0, -20.0));
+    shape = model.clipById(shapeId);
+    assert(shape && shape->keyframes.at("offsetZ").size() == 2);
+    assert(shape->keyframes.at("skewX").size() == 2 && shape->keyframes.at("skewY").size() == 2);
+    assert(std::abs(shape->keyframes.at("offsetZ").back().value - 500.0) < 1e-6);
+
+    assert(model.updateLayerTransform(
+        shapeId, 1.0, 1.0, true, 0.0, 0.0, 1440.0, 0.0, 0.0, 1.0, QStringLiteral("normal")));
+    shape = model.clipById(shapeId);
+    assert(shape && std::abs(shape->rotationDeg - 1440.0) < 1e-6);
+
+    const int speedShapeId = model.addShapeClipAt(QStringLiteral("roundedRect"), 4000, 4000, 16.0 / 9.0);
+    assert(speedShapeId > 0);
+    assert(model.toggleKeyframe(speedShapeId, QStringLiteral("offsetX"),
+        model.clipById(speedShapeId)->startMs + 2000));
+    assert(model.updateClipSpeed(speedShapeId, 2.0));
+    const TimelineClip* spedShape = model.clipById(speedShapeId);
+    assert(spedShape && spedShape->durationMs == 2000);
+    assert(std::abs(spedShape->speed - 2.0) < 1e-6);
+    assert(spedShape->keyframes.at("offsetX").front().timeMs == 1000);
+    assert(model.updateClipSpeed(speedShapeId, 0.05));
+    spedShape = model.clipById(speedShapeId);
+    assert(spedShape && spedShape->durationMs > 0 && spedShape->durationMs <= 3600000);
+    assert(std::abs(spedShape->speed - 0.05) < 1e-6);
+
+    const int textId = model.addTextClipAt(QStringLiteral("Speed"), 0, 0, 4000);
+    assert(textId > 0);
+    assert(model.updateClipSpeed(textId, 2.0));
+    const TimelineClip* spedText = model.clipById(textId);
+    assert(spedText && spedText->durationMs == 2000);
+    assert(model.undo());
+    spedText = model.clipById(textId);
+    assert(spedText && spedText->durationMs == 4000 && std::abs(spedText->speed - 1.0) < 1e-6);
+
+    const int videoId = model.addLinkedVideoAudioClip(
+        QStringLiteral("C:/phase11b.mp4"), QStringLiteral("phase11b.mp4"), 4000, 0, 0, 0, 16.0 / 9.0);
+    assert(videoId > 0);
+    const int groupId = model.clipById(videoId)->linkGroupId;
+    int audioId = -1;
+    for (const auto& c : model.allClips()) {
+        if (c.isAudio && c.linkGroupId == groupId) {
+            audioId = c.id;
+            break;
+        }
+    }
+    assert(audioId > 0);
+    assert(model.updateClipSpeed(videoId, 2.0));
+    assert(model.clipById(videoId)->durationMs == 2000);
+    assert(model.clipById(audioId)->durationMs == 2000);
+    assert(std::abs(model.clipById(audioId)->speed - 2.0) < 1e-6);
+
+    assert(model.setLayerLocked(speedShapeId, true));
+    assert(!model.updateClipSpeed(speedShapeId, 1.0));
+    assert(model.setLayerLocked(speedShapeId, false));
+
+    const QString tempRoot = QDir::tempPath() + QStringLiteral("/cernia_phase11b_") +
+                             QUuid::createUuid().toString(QUuid::Id128).left(8);
+    cernia::project::ProjectStore store(tempRoot, tempRoot + QStringLiteral("/recent_projects.json"));
+    cernia::project::ProjectDocument doc;
+    QString projPath;
+    QString err;
+    assert(store.createProject(QStringLiteral("Phase 11B"), 1920, 1080, 30.0, doc, projPath, err));
+    doc.clips.clear();
+    TimelineClip saved;
+    saved.id = 1;
+    saved.trackIndex = 0;
+    saved.isShape = true;
+    saved.startMs = 0;
+    saved.inMs = 0;
+    saved.outMs = 400;
+    saved.durationMs = 400;
+    saved.sourceDurationMs = 400;
+    saved.offsetZ = 400.0;
+    saved.skewX = 25.0;
+    saved.skewY = -15.0;
+    saved.rotationDeg = 1440.0;
+    saved.speed = 0.5;
+    doc.clips.push_back(saved);
+    assert(cernia::project::saveProjectDocument(doc, projPath, err));
+    cernia::project::ProjectDocument loaded;
+    assert(cernia::project::loadProjectDocument(projPath, loaded, err));
+    assert(loaded.clips.size() == 1);
+    const TimelineClip& persisted = loaded.clips.front();
+    assert(std::abs(persisted.offsetZ - 400.0) < 1e-6);
+    assert(std::abs(persisted.skewX - 25.0) < 1e-6 && std::abs(persisted.skewY + 15.0) < 1e-6);
+    assert(std::abs(persisted.rotationDeg - 1440.0) < 1e-6);
+    assert(std::abs(persisted.speed - 0.5) < 1e-6);
+
+    const QString exportDir = QDir::tempPath() + QStringLiteral("/cernia_phase11b_export_") +
+                              QUuid::createUuid().toString(QUuid::Id128).left(8);
+    assert(QDir().mkpath(exportDir));
+    cernia::exporter::ExportJobSpec spec;
+    spec.width = 320;
+    spec.height = 180;
+    spec.sequenceWidth = 640;
+    spec.sequenceHeight = 360;
+    spec.fps = 30.0;
+    spec.tracks = { TrackState{true, false} };
+    spec.totalDurationMs = 400;
+    spec.outputPath = exportDir + QStringLiteral("/phase11b.mp4");
+    spec.preferNvenc = false;
+
+    TimelineClip exportShape;
+    exportShape.id = 1;
+    exportShape.trackIndex = 0;
+    exportShape.isShape = true;
+    exportShape.shapeType = QStringLiteral("roundedRect");
+    exportShape.startMs = 0;
+    exportShape.inMs = 0;
+    exportShape.outMs = 400;
+    exportShape.durationMs = 400;
+    exportShape.sourceDurationMs = 400;
+    exportShape.layerOrder = 0;
+    exportShape.shapeWidth = 200.0;
+    exportShape.shapeHeight = 160.0;
+    exportShape.cornerRadius = 20.0;
+    exportShape.textColor = QStringLiteral("#22c55e");
+    exportShape.strokeEnabled = false;
+    exportShape.outlineWidth = 0;
+    exportShape.offsetZ = 300.0;
+    exportShape.skewX = 20.0;
+    exportShape.skewY = -10.0;
+    exportShape.rotationDeg = 30.0;
+    exportShape.speed = 2.0;
+    spec.clips = { exportShape };
+
+    const TimelineClip exportEval = evaluateClipAt(exportShape, 200);
+    const auto rendered = cernia::media::renderVectorLayerTight(
+        cernia::media::textSpecFromClip(exportEval, spec.sequenceWidth, spec.sequenceHeight));
+    assert(!rendered.image.isNull());
+    spec.vectorLayers[exportShape.id] = cernia::exporter::PreRenderedVectorLayer{
+        rendered.image, rendered.centerShiftX, rendered.centerShiftY};
+
+    cernia::exporter::ExportProgress progress;
+    const std::atomic<bool> cancel{false};
+    const cernia::exporter::ExportResult res = cernia::exporter::runExportJob(spec, progress, cancel);
+    assert(res.ok && res.framesWritten > 0);
+    QDir(exportDir).removeRecursively();
+    QDir(tempRoot).removeRecursively();
+
+    std::cout << "Phase 11B OK | z_skew=yes | multi_rot=yes | speed_all=yes | persist_11b=yes | export_11b=yes\n";
+}
+
+void testPhase11CFillBorderShadow() {
+    using namespace cernia::media;
+    using namespace cernia::project;
+
+    QImage blue(64, 64, QImage::Format_RGBA8888_Premultiplied);
+    blue.fill(QColor(0, 0, 255, 255));
+
+    LayerStyleSpec solidSpec;
+    solidSpec.fillMode = QStringLiteral("solid");
+    solidSpec.fillColor = QStringLiteral("#ff0000");
+    const StyledImageResult solidResult = applyRasterLayerStyle(blue, solidSpec);
+    const QColor solidCenter = solidResult.image.pixelColor(32, 32);
+    assert(solidCenter.red() == 255 && solidCenter.green() == 0 && solidCenter.blue() == 0 && solidCenter.alpha() == 255);
+
+    LayerStyleSpec noneSpec;
+    noneSpec.fillMode = QStringLiteral("none");
+    const StyledImageResult noneResult = applyRasterLayerStyle(blue, noneSpec);
+    assert(noneResult.image.pixelColor(32, 32).alpha() == 0);
+
+    LayerStyleSpec gradientSpec;
+    gradientSpec.fillMode = QStringLiteral("gradient");
+    gradientSpec.fillColor = QStringLiteral("#ff0000");
+    gradientSpec.fillColor2 = QStringLiteral("#0000ff");
+    gradientSpec.fillGradientAngle = 0.0;
+    const StyledImageResult gradientResult = applyRasterLayerStyle(blue, gradientSpec);
+    const QColor leftPixel = gradientResult.image.pixelColor(2, 32);
+    const QColor rightPixel = gradientResult.image.pixelColor(62, 32);
+    assert(leftPixel.red() > leftPixel.blue());
+    assert(rightPixel.blue() > rightPixel.red());
+
+    LayerStyleSpec styledSpec;
+    styledSpec.strokeEnabled = true;
+    styledSpec.strokeColor = QStringLiteral("#00ff00");
+    styledSpec.strokeWidth = 4;
+    styledSpec.strokeStyle = QStringLiteral("offset_square");
+    styledSpec.borderEnabled = true;
+    styledSpec.borderColor = QStringLiteral("#ffff00");
+    styledSpec.borderWidth = 4;
+    styledSpec.borderAlign = QStringLiteral("outside");
+    styledSpec.shadowEnabled = true;
+    styledSpec.shadowColor = QStringLiteral("#000000");
+    styledSpec.shadowAlpha = 0.8;
+    const StyledImageResult styledResult = applyRasterLayerStyle(blue, styledSpec);
+    assert(styledResult.scaleFactor > 1.0);
+    const int padX = (styledResult.image.width() - 64) / 2;
+    const int padY = (styledResult.image.height() - 64) / 2;
+    const QColor strokePixel = styledResult.image.pixelColor(padX + 32, padY - 8);
+    assert(strokePixel.green() > 200 && strokePixel.red() < 40 && strokePixel.blue() < 40);
+    const QColor borderPixel = styledResult.image.pixelColor(padX + 32, padY - 2);
+    assert(borderPixel.red() > 200 && borderPixel.green() > 200 && borderPixel.blue() < 40);
+    const QPoint shadowPoint(padX + 64 + 4, padY + 32);
+    const int shadowAlphaWith = styledResult.image.pixelColor(shadowPoint).alpha();
+    styledSpec.shadowAlpha = 0.0;
+    const StyledImageResult noShadowResult = applyRasterLayerStyle(blue, styledSpec);
+    assert(shadowAlphaWith > noShadowResult.image.pixelColor(shadowPoint).alpha());
+
+    TextRenderSpec vectorSpec;
+    vectorSpec.textContent = QStringLiteral("Phase 11C");
+    vectorSpec.fontSize = 64;
+    vectorSpec.fillMode = QStringLiteral("gradient");
+    vectorSpec.textColor = QStringLiteral("#ff0000");
+    vectorSpec.fillColor2 = QStringLiteral("#0000ff");
+    vectorSpec.fillGradientType = QStringLiteral("linear");
+    vectorSpec.fillGradientAngle = 45.0;
+    vectorSpec.strokeEnabled = true;
+    vectorSpec.outlineColor = QStringLiteral("#000000");
+    vectorSpec.outlineWidth = 4;
+    vectorSpec.strokeStyle = QStringLiteral("offset_square");
+    vectorSpec.borderEnabled = true;
+    vectorSpec.borderColor = QStringLiteral("#ffffff");
+    vectorSpec.borderWidth = 4;
+    vectorSpec.borderAlign = QStringLiteral("outside");
+    vectorSpec.shadowEnabled = true;
+    vectorSpec.shadowColor = QStringLiteral("#000000");
+    vectorSpec.shadowAlpha = 0.7;
+    vectorSpec.shadowBlur = 8;
+    const TightLayerRender vectorRender = renderVectorLayerTight(vectorSpec);
+    assert(!vectorRender.image.isNull());
+    for (const QString& strokeStyle : { QStringLiteral("square"), QStringLiteral("round"), QStringLiteral("offset_square") }) {
+        for (const QString& borderAlign : { QStringLiteral("inside"), QStringLiteral("center"), QStringLiteral("outside") }) {
+            vectorSpec.strokeStyle = strokeStyle;
+            vectorSpec.borderAlign = borderAlign;
+            const TightLayerRender styleRender = renderVectorLayerTight(vectorSpec);
+            assert(!styleRender.image.isNull());
+        }
+    }
+
+    TimelineModel model;
+    const int clipId = model.addClipAt(
+        QStringLiteral("C:/phase11c.mp4"), QStringLiteral("phase11c.mp4"), 4000, 0, 0, 16.0 / 9.0);
+    const TimelineClip* clip = model.clipById(clipId);
+    assert(clip && clip->fillMode == QStringLiteral("default"));
+    assert(!clip->strokeEnabled && !clip->borderEnabled && !clip->shadowEnabled);
+    assert(model.updateLayerFill(
+        clipId, QStringLiteral("gradient"), QStringLiteral("#ff0000"), QStringLiteral("#0000ff"),
+        QStringLiteral("linear"), 45.0));
+    assert(model.updateLayerStroke(
+        clipId, true, QStringLiteral("#00ff00"), 8, QStringLiteral("round")));
+    assert(model.updateLayerBorder(
+        clipId, true, QStringLiteral("#ffff00"), 6, QStringLiteral("outside")));
+    assert(model.updateLayerShadow(
+        clipId, true, QStringLiteral("#000000"), 0.8, 10, 5.0, 5.0));
+    clip = model.clipById(clipId);
+    assert(clip && clip->fillMode == QStringLiteral("gradient") && clip->fillEnabled);
+    assert(clip->textColor == QStringLiteral("#ff0000") && clip->fillColor2 == QStringLiteral("#0000ff"));
+    assert(std::abs(clip->fillGradientAngle - 45.0) < 1e-6);
+    assert(clip->strokeEnabled && clip->outlineColor == QStringLiteral("#00ff00") &&
+           clip->outlineWidth == 8 && clip->strokeStyle == QStringLiteral("round"));
+    assert(clip->borderEnabled && clip->borderColor == QStringLiteral("#ffff00") &&
+           clip->borderWidth == 6 && clip->borderAlign == QStringLiteral("outside"));
+    assert(clip->shadowEnabled && std::abs(clip->shadowAlpha - 0.8) < 1e-6 && clip->shadowBlur == 10);
+
+    assert(model.undo());
+    clip = model.clipById(clipId);
+    assert(clip && !clip->shadowEnabled);
+    assert(model.redo());
+    clip = model.clipById(clipId);
+    assert(clip && clip->shadowEnabled && std::abs(clip->shadowAlpha - 0.8) < 1e-6);
+
+    assert(model.toggleKeyframe(clipId, QStringLiteral("shadowAlpha"), 0));
+    assert(model.toggleKeyframe(clipId, QStringLiteral("shadowAlpha"), 2000));
+    model.setPositionMs(2000);
+    assert(model.updateLayerShadow(
+        clipId, true, QStringLiteral("#000000"), 0.2, 10, 5.0, 5.0, false));
+    TimelineClip eval = evaluateClipAt(*model.clipById(clipId), 1000);
+    assert(std::abs(eval.shadowAlpha - 0.5) < 0.05);
+
+    assert(model.toggleKeyframe(clipId, QStringLiteral("borderWidth"), 0));
+    assert(model.toggleKeyframe(clipId, QStringLiteral("borderWidth"), 2000));
+    model.setPositionMs(2000);
+    assert(model.updateLayerBorder(
+        clipId, true, QStringLiteral("#ffff00"), 20, QStringLiteral("outside"), false));
+    eval = evaluateClipAt(*model.clipById(clipId), 1000);
+    assert(std::abs(eval.borderWidth - 13) <= 1);
+
+    assert(model.toggleKeyframe(clipId, QStringLiteral("fillGradientAngle"), 0));
+    assert(model.toggleKeyframe(clipId, QStringLiteral("fillGradientAngle"), 2000));
+    model.setPositionMs(2000);
+    assert(model.updateLayerFill(
+        clipId, QStringLiteral("gradient"), QStringLiteral("#ff0000"), QStringLiteral("#0000ff"),
+        QStringLiteral("linear"), 225.0, false));
+    eval = evaluateClipAt(*model.clipById(clipId), 1000);
+    assert(std::abs(eval.fillGradientAngle - 135.0) < 0.5);
+
+    model.setPositionMs(0);
+    assert(model.replaceClipMediaSource(
+        clipId, QStringLiteral("C:/new.mp4"), QStringLiteral("new.mp4"), 3000, 4.0 / 3.0));
+    clip = model.clipById(clipId);
+    assert(clip && clip->sourcePath == QStringLiteral("C:/new.mp4") &&
+           clip->fileName == QStringLiteral("new.mp4") && !clip->missing);
+    assert(std::abs(clip->aspectRatio - 4.0 / 3.0) < 1e-6);
+    assert(clip->sourceDurationMs == 3000 && clip->durationMs == 3000);
+    assert(model.undo());
+    clip = model.clipById(clipId);
+    assert(clip && clip->sourcePath == QStringLiteral("C:/phase11c.mp4"));
+    assert(model.redo());
+    clip = model.clipById(clipId);
+    assert(clip && clip->sourcePath == QStringLiteral("C:/new.mp4"));
+
+    assert(model.setLayerLocked(clipId, true));
+    assert(!model.updateLayerFill(
+        clipId, QStringLiteral("none"), QStringLiteral("#ffffff"), QStringLiteral("#000000"),
+        QStringLiteral("linear"), 0.0));
+    assert(model.setLayerLocked(clipId, false));
+
+    const QString tempRoot = QDir::tempPath() + QStringLiteral("/cernia_phase11c_") +
+                             QUuid::createUuid().toString(QUuid::Id128).left(8);
+    ProjectStore store(tempRoot, tempRoot + QStringLiteral("/recent_projects.json"));
+    ProjectDocument doc;
+    QString projPath;
+    QString err;
+    assert(store.createProject(QStringLiteral("Phase 11C"), 1920, 1080, 30.0, doc, projPath, err));
+    doc.clips.clear();
+
+    TimelineClip savedVideo;
+    savedVideo.id = 1;
+    savedVideo.trackIndex = 0;
+    savedVideo.sourcePath = QStringLiteral("C:/clip.mp4");
+    savedVideo.fileName = QStringLiteral("clip.mp4");
+    savedVideo.startMs = 0;
+    savedVideo.inMs = 0;
+    savedVideo.outMs = 400;
+    savedVideo.durationMs = 400;
+    savedVideo.sourceDurationMs = 400;
+    savedVideo.fillMode = QStringLiteral("gradient");
+    savedVideo.fillColor2 = QStringLiteral("#123456");
+    savedVideo.fillGradientType = QStringLiteral("radial");
+    savedVideo.fillGradientAngle = 123.5;
+    savedVideo.strokeStyle = QStringLiteral("offset_square");
+    savedVideo.strokeEnabled = true;
+    savedVideo.outlineColor = QStringLiteral("#abcdef");
+    savedVideo.outlineWidth = 7;
+    savedVideo.borderEnabled = true;
+    savedVideo.borderColor = QStringLiteral("#fedcba");
+    savedVideo.borderWidth = 9;
+    savedVideo.borderAlign = QStringLiteral("outside");
+    savedVideo.shadowAlpha = 0.35;
+    savedVideo.textColor = QStringLiteral("#112233");
+
+    TimelineClip savedShape = savedVideo;
+    savedShape.id = 2;
+    savedShape.sourcePath.clear();
+    savedShape.fileName = QStringLiteral("Shape");
+    savedShape.isShape = true;
+    savedShape.fillMode = QStringLiteral("solid");
+    savedShape.fillColor2 = QStringLiteral("#654321");
+    savedShape.fillGradientType = QStringLiteral("linear");
+    savedShape.fillGradientAngle = 270.0;
+    savedShape.strokeStyle = QStringLiteral("round");
+    savedShape.borderAlign = QStringLiteral("inside");
+    savedShape.borderWidth = 5;
+    savedShape.shadowAlpha = 0.75;
+    savedShape.textColor = QStringLiteral("#445566");
+    savedShape.outlineColor = QStringLiteral("#778899");
+    savedShape.outlineWidth = 11;
+
+    doc.clips.push_back(savedVideo);
+    doc.clips.push_back(savedShape);
+    assert(saveProjectDocument(doc, projPath, err));
+    ProjectDocument loaded;
+    assert(loadProjectDocument(projPath, loaded, err));
+    assert(loaded.clips.size() == 2);
+    const TimelineClip* loadedVideo = nullptr;
+    const TimelineClip* loadedShape = nullptr;
+    for (const TimelineClip& c : loaded.clips) {
+        if (c.isShape) loadedShape = &c;
+        else loadedVideo = &c;
+    }
+    assert(loadedVideo && loadedShape);
+    for (const TimelineClip* loadedClip : { loadedVideo, loadedShape }) {
+        const TimelineClip& expected = loadedClip == loadedVideo ? savedVideo : savedShape;
+        assert(loadedClip->fillMode == expected.fillMode);
+        assert(loadedClip->fillColor2 == expected.fillColor2);
+        assert(loadedClip->fillGradientType == expected.fillGradientType);
+        assert(std::abs(loadedClip->fillGradientAngle - expected.fillGradientAngle) < 1e-6);
+        assert(loadedClip->strokeStyle == expected.strokeStyle);
+        assert(loadedClip->borderEnabled == expected.borderEnabled);
+        assert(loadedClip->borderColor == expected.borderColor);
+        assert(loadedClip->borderWidth == expected.borderWidth);
+        assert(loadedClip->borderAlign == expected.borderAlign);
+        assert(std::abs(loadedClip->shadowAlpha - expected.shadowAlpha) < 1e-6);
+        assert(loadedClip->textColor == expected.textColor);
+        assert(loadedClip->outlineColor == expected.outlineColor);
+        assert(loadedClip->outlineWidth == expected.outlineWidth);
+        assert(loadedClip->strokeEnabled == expected.strokeEnabled);
+    }
+    QDir(tempRoot).removeRecursively();
+
+    std::cout << "Phase 11C-1 OK | fill_modes=yes | stroke_3styles=yes | border_3align=yes | shadow_alpha=yes | persist_11c=yes\n";
+}
+
+void testPhase11DEffectsCatalog() {
+    using namespace cernia::project;
+    const auto& categories = cernia::media::allEffectCategories();
+    const auto& catalog = cernia::media::allEffectCatalog();
+    assert(categories.size() == 12);
+    const char* expectedIds[12] = {
+        "color_light", "drawing_edge", "blur", "distortion", "procedural", "3d",
+        "move_transform", "repeat", "matte_mask", "opacity", "text", "other"
+    };
+    for (size_t i = 0; i < categories.size(); ++i) {
+        assert(categories[i].id == QString::fromLatin1(expectedIds[i]));
+        assert(!categories[i].name.isEmpty());
+        assert(!categories[i].description.isEmpty());
+        assert(categories[i].illustrationPath ==
+               QStringLiteral("qrc:/qt/qml/Cernia/resources/icons/fx_cat_%1.svg").arg(categories[i].id));
+    }
+    assert(catalog.size() >= 19);
+    for (const auto& category : categories) {
+        int count = 0;
+        for (const auto& meta : catalog) {
+            if (meta.categoryId == category.id) ++count;
+        }
+        assert(count >= 1);
+    }
+    for (const auto& meta : catalog) {
+        assert(!meta.type.isEmpty() && !meta.name.isEmpty() && !meta.description.isEmpty());
+        assert(!meta.param1.label.isEmpty());
+        assert(cernia::media::findEffectMeta(meta.type) != nullptr);
+        bool validCategory = false;
+        for (const auto& category : categories) {
+            if (category.id == meta.categoryId) validCategory = true;
+        }
+        assert(validCategory);
+    }
+
+    QImage source(64, 64, QImage::Format_RGBA8888);
+    for (int y = 0; y < 64; ++y) {
+        uchar* pixels = source.scanLine(y);
+        for (int x = 0; x < 64; ++x) {
+            uchar* p = pixels + x * 4;
+            const bool border = x < 2 || x >= 62 || y < 2 || y >= 62;
+            if (border) {
+                p[0] = 0;
+                p[1] = 0;
+                p[2] = 0;
+                p[3] = 0;
+                continue;
+            }
+            p[0] = static_cast<uchar>((x * 5 + y * 2) % 256);
+            p[1] = static_cast<uchar>((y * 4 + 40) % 256);
+            p[2] = static_cast<uchar>(((x + y) * 3) % 256);
+            p[3] = 255;
+            if (x >= 24 && x < 40 && y >= 24 && y < 40) {
+                p[0] = 0;
+                p[1] = 255;
+                p[2] = 0;
+                p[3] = 255;
+            }
+        }
+    }
+    const auto diffCount = [](const QImage& a, const QImage& b) {
+        int diff = 0;
+        for (int y = 0; y < a.height(); ++y) {
+            const uchar* pa = a.constScanLine(y);
+            const uchar* pb = b.constScanLine(y);
+            for (int x = 0; x < a.width(); ++x) {
+                for (int c = 0; c < 4; ++c) {
+                    if (pa[x * 4 + c] != pb[x * 4 + c]) {
+                        ++diff;
+                        break;
+                    }
+                }
+            }
+        }
+        return diff;
+    };
+
+    int effectId = 1;
+    for (const auto& meta : catalog) {
+        const cernia::media::LayerEffect effect = cernia::media::makeDefaultLayerEffect(effectId++, meta.type);
+        assert(std::abs(effect.param1 - meta.param1.defaultVal) < 1e-9);
+        assert(std::abs(effect.param2 - (meta.hasParam2 ? meta.param2.defaultVal : 0.0)) < 1e-9);
+        const QImage out = cernia::media::applyLayerEffects(source, { effect });
+        assert(!out.isNull() && out.size() == QSize(64, 64));
+    }
+    const auto renderType = [&](const QString& type) {
+        const cernia::media::LayerEffect effect = cernia::media::makeDefaultLayerEffect(1, type);
+        return cernia::media::applyLayerEffects(source, { effect });
+    };
+    for (const QString& type : {
+             QStringLiteral("invert_color"),
+             QStringLiteral("pixelate"),
+             QStringLiteral("chroma_key"),
+             QStringLiteral("alpha_fade"),
+             QStringLiteral("rgb_split"),
+             QStringLiteral("wave_warp"),
+             QStringLiteral("perspective_tilt") }) {
+        const QImage out = renderType(type);
+        assert(!out.isNull() && out.size() == QSize(64, 64));
+        assert(diffCount(source, out) > 0);
+    }
+
+    const QString tempRoot = QDir::tempPath() + QStringLiteral("/cernia_phase11d_") +
+                             QUuid::createUuid().toString(QUuid::Id128).left(8);
+    ProjectStore store(tempRoot, tempRoot + QStringLiteral("/recent_projects.json"));
+    ProjectDocument doc;
+    QString projPath;
+    QString err;
+    assert(store.createProject(QStringLiteral("Phase 11D"), 1920, 1080, 30.0, doc, projPath, err));
+    doc.clips.clear();
+
+    TimelineClip saved;
+    saved.id = 1;
+    saved.trackIndex = 0;
+    saved.sourcePath = QStringLiteral("C:/phase11d.mp4");
+    saved.fileName = QStringLiteral("phase11d.mp4");
+    saved.startMs = 0;
+    saved.inMs = 0;
+    saved.outMs = 400;
+    saved.durationMs = 400;
+    saved.sourceDurationMs = 400;
+    saved.effects.push_back({ 1, QStringLiteral("wave_warp"), true, 22.5, 6.5 });
+    saved.effects.push_back({ 2, QStringLiteral("chroma_key"), true, 140.0, 0.3 });
+    saved.effects.push_back({ 3, QStringLiteral("rgb_split"), false, 14.0, 45.0 });
+    doc.clips.push_back(saved);
+    assert(saveProjectDocument(doc, projPath, err));
+    ProjectDocument loaded;
+    assert(loadProjectDocument(projPath, loaded, err));
+    assert(loaded.clips.size() == 1);
+    const auto& loadedEffects = loaded.clips[0].effects;
+    assert(loadedEffects.size() == 3);
+    const char* expectedTypes[3] = { "wave_warp", "chroma_key", "rgb_split" };
+    for (int i = 0; i < 3; ++i) {
+        assert(loadedEffects[static_cast<size_t>(i)].type == QString::fromLatin1(expectedTypes[i]));
+        assert(std::abs(loadedEffects[static_cast<size_t>(i)].param1 - saved.effects[static_cast<size_t>(i)].param1) < 1e-9);
+        assert(std::abs(loadedEffects[static_cast<size_t>(i)].param2 - saved.effects[static_cast<size_t>(i)].param2) < 1e-9);
+        assert(loadedEffects[static_cast<size_t>(i)].enabled == saved.effects[static_cast<size_t>(i)].enabled);
+    }
+    QDir(tempRoot).removeRecursively();
+
+    std::cout << "Phase 11D OK | categories_12=yes | fx_count=19 | all_fx_render=yes | persist_11d=yes\n";
+}
+
 }
 
 int main(int argc, char* argv[]) {
@@ -1680,6 +2340,10 @@ int main(int argc, char* argv[]) {
     testPhase10AEngine();
     testPhase10BKeyframesAndLayout();
     testPhase10CEffectsAndBlend();
+    testPhase11AAdvancedEasing();
+    testPhase11BTransformAndSpeed();
+    testPhase11CFillBorderShadow();
+    testPhase11DEffectsCatalog();
 
     const auto enc = cernia::media::detectVideoEncoder();
     assert(enc.activeBackend == "NVENC" || enc.activeBackend == "CPU");

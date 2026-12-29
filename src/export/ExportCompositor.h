@@ -20,6 +20,9 @@ struct CompositeLayer {
     double rotationDeg = 0.0;
     double pivotX = 0.0;
     double pivotY = 0.0;
+    double offsetZ = 0.0;
+    double skewX = 0.0;
+    double skewY = 0.0;
     bool flipH = false;
     bool flipV = false;
     bool useNativeSize = false;

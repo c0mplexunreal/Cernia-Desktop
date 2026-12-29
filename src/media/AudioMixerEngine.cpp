@@ -73,6 +73,8 @@ public:
         hasAudio = false;
         eofReached = false;
         residual_.clear();
+        resampleBuf_.clear();
+        resamplePos_ = 0.0;
     }
 
     bool openFor(const MixerAudioClip& clip, int64_t seekMs) {
@@ -86,6 +88,8 @@ public:
         if (reuse) {
             eofReached = false;
             residual_.clear();
+            resampleBuf_.clear();
+            resamplePos_ = 0.0;
             fadeInRemaining_ = 240;
             AVStream* stream = fmt_->streams[audioStreamIdx_];
             int64_t seekTs = av_rescale_q(std::max<int64_t>(0, seekMs), AVRational{1, 1000}, stream->time_base);
@@ -241,6 +245,45 @@ public:
         return gotFrames;
     }
 
+    size_t readResampled(float* dst, size_t wantFrames, double speed) {
+        speed = std::clamp(speed, 0.05, 4.0);
+        if (wantFrames == 0) return 0;
+        const size_t needFrames = static_cast<size_t>(
+            std::floor(resamplePos_ + static_cast<double>(wantFrames - 1) * speed)) + 2;
+        while (resampleBuf_.size() / kOutChannels < needFrames) {
+            const size_t missing = needFrames - resampleBuf_.size() / kOutChannels;
+            std::vector<float> tmp(missing * kOutChannels);
+            const size_t got = readFrames(tmp.data(), missing);
+            if (got == 0) break;
+            resampleBuf_.insert(resampleBuf_.end(), tmp.begin(), tmp.begin() + got * kOutChannels);
+            if (got < missing) break;
+        }
+        const size_t avail = resampleBuf_.size() / kOutChannels;
+        for (size_t f = 0; f < wantFrames; ++f) {
+            const double pos = resamplePos_ + static_cast<double>(f) * speed;
+            const size_t i0 = static_cast<size_t>(std::floor(pos));
+            const double frac = pos - static_cast<double>(i0);
+            for (int ch = 0; ch < kOutChannels; ++ch) {
+                if (i0 + 1 >= avail) {
+                    dst[f * kOutChannels + ch] = 0.0f;
+                } else {
+                    dst[f * kOutChannels + ch] = static_cast<float>(
+                        resampleBuf_[i0 * kOutChannels + ch] * (1.0 - frac) +
+                        resampleBuf_[(i0 + 1) * kOutChannels + ch] * frac);
+                }
+            }
+        }
+        const double advance = resamplePos_ + static_cast<double>(wantFrames) * speed;
+        const size_t consume = static_cast<size_t>(std::floor(advance));
+        resamplePos_ = advance - static_cast<double>(consume);
+        if (consume > 0) {
+            const size_t n = std::min(consume, avail);
+            resampleBuf_.erase(resampleBuf_.begin(), resampleBuf_.begin() + n * kOutChannels);
+            if (n < consume) resamplePos_ = 0.0;
+        }
+        return wantFrames;
+    }
+
 private:
     FmtPtr fmt_;
     CodecPtr codec_;
@@ -250,6 +293,8 @@ private:
     int audioStreamIdx_ = -1;
     int64_t skipUntilMs_ = 0;
     std::deque<float> residual_;
+    std::vector<float> resampleBuf_;
+    double resamplePos_ = 0.0;
     std::string openPath_;
     int fadeInRemaining_ = 0;
 };
@@ -356,8 +401,10 @@ void AudioMixerEngine::runJob(const MixerJob& job, const std::atomic<bool>& canc
             }
         }
         if (firstClip) {
+            const double speed = std::clamp(firstClip->speed, 0.05, 4.0);
             const int64_t initSourceMs =
-                firstClip->sourceInMs + std::max<int64_t>(0, job.startMs - firstClip->timelineStartMs);
+                firstClip->sourceInMs + std::llround(
+                    std::max<int64_t>(0, job.startMs - firstClip->timelineStartMs) * speed);
             streams[t].openFor(*firstClip, initSourceMs);
         }
     }
@@ -402,7 +449,9 @@ void AudioMixerEngine::runJob(const MixerJob& job, const std::atomic<bool>& canc
 
             const bool needsReopen = (streams[t].activeClipId != activeClip->clipId) || !wasAudible[t];
             if (needsReopen) {
-                const int64_t sourceMs = activeClip->sourceInMs + (cursorMs - activeClip->timelineStartMs);
+                const double speed = std::clamp(activeClip->speed, 0.05, 4.0);
+                const int64_t sourceMs = activeClip->sourceInMs +
+                    std::llround((cursorMs - activeClip->timelineStartMs) * speed);
                 streams[t].openFor(*activeClip, sourceMs);
             }
             wasAudible[t] = true;
@@ -410,7 +459,10 @@ void AudioMixerEngine::runJob(const MixerJob& job, const std::atomic<bool>& canc
             if (!streams[t].hasAudio) continue;
 
             std::fill_n(trackBuf.data(), blockSamples, 0.0f);
-            const size_t gotFrames = streams[t].readFrames(trackBuf.data(), blockFrames);
+            const double speed = std::clamp(activeClip->speed, 0.05, 4.0);
+            const size_t gotFrames = std::abs(speed - 1.0) > 0.005
+                ? streams[t].readResampled(trackBuf.data(), blockFrames, speed)
+                : streams[t].readFrames(trackBuf.data(), blockFrames);
             if (gotFrames > 0) {
                 double fadeFactor = 1.0;
                 const int64_t durMs = activeClip->clipDurationMs;

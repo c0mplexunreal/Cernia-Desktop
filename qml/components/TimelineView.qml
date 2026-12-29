@@ -9,6 +9,7 @@ Rectangle {
     property bool expanded: true
     property bool maximized: false
     property bool active: false
+    property int activeTabIndex: 0
     property bool snapEnabled: true
     property real totalDurationMs: appController.timelineModel.totalDurationMs
     property real positionMs: appController.timelineModel.positionMs
@@ -1078,6 +1079,7 @@ Rectangle {
                         required property double fadeInMs
                         required property double fadeOutMs
                         required property var keyframeTimes
+                        required property var keyframeEntries
 
                         readonly property bool isSelected: clipId === root.selectedClipId
                         readonly property color tAccent: missing ? Theme.warn : Theme.trackAccent(trackIndex)
@@ -1361,60 +1363,103 @@ Rectangle {
                         }
 
                         Repeater {
-                            model: clipBlock.keyframeTimes
+                            model: clipBlock.keyframeEntries
 
-                            Rectangle {
-                                id: kfDiamond
-                                required property real modelData
+                            Item {
+                                id: kfWrap
+                                required property var modelData
+                                readonly property var kfEntry: modelData
                                 property real dragDeltaMs: 0
                                 property bool moved: false
-                                width: 11
-                                height: 11
-                                x: ((kfDiamond.modelData + kfDiamond.dragDeltaMs) / 1000.0) * root.pixelsPerSecond - 5.5
+                                readonly property bool inActiveModule: clipBlock.isSelected && (root.activeTabIndex === 0 ||
+                                    (kfEntry.groups && kfEntry.groups.indexOf(root.activeTabIndex) >= 0))
+                                readonly property bool isFocusedKf: inActiveModule &&
+                                    Math.abs((clipBlock.startMs + kfEntry.timeMs) - root.positionMs) <= 20
+                                width: 22
+                                height: 22
+                                x: ((kfEntry.timeMs + dragDeltaMs) / 1000.0) * root.pixelsPerSecond - 11
                                 anchors.bottom: parent.bottom
-                                anchors.bottomMargin: 4
-                                rotation: 45
-                                color: Math.abs((clipBlock.startMs + kfDiamond.modelData) - root.positionMs) <= 20
-                                    ? Theme.accentText
-                                    : Theme.warnText
-                                border.width: 1
-                                border.color: Theme.bgCanvas
-                                z: 8
+                                anchors.bottomMargin: 0
+                                z: isFocusedKf ? 10 : 8
 
-                                MouseArea {
+                                Canvas {
                                     anchors.fill: parent
-                                    preventStealing: true
-                                    hoverEnabled: true
-                                    cursorShape: Qt.PointingHandCursor
-                                    property real pressSceneX: 0
+                                    visible: kfWrap.isFocusedKf
+                                    property real dashPhase: 0
+                                    NumberAnimation on dashPhase {
+                                        from: 0
+                                        to: 12
+                                        duration: 700
+                                        loops: Animation.Infinite
+                                        running: kfWrap.isFocusedKf
+                                    }
+                                    onDashPhaseChanged: requestPaint()
+                                    onVisibleChanged: requestPaint()
+                                    onPaint: {
+                                        const ctx = getContext("2d")
+                                        ctx.clearRect(0, 0, width, height)
+                                        const r = 8
+                                        ctx.save()
+                                        ctx.translate(width * 0.5, height * 0.5)
+                                        ctx.rotate(Math.PI / 4)
+                                        ctx.strokeStyle = "#f4f4f5"
+                                        ctx.lineWidth = 1.5
+                                        ctx.setLineDash([3, 3])
+                                        ctx.lineDashOffset = -dashPhase
+                                        ctx.strokeRect(-r, -r, r * 2, r * 2)
+                                        ctx.restore()
+                                    }
+                                }
 
-                                    onPressed: (mouse) => {
-                                        appController.setActivePane("timeline")
-                                        appController.timelineModel.setSelectedClipId(clipBlock.clipId)
-                                        pressSceneX = mapToItem(lanesArea, mouse.x, 0).x
-                                        kfDiamond.dragDeltaMs = 0
-                                        kfDiamond.moved = false
-                                    }
-                                    onPositionChanged: (mouse) => {
-                                        if (!pressed) return
-                                        const dx = mapToItem(lanesArea, mouse.x, 0).x - pressSceneX
-                                        if (Math.abs(dx) < 3) return
-                                        kfDiamond.moved = true
-                                        kfDiamond.dragDeltaMs = (dx / root.pixelsPerSecond) * 1000.0
-                                    }
-                                    onClicked: {
-                                        if (!kfDiamond.moved)
-                                            appController.seekToMs(clipBlock.startMs + kfDiamond.modelData)
-                                    }
-                                    onReleased: {
-                                        if (kfDiamond.moved) {
-                                            const newRelMs = Math.round(kfDiamond.modelData + kfDiamond.dragDeltaMs)
-                                            appController.moveLayerKeyframeTime(clipBlock.clipId, kfDiamond.modelData, Math.max(0, newRelMs))
+                                Rectangle {
+                                    id: kfDiamond
+                                    anchors.centerIn: parent
+                                    width: 10
+                                    height: 10
+                                    rotation: 45
+                                    color: "#f4f4f5"
+                                    border.width: 1
+                                    border.color: Theme.bgCanvas
+                                    opacity: kfWrap.inActiveModule ? 1.0 : 0.32
+                                    scale: kfWrap.isFocusedKf ? 1.24 : 1.0
+                                    Behavior on opacity { NumberAnimation { duration: Theme.animFast; easing.type: Theme.animEase } }
+                                    Behavior on scale { NumberAnimation { duration: Theme.animFast; easing.type: Theme.animEase } }
+
+                                    MouseArea {
+                                        anchors.fill: parent
+                                        preventStealing: true
+                                        hoverEnabled: true
+                                        cursorShape: Qt.PointingHandCursor
+                                        property real pressSceneX: 0
+
+                                        onPressed: (mouse) => {
+                                            appController.setActivePane("timeline")
+                                            appController.timelineModel.setSelectedClipId(clipBlock.clipId)
+                                            pressSceneX = mapToItem(lanesArea, mouse.x, 0).x
+                                            kfWrap.dragDeltaMs = 0
+                                            kfWrap.moved = false
                                         }
-                                        kfDiamond.dragDeltaMs = 0
-                                    }
-                                    onCanceled: {
-                                        kfDiamond.dragDeltaMs = 0
+                                        onPositionChanged: (mouse) => {
+                                            if (!pressed) return
+                                            const dx = mapToItem(lanesArea, mouse.x, 0).x - pressSceneX
+                                            if (Math.abs(dx) < 3) return
+                                            kfWrap.moved = true
+                                            kfWrap.dragDeltaMs = (dx / root.pixelsPerSecond) * 1000.0
+                                        }
+                                        onClicked: {
+                                            if (!kfWrap.moved)
+                                                appController.seekToMs(clipBlock.startMs + kfWrap.kfEntry.timeMs)
+                                        }
+                                        onReleased: {
+                                            if (kfWrap.moved) {
+                                                const newRelMs = Math.round(kfWrap.kfEntry.timeMs + kfWrap.dragDeltaMs)
+                                                appController.moveLayerKeyframeTime(clipBlock.clipId, kfWrap.kfEntry.timeMs, Math.max(0, newRelMs))
+                                            }
+                                            kfWrap.dragDeltaMs = 0
+                                        }
+                                        onCanceled: {
+                                            kfWrap.dragDeltaMs = 0
+                                        }
                                     }
                                 }
                             }

@@ -6,6 +6,7 @@
 #include <cmath>
 #include <functional>
 #include <limits>
+#include <map>
 #include <set>
 
 namespace {
@@ -50,6 +51,37 @@ int findKeyframeAtOrBefore(const std::vector<cernia::timeline::Keyframe>& track,
     return best;
 }
 
+int keyframeGroupForProp(const std::string& prop) {
+    if (prop == "textColor" || prop == "fillColor2" || prop == "fillGradientAngle") return 1;
+    if (prop == "outlineColor" || prop == "outlineWidth" || prop == "borderColor" ||
+        prop == "borderWidth" || prop.rfind("shadow", 0) == 0) return 2;
+    if (prop == "opacity") return 3;
+    if (prop == "fontSize" || prop == "shapeWidth" || prop == "shapeHeight" ||
+        prop == "cornerRadius" || prop == "volume") return 5;
+    if (prop.rfind("fx:", 0) == 0) return 6;
+    return 4;
+}
+
+void applyEasingSpec(
+    cernia::timeline::Keyframe& kf,
+    const QString& easeType,
+    double x1,
+    double y1,
+    double x2,
+    double y2,
+    double p1,
+    double p2,
+    bool reversed) {
+    kf.easeType = easeType.isEmpty() ? QStringLiteral("bezier") : easeType;
+    kf.easeX1 = std::clamp(x1, 0.0, 1.0);
+    kf.easeY1 = std::clamp(y1, -2.0, 3.0);
+    kf.easeX2 = std::clamp(x2, 0.0, 1.0);
+    kf.easeY2 = std::clamp(y2, -2.0, 3.0);
+    kf.easeParam1 = p1;
+    kf.easeParam2 = p2;
+    kf.easeReversed = reversed;
+}
+
 void upsertIfAnimated(
     TimelineClip& clip,
     const char* prop,
@@ -65,6 +97,9 @@ double keyframePropValue(const TimelineClip& clip, const std::string& prop, QStr
     if (prop == "offsetX") return clip.offsetX;
     if (prop == "offsetY") return clip.offsetY;
     if (prop == "rotationDeg") return clip.rotationDeg;
+    if (prop == "offsetZ") return clip.offsetZ;
+    if (prop == "skewX") return clip.skewX;
+    if (prop == "skewY") return clip.skewY;
     if (prop == "scaleX") return clip.scale;
     if (prop == "scaleY") return clip.scaleY;
     if (prop == "pivotX") return clip.pivotX;
@@ -72,6 +107,9 @@ double keyframePropValue(const TimelineClip& clip, const std::string& prop, QStr
     if (prop == "opacity") return clip.opacity;
     if (prop == "volume") return clip.volume;
     if (prop == "outlineWidth") return clip.outlineWidth;
+    if (prop == "fillGradientAngle") return clip.fillGradientAngle;
+    if (prop == "borderWidth") return clip.borderWidth;
+    if (prop == "shadowAlpha") return clip.shadowAlpha;
     if (prop == "shadowBlur") return clip.shadowBlur;
     if (prop == "shadowOffsetX") return clip.shadowOffsetX;
     if (prop == "shadowOffsetY") return clip.shadowOffsetY;
@@ -91,6 +129,14 @@ double keyframePropValue(const TimelineClip& clip, const std::string& prop, QStr
         if (colorOut) *colorOut = clip.shadowColor;
         return 0.0;
     }
+    if (prop == "fillColor2") {
+        if (colorOut) *colorOut = clip.fillColor2;
+        return 0.0;
+    }
+    if (prop == "borderColor") {
+        if (colorOut) *colorOut = clip.borderColor;
+        return 0.0;
+    }
     return 0.0;
 }
 
@@ -108,6 +154,21 @@ void clampClipKeyframes(TimelineClip& clip, qint64 maxMs) {
             kf.timeMs = std::clamp<qint64>(kf.timeMs, 0, maxMs);
         }
     }
+}
+
+void applySpeedToClip(TimelineClip& target, double clampedSpeed) {
+    const qint64 baseDur = std::max<qint64>(40, std::llround(target.durationMs * target.speed));
+    const qint64 nextDur = std::clamp<qint64>(std::llround(baseDur / clampedSpeed), 40, 3600000);
+    const double ratio = target.speed / clampedSpeed;
+    for (auto& entry : target.keyframes) {
+        for (cernia::timeline::Keyframe& kf : entry.second) {
+            kf.timeMs = std::clamp<qint64>(std::llround(kf.timeMs * ratio), 0, nextDur);
+        }
+    }
+    target.speed = clampedSpeed;
+    target.durationMs = nextDur;
+    target.fadeInMs = std::min(target.fadeInMs, target.durationMs);
+    target.fadeOutMs = std::min(target.fadeOutMs, target.durationMs);
 }
 
 void splitClipKeyframes(TimelineClip& left, TimelineClip& right, qint64 cutRel) {
@@ -153,7 +214,10 @@ TimelineClip evaluateClipAt(const TimelineClip& clip, qint64 timelineMs) {
 
     eval.offsetX = std::clamp(num("offsetX", clip.offsetX), -1920.0, 1920.0);
     eval.offsetY = std::clamp(num("offsetY", clip.offsetY), -1080.0, 1080.0);
-    eval.rotationDeg = std::clamp(num("rotationDeg", clip.rotationDeg), -3600.0, 3600.0);
+    eval.rotationDeg = std::clamp(num("rotationDeg", clip.rotationDeg), -36000.0, 36000.0);
+    eval.offsetZ = std::clamp(num("offsetZ", clip.offsetZ), -2000.0, 900.0);
+    eval.skewX = std::clamp(num("skewX", clip.skewX), -75.0, 75.0);
+    eval.skewY = std::clamp(num("skewY", clip.skewY), -75.0, 75.0);
     eval.scale = std::clamp(num("scaleX", clip.scale), 0.05, 8.0);
     eval.scaleY = std::clamp(num("scaleY", clip.scaleY), 0.05, 8.0);
     eval.pivotX = std::clamp(num("pivotX", clip.pivotX), -4096.0, 4096.0);
@@ -161,6 +225,9 @@ TimelineClip evaluateClipAt(const TimelineClip& clip, qint64 timelineMs) {
     eval.opacity = std::clamp(num("opacity", clip.opacity), 0.0, 1.0);
     eval.volume = std::clamp(num("volume", clip.volume), 0.0, 2.0);
     eval.outlineWidth = std::clamp(static_cast<int>(std::lround(num("outlineWidth", clip.outlineWidth))), 0, 32);
+    eval.fillGradientAngle = std::clamp(num("fillGradientAngle", clip.fillGradientAngle), 0.0, 360.0);
+    eval.borderWidth = std::clamp(static_cast<int>(std::lround(num("borderWidth", clip.borderWidth))), 0, 32);
+    eval.shadowAlpha = std::clamp(num("shadowAlpha", clip.shadowAlpha), 0.0, 1.0);
     eval.shadowBlur = std::clamp(static_cast<int>(std::lround(num("shadowBlur", clip.shadowBlur))), 0, 32);
     eval.shadowOffsetX = std::clamp(num("shadowOffsetX", clip.shadowOffsetX), -4096.0, 4096.0);
     eval.shadowOffsetY = std::clamp(num("shadowOffsetY", clip.shadowOffsetY), -4096.0, 4096.0);
@@ -174,6 +241,8 @@ TimelineClip evaluateClipAt(const TimelineClip& clip, qint64 timelineMs) {
     eval.textColor = col("textColor", clip.textColor);
     eval.outlineColor = col("outlineColor", clip.outlineColor);
     eval.shadowColor = col("shadowColor", clip.shadowColor);
+    eval.fillColor2 = col("fillColor2", clip.fillColor2);
+    eval.borderColor = col("borderColor", clip.borderColor);
     for (auto& effect : eval.effects) {
         const std::string p1Key = "fx:" + std::to_string(effect.id) + ":p1";
         const std::string p2Key = "fx:" + std::to_string(effect.id) + ":p2";
@@ -306,6 +375,30 @@ QVariant TimelineModel::data(const QModelIndex& index, int role) const {
         for (const qint64 t : times) out.push_back(t);
         return out;
     }
+    case KeyframeEntriesRole: {
+        std::map<qint64, std::vector<int>> groupsByTime;
+        for (const auto& entry : clip.keyframes) {
+            const int group = keyframeGroupForProp(entry.first);
+            for (const auto& kf : entry.second) {
+                auto& groups = groupsByTime[kf.timeMs];
+                if (std::find(groups.begin(), groups.end(), group) == groups.end()) {
+                    groups.push_back(group);
+                }
+            }
+        }
+        QVariantList out;
+        out.reserve(static_cast<qsizetype>(groupsByTime.size()));
+        for (const auto& [timeMs, groups] : groupsByTime) {
+            QVariantList groupList;
+            groupList.reserve(static_cast<qsizetype>(groups.size()));
+            for (const int group : groups) groupList.push_back(group);
+            QVariantMap entry;
+            entry.insert(QStringLiteral("timeMs"), static_cast<double>(timeMs));
+            entry.insert(QStringLiteral("groups"), groupList);
+            out.push_back(entry);
+        }
+        return out;
+    }
     default: return {};
     }
 }
@@ -341,6 +434,7 @@ QHash<int, QByteArray> TimelineModel::roleNames() const {
         {IsShapeRole, "isShape"},
         {ShapeTypeRole, "shapeType"},
         {KeyframeTimesRole, "keyframeTimes"},
+        {KeyframeEntriesRole, "keyframeEntries"},
     };
 }
 
@@ -638,6 +732,10 @@ int TimelineModel::addClipAt(
     clip.durationMs = durationMs;
     clip.sourceDurationMs = durationMs;
     clip.aspectRatio = aspectRatio > 0.0 ? aspectRatio : (16.0 / 9.0);
+    clip.fillMode = QStringLiteral("default");
+    clip.strokeEnabled = false;
+    clip.borderEnabled = false;
+    clip.shadowEnabled = false;
     clip.layerOrder = nextLayerOrder();
     clips_.push_back(clip);
 
@@ -703,6 +801,10 @@ int TimelineModel::addLinkedVideoAudioClip(
     videoClip.durationMs = durationMs;
     videoClip.sourceDurationMs = durationMs;
     videoClip.aspectRatio = aspectRatio > 0.0 ? aspectRatio : (16.0 / 9.0);
+    videoClip.fillMode = QStringLiteral("default");
+    videoClip.strokeEnabled = false;
+    videoClip.borderEnabled = false;
+    videoClip.shadowEnabled = false;
     videoClip.linkGroupId = gid;
     videoClip.layerOrder = nextLayerOrder();
 
@@ -802,6 +904,8 @@ int TimelineModel::addTextClipAt(
     clip.isText = true;
     clip.isAudio = false;
     clip.textContent = text;
+    clip.fillMode = QStringLiteral("solid");
+    clip.strokeEnabled = true;
     clip.layerOrder = nextLayerOrder();
     clips_.push_back(clip);
 
@@ -844,8 +948,9 @@ int TimelineModel::addShapeClipAt(
     clip.isAudio = false;
     clip.shapeType = shapeType.isEmpty() ? QStringLiteral("roundedRect") : shapeType;
     clip.textColor = QStringLiteral("#e4e4e7");
-    clip.strokeEnabled = false;
     clip.outlineWidth = 0;
+    clip.fillMode = QStringLiteral("solid");
+    clip.strokeEnabled = true;
     clip.layerOrder = nextLayerOrder();
     clips_.push_back(clip);
 
@@ -1220,7 +1325,10 @@ bool TimelineModel::updateClipProperties(
         upsertIfAnimated(c, "volume", relMs, nVol);
     }
     QList<int> roles{ScaleRole, OffsetXRole, OffsetYRole, OpacityRole, VolumeRole};
-    if (keyed) roles.push_back(KeyframeTimesRole);
+    if (keyed) {
+        roles.push_back(KeyframeTimesRole);
+        roles.push_back(KeyframeEntriesRole);
+    }
     emit dataChanged(index(row), index(row), roles);
     if (c.linkGroupId > 0) {
         const int partnerRow = partnerIndexOfClip(clipId);
@@ -1313,7 +1421,10 @@ bool TimelineModel::updateClipText(
         upsertIfAnimated(c, "outlineWidth", relMs, nOutline);
     }
     QList<int> roles{FileNameRole, TextContentRole};
-    if (keyed) roles.push_back(KeyframeTimesRole);
+    if (keyed) {
+        roles.push_back(KeyframeTimesRole);
+        roles.push_back(KeyframeEntriesRole);
+    }
     emit dataChanged(index(row), index(row), roles);
     emit clipVisualPropsChanged();
     return true;
@@ -1610,7 +1721,7 @@ bool TimelineModel::updateLayerTransform(
     const double nScaleY = scaleLinked ? nScaleX : std::clamp(scaleY, 0.05, 8.0);
     const double nOffsetX = std::clamp(offsetX, -1920.0, 1920.0);
     const double nOffsetY = std::clamp(offsetY, -1080.0, 1080.0);
-    const double nRotation = std::clamp(rotationDeg, -3600.0, 3600.0);
+    const double nRotation = std::clamp(rotationDeg, -36000.0, 36000.0);
     const double nPivotX = std::clamp(pivotX, -4096.0, 4096.0);
     const double nPivotY = std::clamp(pivotY, -4096.0, 4096.0);
     const double nOpacity = std::clamp(opacity, 0.0, 1.0);
@@ -1647,9 +1758,73 @@ bool TimelineModel::updateLayerTransform(
         upsertIfAnimated(c, "opacity", relMs, nOpacity);
     }
     QList<int> roles{ScaleRole, OffsetXRole, OffsetYRole, OpacityRole};
-    if (keyed) roles.push_back(KeyframeTimesRole);
+    if (keyed) {
+        roles.push_back(KeyframeTimesRole);
+        roles.push_back(KeyframeEntriesRole);
+    }
     emit dataChanged(index(row), index(row), roles);
     emit clipVisualPropsChanged();
+    return true;
+}
+
+bool TimelineModel::updateLayerExtraTransform(
+    int clipId,
+    double offsetZ,
+    double skewX,
+    double skewY,
+    bool recordUndo) {
+    const int row = indexOfClip(clipId);
+    if (row < 0) return false;
+    TimelineClip& c = clips_[static_cast<size_t>(row)];
+    const double nOffsetZ = std::clamp(offsetZ, -2000.0, 900.0);
+    const double nSkewX = std::clamp(skewX, -75.0, 75.0);
+    const double nSkewY = std::clamp(skewY, -75.0, 75.0);
+    if (std::abs(c.offsetZ - nOffsetZ) < 1e-6 && std::abs(c.skewX - nSkewX) < 1e-6 &&
+        std::abs(c.skewY - nSkewY) < 1e-6) {
+        return false;
+    }
+    const qint64 relMs = std::clamp<qint64>(positionMs_ - c.startMs, 0, c.durationMs);
+    const bool keyed = c.hasKeyframes();
+    if (recordUndo || inUndoGroup_) pushUndoSnapshot(captureSnapshot());
+    c.offsetZ = nOffsetZ;
+    c.skewX = nSkewX;
+    c.skewY = nSkewY;
+    if (keyed) {
+        upsertIfAnimated(c, "offsetZ", relMs, nOffsetZ);
+        upsertIfAnimated(c, "skewX", relMs, nSkewX);
+        upsertIfAnimated(c, "skewY", relMs, nSkewY);
+    }
+    QList<int> roles{OffsetXRole, OffsetYRole};
+    if (keyed) {
+        roles.push_back(KeyframeTimesRole);
+        roles.push_back(KeyframeEntriesRole);
+    }
+    emit dataChanged(index(row), index(row), roles);
+    emit clipVisualPropsChanged();
+    return true;
+}
+
+bool TimelineModel::updateClipSpeed(int clipId, double newSpeed, bool recordUndo) {
+    const int row = indexOfClip(clipId);
+    if (row < 0) return false;
+    TimelineClip& c = clips_[static_cast<size_t>(row)];
+    if (c.layerLocked) return false;
+    const double nSpeed = std::clamp(newSpeed, 0.05, 4.0);
+    if (std::abs(c.speed - nSpeed) < 1e-6) return false;
+
+    const int partnerRow = c.linkGroupId > 0 ? partnerIndexOfClip(clipId) : -1;
+    const bool applyPartner = partnerRow >= 0 && !clips_[static_cast<size_t>(partnerRow)].layerLocked;
+    if (recordUndo || inUndoGroup_) pushUndoSnapshot(captureSnapshot());
+    applySpeedToClip(c, nSpeed);
+    emit dataChanged(index(row), index(row), {DurationMsRole, FadeInMsRole, FadeOutMsRole, KeyframeTimesRole, KeyframeEntriesRole});
+    if (applyPartner) {
+        applySpeedToClip(clips_[static_cast<size_t>(partnerRow)], nSpeed);
+        emit dataChanged(index(partnerRow), index(partnerRow), {DurationMsRole, FadeInMsRole, FadeOutMsRole, KeyframeTimesRole, KeyframeEntriesRole});
+    }
+    recomputeTotalDuration();
+    emit totalDurationChanged();
+    emit clipVisualPropsChanged();
+    emit timelineChanged();
     return true;
 }
 
@@ -1705,6 +1880,174 @@ bool TimelineModel::updateLayerStyle(
     }
     emit dataChanged(index(row), index(row));
     emit clipVisualPropsChanged();
+    return true;
+}
+
+bool TimelineModel::updateLayerFill(
+    int clipId,
+    const QString& fillMode,
+    const QString& fillColor,
+    const QString& fillColor2,
+    const QString& gradientType,
+    double gradientAngle,
+    bool recordUndo) {
+    const int row = indexOfClip(clipId);
+    if (row < 0) return false;
+    TimelineClip& c = clips_[static_cast<size_t>(row)];
+    if (c.layerLocked || c.isAudio) return false;
+    const double nAngle = std::clamp(gradientAngle, 0.0, 360.0);
+    const bool nFillEnabled = fillMode != QStringLiteral("none");
+    if (c.fillMode == fillMode && c.textColor == fillColor && c.fillColor2 == fillColor2 &&
+        c.fillGradientType == gradientType && std::abs(c.fillGradientAngle - nAngle) < 1e-6 &&
+        c.fillEnabled == nFillEnabled) {
+        return false;
+    }
+    if (recordUndo || inUndoGroup_) pushUndoSnapshot(captureSnapshot());
+    const qint64 relMs = std::clamp<qint64>(positionMs_ - c.startMs, 0, c.durationMs);
+    c.fillMode = fillMode;
+    c.fillEnabled = nFillEnabled;
+    c.textColor = fillColor;
+    c.fillColor2 = fillColor2;
+    c.fillGradientType = gradientType;
+    c.fillGradientAngle = nAngle;
+    upsertIfAnimated(c, "textColor", relMs, 0.0, fillColor);
+    upsertIfAnimated(c, "fillColor2", relMs, 0.0, fillColor2);
+    upsertIfAnimated(c, "fillGradientAngle", relMs, nAngle);
+    emit dataChanged(index(row), index(row));
+    emit clipVisualPropsChanged();
+    return true;
+}
+
+bool TimelineModel::updateLayerStroke(
+    int clipId,
+    bool enabled,
+    const QString& color,
+    int width,
+    const QString& style,
+    bool recordUndo) {
+    const int row = indexOfClip(clipId);
+    if (row < 0) return false;
+    TimelineClip& c = clips_[static_cast<size_t>(row)];
+    if (c.layerLocked || c.isAudio) return false;
+    const int nWidth = std::clamp(width, 0, 32);
+    if (c.strokeEnabled == enabled && c.outlineColor == color &&
+        c.outlineWidth == nWidth && c.strokeStyle == style) {
+        return false;
+    }
+    if (recordUndo || inUndoGroup_) pushUndoSnapshot(captureSnapshot());
+    const qint64 relMs = std::clamp<qint64>(positionMs_ - c.startMs, 0, c.durationMs);
+    c.strokeEnabled = enabled;
+    c.outlineColor = color;
+    c.outlineWidth = nWidth;
+    c.strokeStyle = style;
+    upsertIfAnimated(c, "outlineColor", relMs, 0.0, color);
+    upsertIfAnimated(c, "outlineWidth", relMs, nWidth);
+    emit dataChanged(index(row), index(row));
+    emit clipVisualPropsChanged();
+    return true;
+}
+
+bool TimelineModel::updateLayerBorder(
+    int clipId,
+    bool enabled,
+    const QString& color,
+    int width,
+    const QString& align,
+    bool recordUndo) {
+    const int row = indexOfClip(clipId);
+    if (row < 0) return false;
+    TimelineClip& c = clips_[static_cast<size_t>(row)];
+    if (c.layerLocked || c.isAudio) return false;
+    const int nWidth = std::clamp(width, 0, 32);
+    if (c.borderEnabled == enabled && c.borderColor == color &&
+        c.borderWidth == nWidth && c.borderAlign == align) {
+        return false;
+    }
+    if (recordUndo || inUndoGroup_) pushUndoSnapshot(captureSnapshot());
+    const qint64 relMs = std::clamp<qint64>(positionMs_ - c.startMs, 0, c.durationMs);
+    c.borderEnabled = enabled;
+    c.borderColor = color;
+    c.borderWidth = nWidth;
+    c.borderAlign = align;
+    upsertIfAnimated(c, "borderColor", relMs, 0.0, color);
+    upsertIfAnimated(c, "borderWidth", relMs, nWidth);
+    emit dataChanged(index(row), index(row));
+    emit clipVisualPropsChanged();
+    return true;
+}
+
+bool TimelineModel::updateLayerShadow(
+    int clipId,
+    bool enabled,
+    const QString& color,
+    double alpha,
+    int blur,
+    double offsetX,
+    double offsetY,
+    bool recordUndo) {
+    const int row = indexOfClip(clipId);
+    if (row < 0) return false;
+    TimelineClip& c = clips_[static_cast<size_t>(row)];
+    if (c.layerLocked || c.isAudio) return false;
+    const double nAlpha = std::clamp(alpha, 0.0, 1.0);
+    const int nBlur = std::clamp(blur, 0, 32);
+    const double nOffsetX = std::clamp(offsetX, -4096.0, 4096.0);
+    const double nOffsetY = std::clamp(offsetY, -4096.0, 4096.0);
+    if (c.shadowEnabled == enabled && c.shadowColor == color &&
+        std::abs(c.shadowAlpha - nAlpha) < 1e-6 && c.shadowBlur == nBlur &&
+        std::abs(c.shadowOffsetX - nOffsetX) < 1e-6 && std::abs(c.shadowOffsetY - nOffsetY) < 1e-6) {
+        return false;
+    }
+    if (recordUndo || inUndoGroup_) pushUndoSnapshot(captureSnapshot());
+    const qint64 relMs = std::clamp<qint64>(positionMs_ - c.startMs, 0, c.durationMs);
+    c.shadowEnabled = enabled;
+    c.shadowColor = color;
+    c.shadowAlpha = nAlpha;
+    c.shadowBlur = nBlur;
+    c.shadowOffsetX = nOffsetX;
+    c.shadowOffsetY = nOffsetY;
+    upsertIfAnimated(c, "shadowColor", relMs, 0.0, color);
+    upsertIfAnimated(c, "shadowAlpha", relMs, nAlpha);
+    upsertIfAnimated(c, "shadowBlur", relMs, nBlur);
+    upsertIfAnimated(c, "shadowOffsetX", relMs, nOffsetX);
+    upsertIfAnimated(c, "shadowOffsetY", relMs, nOffsetY);
+    emit dataChanged(index(row), index(row));
+    emit clipVisualPropsChanged();
+    return true;
+}
+
+bool TimelineModel::replaceClipMediaSource(
+    int clipId,
+    const QString& newSourcePath,
+    const QString& newFileName,
+    qint64 newSourceDurationMs,
+    double newAspectRatio) {
+    const int row = indexOfClip(clipId);
+    if (row < 0) return false;
+    TimelineClip& c = clips_[static_cast<size_t>(row)];
+    if (c.layerLocked || c.isAudio || c.isText || c.isShape) return false;
+    pushUndoSnapshot(captureSnapshot());
+    c.sourcePath = newSourcePath;
+    c.fileName = newFileName;
+    c.missing = false;
+    if (std::isfinite(newAspectRatio) && newAspectRatio > 0.05) {
+        c.aspectRatio = newAspectRatio;
+    }
+    if (newSourceDurationMs > 0) {
+        c.sourceDurationMs = newSourceDurationMs;
+        c.inMs = std::clamp<qint64>(c.inMs, 0, std::max<qint64>(0, newSourceDurationMs - 1));
+        if (c.outMs <= c.inMs || c.outMs > newSourceDurationMs) c.outMs = newSourceDurationMs;
+        c.durationMs = std::max<qint64>(1, c.outMs - c.inMs);
+    }
+    c.durationMs = std::clamp<qint64>(c.durationMs, 1, std::max<qint64>(1, c.sourceDurationMs));
+    c.fadeInMs = std::min(c.fadeInMs, c.durationMs);
+    c.fadeOutMs = std::min(c.fadeOutMs, c.durationMs);
+    clampClipKeyframes(c, c.durationMs);
+    recomputeTotalDuration();
+    emit dataChanged(index(row), index(row), {SourcePathRole, FileNameRole, MissingRole, AspectRatioRole, InMsRole, OutMsRole, DurationMsRole, SourceDurationMsRole});
+    emit clipVisualPropsChanged();
+    emit totalDurationChanged();
+    emit timelineChanged();
     return true;
 }
 
@@ -1766,7 +2109,7 @@ int TimelineModel::addLayerEffect(int clipId, const QString& type) {
     pushUndoSnapshot(captureSnapshot());
     const int effectId = c.nextEffectId++;
     c.effects.push_back(cernia::media::makeDefaultLayerEffect(effectId, effectType));
-    emit dataChanged(index(row), index(row), {KeyframeTimesRole});
+    emit dataChanged(index(row), index(row), {KeyframeTimesRole, KeyframeEntriesRole});
     emit clipVisualPropsChanged();
     return effectId;
 }
@@ -1783,7 +2126,7 @@ bool TimelineModel::removeLayerEffect(int clipId, int effectId) {
     c.effects.erase(it);
     c.keyframes.erase("fx:" + std::to_string(effectId) + ":p1");
     c.keyframes.erase("fx:" + std::to_string(effectId) + ":p2");
-    emit dataChanged(index(row), index(row), {KeyframeTimesRole});
+    emit dataChanged(index(row), index(row), {KeyframeTimesRole, KeyframeEntriesRole});
     emit clipVisualPropsChanged();
     return true;
 }
@@ -1799,7 +2142,7 @@ bool TimelineModel::setLayerEffectEnabled(int clipId, int effectId, bool enabled
     if (it->enabled == enabled) return true;
     pushUndoSnapshot(captureSnapshot());
     it->enabled = enabled;
-    emit dataChanged(index(row), index(row), {KeyframeTimesRole});
+    emit dataChanged(index(row), index(row), {KeyframeTimesRole, KeyframeEntriesRole});
     emit clipVisualPropsChanged();
     return true;
 }
@@ -1821,7 +2164,7 @@ bool TimelineModel::moveLayerEffectOrder(int clipId, int effectId, int delta) {
     } else {
         std::rotate(c.effects.begin() + to, c.effects.begin() + from, c.effects.begin() + from + 1);
     }
-    emit dataChanged(index(row), index(row), {KeyframeTimesRole});
+    emit dataChanged(index(row), index(row), {KeyframeTimesRole, KeyframeEntriesRole});
     emit clipVisualPropsChanged();
     return true;
 }
@@ -1878,7 +2221,7 @@ bool TimelineModel::updateLayerEffectParams(
     if (p1 != c.keyframes.end()) cernia::timeline::upsertKeyframe(p1->second, relMs, next1, {});
     const auto p2 = c.keyframes.find(p2Key);
     if (p2 != c.keyframes.end()) cernia::timeline::upsertKeyframe(p2->second, relMs, next2, {});
-    emit dataChanged(index(row), index(row), {KeyframeTimesRole});
+    emit dataChanged(index(row), index(row), {KeyframeTimesRole, KeyframeEntriesRole});
     emit clipVisualPropsChanged();
     return true;
 }
@@ -2187,7 +2530,7 @@ bool TimelineModel::toggleKeyframe(int clipId, const QString& propName, qint64 t
             pushUndoSnapshot(captureSnapshot());
             it->second.erase(it->second.begin() + idx);
             if (it->second.empty()) c.keyframes.erase(it);
-            emit dataChanged(index(row), index(row), {KeyframeTimesRole});
+            emit dataChanged(index(row), index(row), {KeyframeTimesRole, KeyframeEntriesRole});
             emit clipVisualPropsChanged();
             return true;
         }
@@ -2217,7 +2560,7 @@ bool TimelineModel::toggleKeyframe(int clipId, const QString& propName, qint64 t
     if (!effectParam) value = keyframePropValue(eval, key, &color);
     pushUndoSnapshot(captureSnapshot());
     cernia::timeline::upsertKeyframe(c.keyframes[key], relMs, value, color);
-    emit dataChanged(index(row), index(row), {KeyframeTimesRole});
+    emit dataChanged(index(row), index(row), {KeyframeTimesRole, KeyframeEntriesRole});
     emit clipVisualPropsChanged();
     return true;
 }
@@ -2269,10 +2612,14 @@ QVariantMap TimelineModel::keyframeEasingAt(
     qint64 timelineMs) const {
     QVariantMap out;
     out.insert(QStringLiteral("valid"), false);
+    out.insert(QStringLiteral("type"), QStringLiteral("bezier"));
     out.insert(QStringLiteral("x1"), 0.0);
     out.insert(QStringLiteral("y1"), 0.0);
     out.insert(QStringLiteral("x2"), 1.0);
     out.insert(QStringLiteral("y2"), 1.0);
+    out.insert(QStringLiteral("p1"), 3.0);
+    out.insert(QStringLiteral("p2"), 0.5);
+    out.insert(QStringLiteral("reversed"), false);
     const auto* c = clipById(clipId);
     if (!c) return out;
     const auto it = c->keyframes.find(propName.toStdString());
@@ -2281,10 +2628,14 @@ QVariantMap TimelineModel::keyframeEasingAt(
     if (idx < 0) return out;
     const auto& kf = it->second[static_cast<size_t>(idx)];
     out.insert(QStringLiteral("valid"), true);
+    out.insert(QStringLiteral("type"), kf.easeType);
     out.insert(QStringLiteral("x1"), kf.easeX1);
     out.insert(QStringLiteral("y1"), kf.easeY1);
     out.insert(QStringLiteral("x2"), kf.easeX2);
     out.insert(QStringLiteral("y2"), kf.easeY2);
+    out.insert(QStringLiteral("p1"), kf.easeParam1);
+    out.insert(QStringLiteral("p2"), kf.easeParam2);
+    out.insert(QStringLiteral("reversed"), kf.easeReversed);
     return out;
 }
 
@@ -2296,6 +2647,22 @@ bool TimelineModel::setKeyframeEasing(
     double y1,
     double x2,
     double y2) {
+    return setKeyframeEasingSpec(
+        clipId, propName, timelineMs, QStringLiteral("bezier"), x1, y1, x2, y2, 3.0, 0.5, false);
+}
+
+bool TimelineModel::setKeyframeEasingSpec(
+    int clipId,
+    const QString& propName,
+    qint64 timelineMs,
+    const QString& easeType,
+    double x1,
+    double y1,
+    double x2,
+    double y2,
+    double p1,
+    double p2,
+    bool reversed) {
     const int row = indexOfClip(clipId);
     if (row < 0) return false;
     TimelineClip& c = clips_[static_cast<size_t>(row)];
@@ -2304,12 +2671,50 @@ bool TimelineModel::setKeyframeEasing(
     const int idx = findKeyframeAtOrBefore(it->second, timelineMs - c.startMs);
     if (idx < 0) return false;
     pushUndoSnapshot(captureSnapshot());
-    auto& kf = it->second[static_cast<size_t>(idx)];
-    kf.easeX1 = std::clamp(x1, 0.0, 1.0);
-    kf.easeY1 = std::clamp(y1, -2.0, 3.0);
-    kf.easeX2 = std::clamp(x2, 0.0, 1.0);
-    kf.easeY2 = std::clamp(y2, -2.0, 3.0);
-    emit dataChanged(index(row), index(row), {KeyframeTimesRole});
+    applyEasingSpec(it->second[static_cast<size_t>(idx)], easeType, x1, y1, x2, y2, p1, p2, reversed);
+    emit dataChanged(index(row), index(row), {KeyframeTimesRole, KeyframeEntriesRole});
+    emit clipVisualPropsChanged();
+    return true;
+}
+
+bool TimelineModel::applyEasingToAllKeyframes(
+    int clipId,
+    const QString& propName,
+    const QString& easeType,
+    double x1,
+    double y1,
+    double x2,
+    double y2,
+    double p1,
+    double p2,
+    bool reversed) {
+    const int row = indexOfClip(clipId);
+    if (row < 0) return false;
+    TimelineClip& c = clips_[static_cast<size_t>(row)];
+    const std::string key = propName.toStdString();
+    bool any = false;
+    if (key.empty()) {
+        for (const auto& entry : c.keyframes) {
+            if (!entry.second.empty()) {
+                any = true;
+                break;
+            }
+        }
+    } else {
+        const auto it = c.keyframes.find(key);
+        any = it != c.keyframes.end() && !it->second.empty();
+    }
+    if (!any) return false;
+    pushUndoSnapshot(captureSnapshot());
+    const auto apply = [&](std::vector<cernia::timeline::Keyframe>& track) {
+        for (auto& kf : track) applyEasingSpec(kf, easeType, x1, y1, x2, y2, p1, p2, reversed);
+    };
+    if (key.empty()) {
+        for (auto& entry : c.keyframes) apply(entry.second);
+    } else {
+        apply(c.keyframes[key]);
+    }
+    emit dataChanged(index(row), index(row), {KeyframeTimesRole, KeyframeEntriesRole});
     emit clipVisualPropsChanged();
     return true;
 }
@@ -2343,7 +2748,7 @@ bool TimelineModel::moveKeyframeTime(int clipId, qint64 oldRelMs, qint64 newRelM
             });
         }
     }
-    emit dataChanged(index(row), index(row), {KeyframeTimesRole});
+    emit dataChanged(index(row), index(row), {KeyframeTimesRole, KeyframeEntriesRole});
     emit clipVisualPropsChanged();
     return true;
 }
@@ -2679,7 +3084,11 @@ std::vector<ActiveClipLookup> TimelineModel::clipStackAtPosition(qint64 posMs) c
             entry.clipId = clip.id;
             entry.trackIndex = clip.trackIndex;
             entry.sourcePath = clip.sourcePath;
-            entry.localPtsMs = (probeMs - clip.startMs) + clip.inMs;
+            const double speed = std::clamp(clip.speed, 0.05, 4.0);
+            entry.localPtsMs = clip.inMs + std::llround((probeMs - clip.startMs) * speed);
+            if (!clip.isText && !clip.isShape && entry.localPtsMs >= clip.outMs) {
+                entry.localPtsMs = std::max<qint64>(clip.inMs, clip.outMs - 1);
+            }
             entry.aspectRatio = clip.aspectRatio;
             entry.audioMuted = isTrackMuted(clip.trackIndex);
             entry.scale = eval.scale;
@@ -2694,6 +3103,10 @@ std::vector<ActiveClipLookup> TimelineModel::clipStackAtPosition(qint64 posMs) c
             entry.rotationDeg = eval.rotationDeg;
             entry.pivotX = eval.pivotX;
             entry.pivotY = eval.pivotY;
+            entry.offsetZ = eval.offsetZ;
+            entry.skewX = eval.skewX;
+            entry.skewY = eval.skewY;
+            entry.speed = speed;
             entry.flipH = eval.flipH;
             entry.flipV = eval.flipV;
             entry.blendMode = eval.blendMode;
@@ -2752,6 +3165,7 @@ std::vector<PlaybackSegment> TimelineModel::buildPlaybackSegments(qint64 fromMs)
             seg.aspectRatio = winner.aspectRatio;
             seg.audioMuted = winner.audioMuted;
             seg.volume = winner.volume;
+            seg.speed = winner.speed;
         }
         segments.push_back(std::move(seg));
     }

@@ -30,6 +30,7 @@ struct DecoderSegment {
     int64_t timelineEndMs = 0;
     std::string utf8Path;
     int64_t sourceInMs = 0;
+    double speed = 1.0;
 };
 
 class FrameDecoder {

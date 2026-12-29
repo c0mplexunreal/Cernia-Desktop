@@ -110,6 +110,7 @@ public:
         videoStreamIdx_ = -1;
         openPath_.clear();
         lastDecodedPtsMs_ = -1;
+        lastScaledPtsMs_ = -1;
         swsSrcW_ = 0;
         swsSrcH_ = 0;
         swsSrcFmt_ = AV_PIX_FMT_NONE;
@@ -191,6 +192,7 @@ public:
         videoStreamIdx_ = vIdx;
         openPath_ = utf8Path;
         lastDecodedPtsMs_ = -1;
+        lastScaledPtsMs_ = -1;
         return true;
     }
 
@@ -209,6 +211,7 @@ public:
         }
         avcodec_flush_buffers(codec_.get());
         lastDecodedPtsMs_ = -1;
+        lastScaledPtsMs_ = -1;
         return true;
     }
 
@@ -349,6 +352,7 @@ public:
         DecodedFrame& outFrame,
         int maxEdge,
         int64_t minPtsMs,
+        int64_t minScaleIntervalMs,
         bool& eofFlushed,
         std::string& errorOut) {
         if (!fmt_ || !codec_ || videoStreamIdx_ < 0) {
@@ -366,7 +370,13 @@ public:
                     av_frame_unref(frame_.get());
                     continue;
                 }
+                if (minScaleIntervalMs > 0 && lastScaledPtsMs_ >= 0 &&
+                    ptsMs >= lastScaledPtsMs_ && ptsMs - lastScaledPtsMs_ < minScaleIntervalMs) {
+                    av_frame_unref(frame_.get());
+                    continue;
+                }
                 const bool ok = scaleFrame(frame_.get(), ptsMs, maxEdge, outFrame, errorOut);
+                lastScaledPtsMs_ = ptsMs;
                 av_frame_unref(frame_.get());
                 return ok ? 1 : -1;
             }
@@ -406,6 +416,7 @@ private:
     int videoStreamIdx_ = -1;
     std::string openPath_;
     int64_t lastDecodedPtsMs_ = -1;
+    int64_t lastScaledPtsMs_ = -1;
     int swsSrcW_ = 0;
     int swsSrcH_ = 0;
     AVPixelFormat swsSrcFmt_ = AV_PIX_FMT_NONE;
@@ -599,7 +610,10 @@ void FrameDecoder::workerLoop() {
                 session.seekTo(seg.sourceInMs);
             }
             bool eofFlushed = false;
-            const int64_t segLenMs = seg.timelineEndMs - seg.timelineStartMs;
+            const double speed = std::clamp(seg.speed, 0.05, 4.0);
+            const int64_t minScaleIntervalMs = speed > 1.5
+                ? static_cast<int64_t>(std::llround((1000.0 / 60.0) * speed))
+                : 0;
             bool firstFrameInSeg = true;
 
             while (!isCancelled()) {
@@ -608,19 +622,20 @@ void FrameDecoder::workerLoop() {
                     ? (alreadyNearStart ? std::max<int64_t>(0, seg.sourceInMs - 60) : seg.sourceInMs)
                     : 0;
                 const int status = session.decodeSequentialNext(
-                    frame, kMaxPreviewEdge, minPtsMs, eofFlushed, err);
+                    frame, kMaxPreviewEdge, minPtsMs, minScaleIntervalMs, eofFlushed, err);
                 if (status <= 0) {
                     break;
                 }
                 if (frame.ptsMs < seg.sourceInMs) {
                     continue;
                 }
-                const int64_t relMs = frame.ptsMs - seg.sourceInMs;
-                if (relMs >= segLenMs) {
+                const int64_t timelinePtsMs = seg.timelineStartMs +
+                    std::llround((frame.ptsMs - seg.sourceInMs) / speed);
+                if (timelinePtsMs > seg.timelineEndMs) {
                     break;
                 }
 
-                frame.timelinePtsMs = firstFrameInSeg ? seg.timelineStartMs : (seg.timelineStartMs + relMs);
+                frame.timelinePtsMs = firstFrameInSeg ? seg.timelineStartMs : timelinePtsMs;
                 firstFrameInSeg = false;
                 frame.generation = job.generation;
                 frame.frameId = nextFrameId();

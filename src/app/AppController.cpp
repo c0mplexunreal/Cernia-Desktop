@@ -58,6 +58,37 @@ QImage wrapFrameZeroCopy(const cernia::media::DecodedFrame& frame) {
         holder);
 }
 
+bool isStaticImagePath(const QString& path) {
+    const QString suffix = QFileInfo(path).suffix().toLower();
+    return suffix == QStringLiteral("png") || suffix == QStringLiteral("jpg") ||
+           suffix == QStringLiteral("jpeg") || suffix == QStringLiteral("webp") ||
+           suffix == QStringLiteral("bmp");
+}
+
+cernia::media::LayerStyleSpec makeRasterStyleSpec(const TimelineClip& clip) {
+    cernia::media::LayerStyleSpec style;
+    style.fillMode = clip.fillMode;
+    style.fillColor = clip.textColor;
+    style.fillColor2 = clip.fillColor2;
+    style.fillGradientType = clip.fillGradientType;
+    style.fillGradientAngle = clip.fillGradientAngle;
+    style.strokeEnabled = clip.strokeEnabled;
+    style.strokeColor = clip.outlineColor;
+    style.strokeWidth = clip.outlineWidth;
+    style.strokeStyle = clip.strokeStyle;
+    style.borderEnabled = clip.borderEnabled;
+    style.borderColor = clip.borderColor;
+    style.borderWidth = clip.borderWidth;
+    style.borderAlign = clip.borderAlign;
+    style.shadowEnabled = clip.shadowEnabled;
+    style.shadowColor = clip.shadowColor;
+    style.shadowAlpha = clip.shadowAlpha;
+    style.shadowBlur = clip.shadowBlur;
+    style.shadowOffsetX = clip.shadowOffsetX;
+    style.shadowOffsetY = clip.shadowOffsetY;
+    return style;
+}
+
 }
 
 AppController::AppController(QObject* parent)
@@ -1130,17 +1161,17 @@ bool AppController::selectedClipFontBold() const {
 
 QString AppController::selectedClipTextColor() const {
     const auto clip = evaluatedSelectedClip();
-    return clip && (clip->isText || clip->isShape) ? clip->textColor : QStringLiteral("#ffffff");
+    return clip && !clip->isAudio ? clip->textColor : QStringLiteral("#ffffff");
 }
 
 QString AppController::selectedClipOutlineColor() const {
     const auto clip = evaluatedSelectedClip();
-    return clip && (clip->isText || clip->isShape) ? clip->outlineColor : QStringLiteral("#000000");
+    return clip && !clip->isAudio ? clip->outlineColor : QStringLiteral("#000000");
 }
 
 int AppController::selectedClipOutlineWidth() const {
     const auto clip = evaluatedSelectedClip();
-    return clip && (clip->isText || clip->isShape) ? clip->outlineWidth : 4;
+    return clip && !clip->isAudio ? clip->outlineWidth : 4;
 }
 
 QString AppController::selectedClipBgColor() const {
@@ -1203,6 +1234,26 @@ double AppController::selectedClipPivotY() const {
     return clip ? clip->pivotY : 0.0;
 }
 
+double AppController::selectedClipOffsetZ() const {
+    const auto clip = evaluatedSelectedClip();
+    return clip ? clip->offsetZ : 0.0;
+}
+
+double AppController::selectedClipSkewX() const {
+    const auto clip = evaluatedSelectedClip();
+    return clip ? clip->skewX : 0.0;
+}
+
+double AppController::selectedClipSkewY() const {
+    const auto clip = evaluatedSelectedClip();
+    return clip ? clip->skewY : 0.0;
+}
+
+double AppController::selectedClipSpeed() const {
+    const auto* clip = timelineModel_.clipById(timelineModel_.selectedClipId());
+    return clip ? clip->speed : 1.0;
+}
+
 bool AppController::selectedClipFlipH() const {
     const auto* clip = timelineModel_.clipById(timelineModel_.selectedClipId());
     return clip && clip->flipH;
@@ -1213,44 +1264,127 @@ bool AppController::selectedClipFlipV() const {
     return clip && clip->flipV;
 }
 
+QString AppController::selectedClipFillMode() const {
+    const auto clip = evaluatedSelectedClip();
+    if (!clip || clip->isAudio) return QStringLiteral("default");
+    return clip->fillMode;
+}
+
+QString AppController::selectedClipFillColor2() const {
+    const auto clip = evaluatedSelectedClip();
+    return clip && !clip->isAudio ? clip->fillColor2 : QStringLiteral("#71717a");
+}
+
+QString AppController::selectedClipFillGradientType() const {
+    const auto clip = evaluatedSelectedClip();
+    return clip && !clip->isAudio ? clip->fillGradientType : QStringLiteral("linear");
+}
+
+double AppController::selectedClipFillGradientAngle() const {
+    const auto clip = evaluatedSelectedClip();
+    return clip && !clip->isAudio ? clip->fillGradientAngle : 90.0;
+}
+
 bool AppController::selectedClipFillEnabled() const {
-    const auto* clip = timelineModel_.clipById(timelineModel_.selectedClipId());
-    return clip ? clip->fillEnabled : true;
+    const auto clip = evaluatedSelectedClip();
+    return clip && !clip->isAudio ? clip->fillEnabled : true;
 }
 
 bool AppController::selectedClipStrokeEnabled() const {
-    const auto* clip = timelineModel_.clipById(timelineModel_.selectedClipId());
-    return clip ? clip->strokeEnabled : true;
+    const auto clip = evaluatedSelectedClip();
+    return clip && !clip->isAudio ? clip->strokeEnabled : true;
+}
+
+QString AppController::selectedClipStrokeStyle() const {
+    const auto clip = evaluatedSelectedClip();
+    return clip && !clip->isAudio ? clip->strokeStyle : QStringLiteral("square");
+}
+
+bool AppController::selectedClipBorderEnabled() const {
+    const auto clip = evaluatedSelectedClip();
+    return clip && !clip->isAudio ? clip->borderEnabled : false;
+}
+
+QString AppController::selectedClipBorderColor() const {
+    const auto clip = evaluatedSelectedClip();
+    return clip && !clip->isAudio ? clip->borderColor : QStringLiteral("#ffffff");
+}
+
+int AppController::selectedClipBorderWidth() const {
+    const auto clip = evaluatedSelectedClip();
+    return clip && !clip->isAudio ? clip->borderWidth : 4;
+}
+
+QString AppController::selectedClipBorderAlign() const {
+    const auto clip = evaluatedSelectedClip();
+    return clip && !clip->isAudio ? clip->borderAlign : QStringLiteral("inside");
 }
 
 bool AppController::selectedClipShadowEnabled() const {
-    const auto* clip = timelineModel_.clipById(timelineModel_.selectedClipId());
-    return clip && clip->shadowEnabled;
+    const auto clip = evaluatedSelectedClip();
+    return clip && !clip->isAudio ? clip->shadowEnabled : false;
 }
 
 QString AppController::selectedClipShadowColor() const {
     const auto clip = evaluatedSelectedClip();
-    return clip ? clip->shadowColor : QStringLiteral("#99000000");
+    return clip && !clip->isAudio ? clip->shadowColor : QStringLiteral("#99000000");
+}
+
+double AppController::selectedClipShadowAlpha() const {
+    const auto clip = evaluatedSelectedClip();
+    return clip && !clip->isAudio ? clip->shadowAlpha : 0.6;
 }
 
 int AppController::selectedClipShadowBlur() const {
     const auto clip = evaluatedSelectedClip();
-    return clip ? clip->shadowBlur : 12;
+    return clip && !clip->isAudio ? clip->shadowBlur : 12;
 }
 
 double AppController::selectedClipShadowOffsetX() const {
     const auto clip = evaluatedSelectedClip();
-    return clip ? clip->shadowOffsetX : 6.0;
+    return clip && !clip->isAudio ? clip->shadowOffsetX : 6.0;
 }
 
 double AppController::selectedClipShadowOffsetY() const {
     const auto clip = evaluatedSelectedClip();
-    return clip ? clip->shadowOffsetY : 6.0;
+    return clip && !clip->isAudio ? clip->shadowOffsetY : 6.0;
 }
 
 QString AppController::selectedClipBlendMode() const {
     const auto* clip = timelineModel_.clipById(timelineModel_.selectedClipId());
     return clip ? clip->blendMode : QStringLiteral("normal");
+}
+
+QVariantList AppController::effectCategories() const {
+    QVariantList out;
+    const auto& catalog = cernia::media::allEffectCatalog();
+    for (const auto& category : cernia::media::allEffectCategories()) {
+        QVariantMap item;
+        item.insert(QStringLiteral("id"), category.id);
+        item.insert(QStringLiteral("name"), category.name);
+        item.insert(QStringLiteral("description"), category.description);
+        item.insert(QStringLiteral("illustration"), category.illustrationPath);
+        int count = 0;
+        for (const auto& meta : catalog) {
+            if (meta.categoryId == category.id) ++count;
+        }
+        item.insert(QStringLiteral("count"), count);
+        out.push_back(item);
+    }
+    return out;
+}
+
+QVariantList AppController::effectCatalog() const {
+    QVariantList out;
+    for (const auto& meta : cernia::media::allEffectCatalog()) {
+        QVariantMap item;
+        item.insert(QStringLiteral("type"), meta.type);
+        item.insert(QStringLiteral("name"), meta.name);
+        item.insert(QStringLiteral("categoryId"), meta.categoryId);
+        item.insert(QStringLiteral("description"), meta.description);
+        out.push_back(item);
+    }
+    return out;
 }
 
 QVariantList AppController::selectedClipEffects() const {
@@ -1268,6 +1402,33 @@ QVariantList AppController::selectedClipEffects() const {
         item.insert(QStringLiteral("param2"), effect.param2);
         item.insert(QStringLiteral("p1Key"), QStringLiteral("fx:%1:p1").arg(effect.id));
         item.insert(QStringLiteral("p2Key"), QStringLiteral("fx:%1:p2").arg(effect.id));
+        const cernia::media::EffectMeta* meta = cernia::media::findEffectMeta(effect.type);
+        const cernia::media::EffectParamMeta p1 = meta ? meta->param1 : cernia::media::EffectParamMeta{};
+        const bool hasP2 = meta ? meta->hasParam2 : false;
+        const cernia::media::EffectParamMeta p2 = meta ? meta->param2 : cernia::media::EffectParamMeta{};
+        item.insert(QStringLiteral("name"), meta ? meta->name : effect.type);
+        item.insert(QStringLiteral("categoryId"), meta ? meta->categoryId : QString());
+        item.insert(QStringLiteral("p1Label"), p1.label);
+        item.insert(QStringLiteral("p1Min"), p1.minVal);
+        item.insert(QStringLiteral("p1Max"), p1.maxVal);
+        item.insert(QStringLiteral("p1Default"), p1.defaultVal);
+        item.insert(QStringLiteral("p1Step"), p1.stepSize);
+        item.insert(QStringLiteral("p1Mult"), p1.displayMultiplier);
+        item.insert(QStringLiteral("p1Decimals"), p1.decimals);
+        item.insert(QStringLiteral("p1Suffix"), p1.suffix);
+        item.insert(QStringLiteral("p1Centered"), p1.centeredZero);
+        item.insert(QStringLiteral("p1Toggle"), p1.isToggle);
+        item.insert(QStringLiteral("hasP2"), hasP2);
+        item.insert(QStringLiteral("p2Label"), p2.label);
+        item.insert(QStringLiteral("p2Min"), p2.minVal);
+        item.insert(QStringLiteral("p2Max"), p2.maxVal);
+        item.insert(QStringLiteral("p2Default"), p2.defaultVal);
+        item.insert(QStringLiteral("p2Step"), p2.stepSize);
+        item.insert(QStringLiteral("p2Mult"), p2.displayMultiplier);
+        item.insert(QStringLiteral("p2Decimals"), p2.decimals);
+        item.insert(QStringLiteral("p2Suffix"), p2.suffix);
+        item.insert(QStringLiteral("p2Centered"), p2.centeredZero);
+        item.insert(QStringLiteral("p2Toggle"), p2.isToggle);
         out.push_back(item);
     }
     return out;
@@ -1919,6 +2080,25 @@ bool AppController::setSelectedLayerTransform(
     return changed;
 }
 
+bool AppController::setSelectedLayerExtraTransform(
+    double offsetZ,
+    double skewX,
+    double skewY,
+    bool recordUndo) {
+    const int id = timelineModel_.selectedClipId();
+    if (id < 0) return false;
+    throttleVectorRefresh_ = !recordUndo;
+    const bool changed = timelineModel_.updateLayerExtraTransform(id, offsetZ, skewX, skewY, recordUndo);
+    throttleVectorRefresh_ = false;
+    return changed;
+}
+
+bool AppController::setSelectedClipSpeed(double speed, bool recordUndo) {
+    const int id = timelineModel_.selectedClipId();
+    if (id < 0) return false;
+    return timelineModel_.updateClipSpeed(id, speed, recordUndo);
+}
+
 bool AppController::setSelectedLayerStyle(
     bool fillEnabled,
     const QString& fillColor,
@@ -1939,6 +2119,108 @@ bool AppController::setSelectedLayerStyle(
         shadowEnabled, shadowColor, shadowBlur, shadowOffsetX, shadowOffsetY, recordUndo);
     throttleVectorRefresh_ = false;
     return changed;
+}
+
+bool AppController::setSelectedLayerFill(
+    const QString& fillMode,
+    const QString& fillColor,
+    const QString& fillColor2,
+    const QString& gradientType,
+    double gradientAngle,
+    bool recordUndo) {
+    const int id = timelineModel_.selectedClipId();
+    if (id < 0) return false;
+    throttleVectorRefresh_ = !recordUndo;
+    const bool changed = timelineModel_.updateLayerFill(
+        id, fillMode, fillColor, fillColor2, gradientType, gradientAngle, recordUndo);
+    throttleVectorRefresh_ = false;
+    return changed;
+}
+
+bool AppController::setSelectedLayerStroke(
+    bool enabled,
+    const QString& color,
+    int width,
+    const QString& style,
+    bool recordUndo) {
+    const int id = timelineModel_.selectedClipId();
+    if (id < 0) return false;
+    throttleVectorRefresh_ = !recordUndo;
+    const bool changed = timelineModel_.updateLayerStroke(id, enabled, color, width, style, recordUndo);
+    throttleVectorRefresh_ = false;
+    return changed;
+}
+
+bool AppController::setSelectedLayerBorder(
+    bool enabled,
+    const QString& color,
+    int width,
+    const QString& align,
+    bool recordUndo) {
+    const int id = timelineModel_.selectedClipId();
+    if (id < 0) return false;
+    throttleVectorRefresh_ = !recordUndo;
+    const bool changed = timelineModel_.updateLayerBorder(id, enabled, color, width, align, recordUndo);
+    throttleVectorRefresh_ = false;
+    return changed;
+}
+
+bool AppController::setSelectedLayerShadow(
+    bool enabled,
+    const QString& color,
+    double alpha,
+    int blur,
+    double offsetX,
+    double offsetY,
+    bool recordUndo) {
+    const int id = timelineModel_.selectedClipId();
+    if (id < 0) return false;
+    throttleVectorRefresh_ = !recordUndo;
+    const bool changed = timelineModel_.updateLayerShadow(
+        id, enabled, color, alpha, blur, offsetX, offsetY, recordUndo);
+    throttleVectorRefresh_ = false;
+    return changed;
+}
+
+bool AppController::replaceSelectedClipMedia(const QUrl& fileUrl) {
+    const int id = timelineModel_.selectedClipId();
+    const auto* clip = timelineModel_.clipById(id);
+    if (!clip || clip->isAudio || clip->isText || clip->isShape || !fileUrl.isLocalFile()) {
+        return false;
+    }
+    const QString localPath = fileUrl.toLocalFile();
+    bool changed = false;
+    if (isStaticImagePath(localPath)) {
+        const QImage img(localPath);
+        if (img.isNull()) return false;
+        const double aspect = img.height() > 0
+            ? static_cast<double>(img.width()) / static_cast<double>(img.height())
+            : clip->aspectRatio;
+        const qint64 dur = clip->durationMs > 0 ? clip->durationMs : 4000;
+        changed = timelineModel_.replaceClipMediaSource(
+            id, localPath, QFileInfo(localPath).fileName(), dur, aspect);
+    } else {
+        const int idx = ensureBinEntry(localPath, false);
+        if (idx < 0 || idx >= static_cast<int>(mediaBin_.size())) return false;
+        const MediaBinEntry& entry = mediaBin_[static_cast<size_t>(idx)];
+        if (!entry.hasVideo || entry.durationMs <= 0) return false;
+        changed = timelineModel_.replaceClipMediaSource(
+            id, entry.filePath, entry.fileName, entry.durationMs, entry.aspectRatio);
+        if (changed) emit mediaBinChanged();
+    }
+    if (!changed) return false;
+    cachedClipFrames_.erase(id);
+    cachedEffectFrames_.erase(id);
+    activeScrubGens_.erase(id);
+    activePlaybackGens_.erase(id);
+    const auto decoderIt = clipDecoders_.find(id);
+    if (decoderIt != clipDecoders_.end()) {
+        if (decoderIt->second) decoderIt->second->stop();
+        clipDecoders_.erase(decoderIt);
+    }
+    refreshScrubPreview();
+    emit selectedClipInfoChanged();
+    return true;
 }
 
 bool AppController::setSelectedLayerShape(
@@ -2031,6 +2313,91 @@ bool AppController::setSelectedKeyframeEasing(
     if (id < 0) return false;
     return timelineModel_.setKeyframeEasing(
         id, propName, timelineModel_.positionMs(), x1, y1, x2, y2);
+}
+
+bool AppController::setSelectedKeyframeEasingSpec(
+    const QString& propName,
+    const QString& easeType,
+    double x1,
+    double y1,
+    double x2,
+    double y2,
+    double p1,
+    double p2,
+    bool reversed) {
+    const int id = timelineModel_.selectedClipId();
+    if (id < 0) return false;
+    return timelineModel_.setKeyframeEasingSpec(
+        id, propName, timelineModel_.positionMs(), easeType, x1, y1, x2, y2, p1, p2, reversed);
+}
+
+bool AppController::copyKeyframeEasing(const QString& propName) {
+    const int id = timelineModel_.selectedClipId();
+    if (id < 0) return false;
+    const QVariantMap easing = timelineModel_.keyframeEasingAt(id, propName, timelineModel_.positionMs());
+    if (!easing.value(QStringLiteral("valid")).toBool()) return false;
+    copiedEasing_ = easing;
+    emit selectedClipInfoChanged();
+    return true;
+}
+
+bool AppController::pasteKeyframeEasing(const QString& propName) {
+    if (copiedEasing_.isEmpty()) return false;
+    return setSelectedKeyframeEasingSpec(
+        propName,
+        copiedEasing_.value(QStringLiteral("type")).toString(),
+        copiedEasing_.value(QStringLiteral("x1")).toDouble(),
+        copiedEasing_.value(QStringLiteral("y1")).toDouble(),
+        copiedEasing_.value(QStringLiteral("x2")).toDouble(),
+        copiedEasing_.value(QStringLiteral("y2")).toDouble(),
+        copiedEasing_.value(QStringLiteral("p1")).toDouble(),
+        copiedEasing_.value(QStringLiteral("p2")).toDouble(),
+        copiedEasing_.value(QStringLiteral("reversed")).toBool());
+}
+
+bool AppController::pasteKeyframeEasingToAll(const QString& propName) {
+    if (copiedEasing_.isEmpty()) return false;
+    const int id = timelineModel_.selectedClipId();
+    if (id < 0) return false;
+    return timelineModel_.applyEasingToAllKeyframes(
+        id,
+        propName,
+        copiedEasing_.value(QStringLiteral("type")).toString(),
+        copiedEasing_.value(QStringLiteral("x1")).toDouble(),
+        copiedEasing_.value(QStringLiteral("y1")).toDouble(),
+        copiedEasing_.value(QStringLiteral("x2")).toDouble(),
+        copiedEasing_.value(QStringLiteral("y2")).toDouble(),
+        copiedEasing_.value(QStringLiteral("p1")).toDouble(),
+        copiedEasing_.value(QStringLiteral("p2")).toDouble(),
+        copiedEasing_.value(QStringLiteral("reversed")).toBool());
+}
+
+QVariantList AppController::evalEasingPreview(
+    const QString& easeType,
+    double x1,
+    double y1,
+    double x2,
+    double y2,
+    double p1,
+    double p2,
+    bool reversed,
+    int samples) const {
+    cernia::timeline::Keyframe kf;
+    kf.easeType = easeType.isEmpty() ? QStringLiteral("bezier") : easeType;
+    kf.easeX1 = x1;
+    kf.easeY1 = y1;
+    kf.easeX2 = x2;
+    kf.easeY2 = y2;
+    kf.easeParam1 = p1;
+    kf.easeParam2 = p2;
+    kf.easeReversed = reversed;
+    const int count = std::max(1, samples);
+    QVariantList out;
+    out.reserve(count + 1);
+    for (int i = 0; i <= count; ++i) {
+        out.push_back(cernia::timeline::evalKeyframeEasing(static_cast<double>(i) / count, kf));
+    }
+    return out;
 }
 
 bool AppController::moveLayerKeyframeTime(int clipId, qint64 oldRelMs, qint64 newRelMs) {
@@ -2360,6 +2727,15 @@ void AppController::startForwardPlayback(double rate, qint64 explicitStartMs) {
             if (c.missing || c.sourcePath.isEmpty()) continue;
             const qint64 clipEnd = c.startMs + c.durationMs;
             if (clipEnd <= startMs) continue;
+            if (isStaticImagePath(c.sourcePath)) {
+                const QImage img = QImage(c.sourcePath).convertToFormat(QImage::Format_RGBA8888_Premultiplied);
+                if (img.isNull()) {
+                    cachedClipFrames_.erase(c.id);
+                } else {
+                    cachedClipFrames_[c.id] = CachedTrackFrame{img, sharedFrameId_->fetch_add(1)};
+                }
+                continue;
+            }
             const QByteArray u8 = c.sourcePath.toUtf8();
             const std::string pathUtf8(u8.constData(), static_cast<size_t>(u8.size()));
             std::vector<cernia::media::DecoderSegment> vSegs;
@@ -2367,8 +2743,8 @@ void AppController::startForwardPlayback(double rate, qint64 explicitStartMs) {
                 vSegs.push_back(cernia::media::DecoderSegment{startMs, c.startMs, std::string(), 0});
             }
             const qint64 segStart = std::max(startMs, c.startMs);
-            const qint64 srcIn = (segStart - c.startMs) + c.inMs;
-            vSegs.push_back(cernia::media::DecoderSegment{segStart, clipEnd, pathUtf8, srcIn});
+            const qint64 srcIn = c.inMs + std::llround((segStart - c.startMs) * c.speed);
+            vSegs.push_back(cernia::media::DecoderSegment{segStart, clipEnd, pathUtf8, srcIn, c.speed});
             if (clipEnd < endMs) {
                 vSegs.push_back(cernia::media::DecoderSegment{clipEnd, endMs, std::string(), 0});
             }
@@ -2384,13 +2760,13 @@ void AppController::startForwardPlayback(double rate, qint64 explicitStartMs) {
             const qint64 clipEnd = c.startMs + c.durationMs;
             if (clipEnd <= startMs) continue;
             const qint64 segStart = std::max(startMs, c.startMs);
-            const qint64 srcIn = (segStart - c.startMs) + c.inMs;
+            const qint64 srcIn = c.inMs + std::llround((segStart - c.startMs) * c.speed);
             const QByteArray u8 = c.sourcePath.toUtf8();
             const std::string pathUtf8(u8.constData(), static_cast<size_t>(u8.size()));
             audioMixer_.setClipVolume(c.id, static_cast<float>(c.volume));
             mixJob.clipsByTrack[static_cast<size_t>(c.trackIndex)].push_back(cernia::media::MixerAudioClip{
                 c.id, c.trackIndex, segStart, clipEnd, srcIn, pathUtf8, static_cast<float>(c.volume),
-                c.startMs, c.durationMs, c.fadeInMs, c.fadeOutMs
+                c.startMs, c.durationMs, c.fadeInMs, c.fadeOutMs, c.speed
             });
         }
     } else if (selectedBinIndex_ >= 0 && selectedBinIndex_ < static_cast<int>(mediaBin_.size())) {
@@ -2600,6 +2976,9 @@ void AppController::pushProgramLayersToPreview() {
         layer.rotationDeg = entry.rotationDeg;
         layer.pivotX = entry.pivotX;
         layer.pivotY = entry.pivotY;
+        layer.offsetZ = entry.offsetZ;
+        layer.skewX = entry.skewX;
+        layer.skewY = entry.skewY;
         layer.flipH = entry.flipH;
         layer.flipV = entry.flipV;
         const auto* clip = timelineModel_.clipById(entry.clipId);
@@ -2613,6 +2992,17 @@ void AppController::pushProgramLayersToPreview() {
             layer.useNativeSize = true;
             layer.centerShiftX = cached.centerShiftX;
             layer.centerShiftY = cached.centerShiftY;
+            if (eval.hasActiveEffects()) {
+                CachedEffectFrame& fx = cachedEffectFrames_[entry.clipId];
+                if (fx.srcFrameId != layer.frameId || fx.effects != eval.effects) {
+                    fx.srcFrameId = layer.frameId;
+                    fx.effects = eval.effects;
+                    fx.image = cernia::media::applyLayerEffects(layer.image, eval.effects, !layer.useNativeSize);
+                    fx.outFrameId = sharedFrameId_->fetch_add(1);
+                }
+                layer.image = fx.image;
+                layer.frameId = fx.outFrameId;
+            }
         } else {
             const auto it = cachedClipFrames_.find(entry.clipId);
             if (it == cachedClipFrames_.end()) continue;
@@ -2620,18 +3010,33 @@ void AppController::pushProgramLayersToPreview() {
             if (cached.image.isNull() || cached.frameId == 0) continue;
             layer.image = cached.image;
             layer.frameId = cached.frameId;
-        }
-
-        if (eval.hasActiveEffects()) {
-            CachedEffectFrame& cached = cachedEffectFrames_[entry.clipId];
-            if (cached.srcFrameId != layer.frameId || cached.effects != eval.effects) {
-                cached.srcFrameId = layer.frameId;
-                cached.effects = eval.effects;
-                cached.image = cernia::media::applyLayerEffects(layer.image, eval.effects, !layer.useNativeSize);
-                cached.outFrameId = sharedFrameId_->fetch_add(1);
+            const auto style = makeRasterStyleSpec(eval);
+            const bool needStyle = cernia::media::hasActiveRasterStyle(style);
+            const bool needFx = eval.hasActiveEffects();
+            if (needStyle || needFx) {
+                CachedEffectFrame& fx = cachedEffectFrames_[entry.clipId];
+                if (fx.srcFrameId != layer.frameId || !(fx.style == style) || fx.effects != eval.effects) {
+                    fx.srcFrameId = layer.frameId;
+                    fx.style = style;
+                    fx.effects = eval.effects;
+                    QImage img = layer.image;
+                    fx.styleScaleFactor = 1.0;
+                    if (needStyle) {
+                        auto styled = cernia::media::applyRasterLayerStyle(img, style);
+                        img = std::move(styled.image);
+                        fx.styleScaleFactor = styled.scaleFactor;
+                    }
+                    if (needFx) {
+                        img = cernia::media::applyLayerEffects(img, eval.effects, !layer.useNativeSize);
+                    }
+                    fx.image = std::move(img);
+                    fx.outFrameId = sharedFrameId_->fetch_add(1);
+                }
+                layer.image = fx.image;
+                layer.frameId = fx.outFrameId;
+                layer.scale *= fx.styleScaleFactor;
+                layer.scaleY *= fx.styleScaleFactor;
             }
-            layer.image = cached.image;
-            layer.frameId = cached.outFrameId;
         }
 
         if (needsCpuBlend) {
@@ -2647,6 +3052,9 @@ void AppController::pushProgramLayersToPreview() {
             composite.rotationDeg = layer.rotationDeg;
             composite.pivotX = layer.pivotX;
             composite.pivotY = layer.pivotY;
+            composite.offsetZ = layer.offsetZ;
+            composite.skewX = layer.skewX;
+            composite.skewY = layer.skewY;
             composite.flipH = layer.flipH;
             composite.flipV = layer.flipV;
             composite.useNativeSize = layer.useNativeSize;
@@ -2712,6 +3120,16 @@ void AppController::refreshScrubPreview() {
             if (entry.isText || entry.isShape) {
                 activeScrubGens_.erase(clipId);
                 cachedClipFrames_.erase(clipId);
+                continue;
+            }
+            if (isStaticImagePath(entry.sourcePath)) {
+                activeScrubGens_.erase(clipId);
+                const QImage img = QImage(entry.sourcePath).convertToFormat(QImage::Format_RGBA8888_Premultiplied);
+                if (img.isNull()) {
+                    cachedClipFrames_.erase(clipId);
+                } else {
+                    cachedClipFrames_[clipId] = CachedTrackFrame{img, sharedFrameId_->fetch_add(1)};
+                }
                 continue;
             }
             const auto* clip = timelineModel_.clipById(clipId);

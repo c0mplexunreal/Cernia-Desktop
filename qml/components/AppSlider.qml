@@ -289,7 +289,15 @@ ColumnLayout {
             text: "Curve"
             variant: "ghost"
             tooltipText: "Easing Curve"
-            onClicked: easingPopover.opened ? easingPopover.close() : easingPopover.open()
+            onClicked: {
+                if (!easingPopoverLoader.item) {
+                    easingPopoverLoader.active = true
+                } else if (easingPopoverLoader.item.opened) {
+                    easingPopoverLoader.item.close()
+                } else {
+                    easingPopoverLoader.item.open()
+                }
+            }
         }
 
         AppButton {
@@ -302,8 +310,13 @@ ColumnLayout {
         }
     }
 
-    EasingCurvePopover {
-        id: easingPopover
-        keyframeProp: root.keyframeProp
+    Loader {
+        id: easingPopoverLoader
+        active: false
+        source: "EasingCurvePopover.qml"
+        onLoaded: {
+            item.keyframeProp = Qt.binding(() => root.keyframeProp)
+            item.open()
+        }
     }
 }

@@ -31,6 +31,16 @@ struct TextRenderSpec {
     int shadowBlur = 12;
     double shadowOffsetX = 6.0;
     double shadowOffsetY = 6.0;
+    QString fillMode = QStringLiteral("default");
+    QString fillColor2 = QStringLiteral("#71717a");
+    QString fillGradientType = QStringLiteral("linear");
+    double fillGradientAngle = 90.0;
+    QString strokeStyle = QStringLiteral("square");
+    bool borderEnabled = false;
+    QString borderColor = QStringLiteral("#ffffff");
+    int borderWidth = 4;
+    QString borderAlign = QStringLiteral("inside");
+    double shadowAlpha = 0.6;
     bool operator==(const TextRenderSpec&) const = default;
 };
 

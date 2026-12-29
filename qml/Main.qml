@@ -78,7 +78,8 @@ ApplicationWindow {
         { id: "blend", shortLabel: "Blend", label: "Blending & Opacity", icon: "qrc:/qt/qml/Cernia/resources/icons/ic_blend.svg" },
         { id: "move", shortLabel: "Move", label: "Move & Transform", icon: "qrc:/qt/qml/Cernia/resources/icons/ic_move.svg" },
         { id: "edit", shortLabel: "Edit", label: "Edit Shape / Text", icon: "qrc:/qt/qml/Cernia/resources/icons/ic_shape.svg" },
-        { id: "effects", shortLabel: "FX", label: "Effects", icon: "qrc:/qt/qml/Cernia/resources/icons/ic_fx.svg" }
+        { id: "effects", shortLabel: "FX", label: "Effects", icon: "qrc:/qt/qml/Cernia/resources/icons/ic_fx.svg" },
+        { id: "speed", shortLabel: "Speed", label: "Speed (0.05x - 4.00x)", icon: "qrc:/qt/qml/Cernia/resources/icons/ic_speed.svg" }
     ]
 
     function syncActivePaneForLeftTab(idx) {
@@ -175,7 +176,7 @@ ApplicationWindow {
             window.timelineExpanded = lay.timelineExpanded
             window.timelineMaximized = lay.timelineMaximized
             window.savedTimelineHeight = lay.timelineHeight
-            window.leftTabIndex = Math.max(0, Math.min(6, lay.leftTabIndex))
+            window.leftTabIndex = Math.max(0, Math.min(7, lay.leftTabIndex))
             window.applyTimelinePaneHeight()
         }
         window.layoutRestored = true
@@ -224,6 +225,11 @@ ApplicationWindow {
 
     ExportDialog {
         id: exportDialog
+    }
+
+    EffectBrowserDialog {
+        id: effectBrowserDialog
+        onEffectChosen: (fxType) => appController.addSelectedLayerEffect(fxType)
     }
 
     Popup {
@@ -283,6 +289,13 @@ ApplicationWindow {
         title: "Import Video"
         nameFilters: ["Media files (*.mp4 *.mkv *.mov *.avi *.webm *.m4v *.ts *.flv *.mp3 *.wav *.aac *.flac *.ogg)", "All files (*)"]
         onAccepted: appController.openFileUrl(selectedFile)
+    }
+
+    FileDialog {
+        id: replaceMediaDialog
+        title: "Replace Layer Image or Video"
+        nameFilters: ["Media files (*.mp4 *.mov *.mkv *.webm *.avi *.png *.jpg *.jpeg *.webp *.bmp)", "All files (*)"]
+        onAccepted: appController.replaceSelectedClipMedia(selectedFile)
     }
 
     FileDialog {
@@ -1218,47 +1231,189 @@ ApplicationWindow {
                                     spacing: Theme.spaceSm
 
                                     ColumnLayout {
-                                        visible: appController.selectedClipIsText || appController.selectedClipIsShape
+                                        visible: !appController.selectedClipIsAudio
                                         Layout.fillWidth: true
                                         spacing: Theme.spaceSm
 
-                                        AppButton {
+                                        RowLayout {
                                             Layout.fillWidth: true
-                                            text: appController.selectedClipFillEnabled ? "Fill: ON" : "Fill: OFF"
-                                            activeTone: appController.selectedClipFillEnabled ? "accent" : ""
-                                            onClicked: appController.setSelectedLayerStyle(
-                                                !appController.selectedClipFillEnabled,
-                                                appController.selectedClipTextColor,
-                                                appController.selectedClipStrokeEnabled,
-                                                appController.selectedClipOutlineColor,
-                                                appController.selectedClipOutlineWidth,
-                                                appController.selectedClipShadowEnabled,
-                                                appController.selectedClipShadowColor,
-                                                appController.selectedClipShadowBlur,
-                                                appController.selectedClipShadowOffsetX,
-                                                appController.selectedClipShadowOffsetY,
-                                                true)
+                                            spacing: 4
+
+                                            AppButton {
+                                                visible: !appController.selectedClipIsText && !appController.selectedClipIsShape
+                                                Layout.fillWidth: true
+                                                iconSource: "qrc:/qt/qml/Cernia/resources/icons/ic_video.svg"
+                                                iconSize: 14
+                                                activeTone: appController.selectedClipFillMode === "default" ? "accent" : ""
+                                                tooltipText: "Original"
+                                                onClicked: appController.setSelectedLayerFill(
+                                                    "default",
+                                                    appController.selectedClipTextColor,
+                                                    appController.selectedClipFillColor2,
+                                                    appController.selectedClipFillGradientType,
+                                                    appController.selectedClipFillGradientAngle,
+                                                    true)
+                                            }
+
+                                            AppButton {
+                                                Layout.fillWidth: true
+                                                iconSource: "qrc:/qt/qml/Cernia/resources/icons/ic_fill_empty.svg"
+                                                iconSize: 14
+                                                activeTone: appController.selectedClipFillMode === "none" ? "accent" : ""
+                                                tooltipText: "Empty"
+                                                onClicked: appController.setSelectedLayerFill(
+                                                    "none",
+                                                    appController.selectedClipTextColor,
+                                                    appController.selectedClipFillColor2,
+                                                    appController.selectedClipFillGradientType,
+                                                    appController.selectedClipFillGradientAngle,
+                                                    true)
+                                            }
+
+                                            AppButton {
+                                                Layout.fillWidth: true
+                                                iconSource: "qrc:/qt/qml/Cernia/resources/icons/ic_fill_solid.svg"
+                                                iconSize: 14
+                                                activeTone: appController.selectedClipFillMode === "solid" ? "accent" : ""
+                                                tooltipText: "Solid"
+                                                onClicked: appController.setSelectedLayerFill(
+                                                    "solid",
+                                                    appController.selectedClipTextColor,
+                                                    appController.selectedClipFillColor2,
+                                                    appController.selectedClipFillGradientType,
+                                                    appController.selectedClipFillGradientAngle,
+                                                    true)
+                                            }
+
+                                            AppButton {
+                                                Layout.fillWidth: true
+                                                iconSource: "qrc:/qt/qml/Cernia/resources/icons/ic_fill_gradient.svg"
+                                                iconSize: 14
+                                                activeTone: appController.selectedClipFillMode === "gradient" ? "accent" : ""
+                                                tooltipText: "Gradient"
+                                                onClicked: appController.setSelectedLayerFill(
+                                                    "gradient",
+                                                    appController.selectedClipTextColor,
+                                                    appController.selectedClipFillColor2,
+                                                    appController.selectedClipFillGradientType,
+                                                    appController.selectedClipFillGradientAngle,
+                                                    true)
+                                            }
                                         }
 
                                         ColorPickerPopover {
+                                            visible: appController.selectedClipFillMode === "solid"
                                             Layout.fillWidth: true
-                                            label: appController.selectedClipIsText ? "Text Color" : "Fill Color"
+                                            label: "Fill Color"
                                             keyframeProp: "textColor"
                                             colorValue: appController.selectedClipTextColor
                                             onEditStarted: appController.timelineModel.beginUndoGroup()
                                             onEditFinished: appController.timelineModel.endUndoGroup()
-                                            onColorEdited: (hexColor, commit) => appController.setSelectedLayerStyle(
-                                                appController.selectedClipFillEnabled,
+                                            onColorEdited: (hexColor, commit) => appController.setSelectedLayerFill(
+                                                appController.selectedClipFillMode,
                                                 hexColor,
-                                                appController.selectedClipStrokeEnabled,
-                                                appController.selectedClipOutlineColor,
-                                                appController.selectedClipOutlineWidth,
-                                                appController.selectedClipShadowEnabled,
-                                                appController.selectedClipShadowColor,
-                                                appController.selectedClipShadowBlur,
-                                                appController.selectedClipShadowOffsetX,
-                                                appController.selectedClipShadowOffsetY,
+                                                appController.selectedClipFillColor2,
+                                                appController.selectedClipFillGradientType,
+                                                appController.selectedClipFillGradientAngle,
                                                 commit)
+                                        }
+
+                                        ColorPickerPopover {
+                                            visible: appController.selectedClipFillMode === "gradient"
+                                            Layout.fillWidth: true
+                                            label: "Start Color"
+                                            keyframeProp: "textColor"
+                                            colorValue: appController.selectedClipTextColor
+                                            onEditStarted: appController.timelineModel.beginUndoGroup()
+                                            onEditFinished: appController.timelineModel.endUndoGroup()
+                                            onColorEdited: (hexColor, commit) => appController.setSelectedLayerFill(
+                                                appController.selectedClipFillMode,
+                                                hexColor,
+                                                appController.selectedClipFillColor2,
+                                                appController.selectedClipFillGradientType,
+                                                appController.selectedClipFillGradientAngle,
+                                                commit)
+                                        }
+
+                                        ColorPickerPopover {
+                                            visible: appController.selectedClipFillMode === "gradient"
+                                            Layout.fillWidth: true
+                                            label: "End Color"
+                                            keyframeProp: "fillColor2"
+                                            colorValue: appController.selectedClipFillColor2
+                                            onEditStarted: appController.timelineModel.beginUndoGroup()
+                                            onEditFinished: appController.timelineModel.endUndoGroup()
+                                            onColorEdited: (hexColor, commit) => appController.setSelectedLayerFill(
+                                                appController.selectedClipFillMode,
+                                                appController.selectedClipTextColor,
+                                                hexColor,
+                                                appController.selectedClipFillGradientType,
+                                                appController.selectedClipFillGradientAngle,
+                                                commit)
+                                        }
+
+                                        RowLayout {
+                                            visible: appController.selectedClipFillMode === "gradient"
+                                            Layout.fillWidth: true
+                                            spacing: 4
+
+                                            AppButton {
+                                                Layout.fillWidth: true
+                                                text: "Linear"
+                                                activeTone: appController.selectedClipFillGradientType === "linear" ? "accent" : ""
+                                                onClicked: appController.setSelectedLayerFill(
+                                                    appController.selectedClipFillMode,
+                                                    appController.selectedClipTextColor,
+                                                    appController.selectedClipFillColor2,
+                                                    "linear",
+                                                    appController.selectedClipFillGradientAngle,
+                                                    true)
+                                            }
+
+                                            AppButton {
+                                                Layout.fillWidth: true
+                                                text: "Radial"
+                                                activeTone: appController.selectedClipFillGradientType === "radial" ? "accent" : ""
+                                                onClicked: appController.setSelectedLayerFill(
+                                                    appController.selectedClipFillMode,
+                                                    appController.selectedClipTextColor,
+                                                    appController.selectedClipFillColor2,
+                                                    "radial",
+                                                    appController.selectedClipFillGradientAngle,
+                                                    true)
+                                            }
+                                        }
+
+                                        AppSlider {
+                                            visible: appController.selectedClipFillMode === "gradient"
+                                            Layout.fillWidth: true
+                                            label: "Angle"
+                                            keyframeProp: "fillGradientAngle"
+                                            from: 0
+                                            to: 360
+                                            stepSize: 1
+                                            decimals: 0
+                                            suffix: "\u00B0"
+                                            value: appController.selectedClipFillGradientAngle
+                                            defaultValue: 90
+                                            onEditStarted: appController.timelineModel.beginUndoGroup()
+                                            onEditFinished: appController.timelineModel.endUndoGroup()
+                                            onValueEdited: (v, commit) => appController.setSelectedLayerFill(
+                                                appController.selectedClipFillMode,
+                                                appController.selectedClipTextColor,
+                                                appController.selectedClipFillColor2,
+                                                appController.selectedClipFillGradientType,
+                                                v,
+                                                commit)
+                                        }
+
+                                        AppButton {
+                                            visible: !appController.selectedClipIsText && !appController.selectedClipIsShape
+                                            Layout.fillWidth: true
+                                            iconSource: "qrc:/qt/qml/Cernia/resources/icons/ic_fill_media.svg"
+                                            iconSize: 14
+                                            text: "Replace Image / Video..."
+                                            onClicked: replaceMediaDialog.open()
                                         }
 
                                         ColorPickerPopover {
@@ -1284,10 +1439,10 @@ ApplicationWindow {
                                     }
 
                                     Text {
-                                        visible: !appController.selectedClipIsText && !appController.selectedClipIsShape
+                                        visible: appController.selectedClipIsAudio
                                         Layout.fillWidth: true
                                         wrapMode: Text.WordWrap
-                                        text: "Color & Fill applies to Text and Shape layers"
+                                        text: "Color & Fill does not apply to Audio layers"
                                         font.family: Theme.fontSans
                                         font.pixelSize: Theme.fontSizeXs
                                         color: Theme.textMuted
@@ -1300,74 +1455,120 @@ ApplicationWindow {
                                     spacing: Theme.spaceSm
 
                                     ColumnLayout {
-                                        visible: appController.selectedClipIsText || appController.selectedClipIsShape
+                                        visible: !appController.selectedClipIsAudio
                                         Layout.fillWidth: true
                                         spacing: Theme.spaceSm
 
+                                        Text {
+                                            text: "STROKE"
+                                            font.family: Theme.fontSans
+                                            font.pixelSize: Theme.fontSizeXs
+                                            font.weight: Font.DemiBold
+                                            font.letterSpacing: 0.6
+                                            color: Theme.accentText
+                                        }
+
                                         AppButton {
                                             Layout.fillWidth: true
-                                            text: appController.selectedClipStrokeEnabled ? "Border: ON" : "Border: OFF"
+                                            iconSource: "qrc:/qt/qml/Cernia/resources/icons/ic_stroke_square.svg"
+                                            iconSize: 14
+                                            text: appController.selectedClipStrokeEnabled ? "Stroke: ON" : "Stroke: OFF"
                                             activeTone: appController.selectedClipStrokeEnabled ? "accent" : ""
-                                            onClicked: appController.setSelectedLayerStyle(
-                                                appController.selectedClipFillEnabled,
-                                                appController.selectedClipTextColor,
+                                            onClicked: appController.setSelectedLayerStroke(
                                                 !appController.selectedClipStrokeEnabled,
                                                 appController.selectedClipOutlineColor,
                                                 appController.selectedClipOutlineWidth,
-                                                appController.selectedClipShadowEnabled,
-                                                appController.selectedClipShadowColor,
-                                                appController.selectedClipShadowBlur,
-                                                appController.selectedClipShadowOffsetX,
-                                                appController.selectedClipShadowOffsetY,
+                                                appController.selectedClipStrokeStyle,
                                                 true)
                                         }
 
-                                        ColorPickerPopover {
+                                        ColumnLayout {
+                                            visible: appController.selectedClipStrokeEnabled
                                             Layout.fillWidth: true
-                                            label: "Border Color"
-                                            keyframeProp: "outlineColor"
-                                            colorValue: appController.selectedClipOutlineColor
-                                            onEditStarted: appController.timelineModel.beginUndoGroup()
-                                            onEditFinished: appController.timelineModel.endUndoGroup()
-                                            onColorEdited: (hexColor, commit) => appController.setSelectedLayerStyle(
-                                                appController.selectedClipFillEnabled,
-                                                appController.selectedClipTextColor,
-                                                appController.selectedClipStrokeEnabled,
-                                                hexColor,
-                                                appController.selectedClipOutlineWidth,
-                                                appController.selectedClipShadowEnabled,
-                                                appController.selectedClipShadowColor,
-                                                appController.selectedClipShadowBlur,
-                                                appController.selectedClipShadowOffsetX,
-                                                appController.selectedClipShadowOffsetY,
-                                                commit)
-                                        }
+                                            spacing: Theme.spaceSm
 
-                                        AppSlider {
-                                            Layout.fillWidth: true
-                                            label: "Border Width"
-                                            keyframeProp: "outlineWidth"
-                                            from: 0
-                                            to: 24
-                                            stepSize: 1
-                                            decimals: 0
-                                            suffix: "px"
-                                            value: appController.selectedClipOutlineWidth
-                                            defaultValue: 4
-                                            onEditStarted: appController.timelineModel.beginUndoGroup()
-                                            onEditFinished: appController.timelineModel.endUndoGroup()
-                                            onValueEdited: (v, commit) => appController.setSelectedLayerStyle(
-                                                appController.selectedClipFillEnabled,
-                                                appController.selectedClipTextColor,
-                                                appController.selectedClipStrokeEnabled,
-                                                appController.selectedClipOutlineColor,
-                                                Math.round(v),
-                                                appController.selectedClipShadowEnabled,
-                                                appController.selectedClipShadowColor,
-                                                appController.selectedClipShadowBlur,
-                                                appController.selectedClipShadowOffsetX,
-                                                appController.selectedClipShadowOffsetY,
-                                                commit)
+                                            ColorPickerPopover {
+                                                Layout.fillWidth: true
+                                                label: "Stroke Color"
+                                                keyframeProp: "outlineColor"
+                                                colorValue: appController.selectedClipOutlineColor
+                                                onEditStarted: appController.timelineModel.beginUndoGroup()
+                                                onEditFinished: appController.timelineModel.endUndoGroup()
+                                                onColorEdited: (hexColor, commit) => appController.setSelectedLayerStroke(
+                                                    appController.selectedClipStrokeEnabled,
+                                                    hexColor,
+                                                    appController.selectedClipOutlineWidth,
+                                                    appController.selectedClipStrokeStyle,
+                                                    commit)
+                                            }
+
+                                            AppSlider {
+                                                Layout.fillWidth: true
+                                                label: "Width"
+                                                keyframeProp: "outlineWidth"
+                                                from: 0
+                                                to: 32
+                                                stepSize: 1
+                                                decimals: 0
+                                                suffix: "px"
+                                                value: appController.selectedClipOutlineWidth
+                                                defaultValue: 4
+                                                onEditStarted: appController.timelineModel.beginUndoGroup()
+                                                onEditFinished: appController.timelineModel.endUndoGroup()
+                                                onValueEdited: (v, commit) => appController.setSelectedLayerStroke(
+                                                    appController.selectedClipStrokeEnabled,
+                                                    appController.selectedClipOutlineColor,
+                                                    Math.round(v),
+                                                    appController.selectedClipStrokeStyle,
+                                                    commit)
+                                            }
+
+                                            RowLayout {
+                                                Layout.fillWidth: true
+                                                spacing: 4
+
+                                                AppButton {
+                                                    Layout.fillWidth: true
+                                                    iconSource: "qrc:/qt/qml/Cernia/resources/icons/ic_stroke_square.svg"
+                                                    iconSize: 14
+                                                    activeTone: appController.selectedClipStrokeStyle === "square" ? "accent" : ""
+                                                    tooltipText: "Square touching edge"
+                                                    onClicked: appController.setSelectedLayerStroke(
+                                                        appController.selectedClipStrokeEnabled,
+                                                        appController.selectedClipOutlineColor,
+                                                        appController.selectedClipOutlineWidth,
+                                                        "square",
+                                                        true)
+                                                }
+
+                                                AppButton {
+                                                    Layout.fillWidth: true
+                                                    iconSource: "qrc:/qt/qml/Cernia/resources/icons/ic_stroke_round.svg"
+                                                    iconSize: 14
+                                                    activeTone: appController.selectedClipStrokeStyle === "round" ? "accent" : ""
+                                                    tooltipText: "Rounded stroke"
+                                                    onClicked: appController.setSelectedLayerStroke(
+                                                        appController.selectedClipStrokeEnabled,
+                                                        appController.selectedClipOutlineColor,
+                                                        appController.selectedClipOutlineWidth,
+                                                        "round",
+                                                        true)
+                                                }
+
+                                                AppButton {
+                                                    Layout.fillWidth: true
+                                                    iconSource: "qrc:/qt/qml/Cernia/resources/icons/ic_stroke_offset.svg"
+                                                    iconSize: 14
+                                                    activeTone: appController.selectedClipStrokeStyle === "offset_square" ? "accent" : ""
+                                                    tooltipText: "Square non-touching offset"
+                                                    onClicked: appController.setSelectedLayerStroke(
+                                                        appController.selectedClipStrokeEnabled,
+                                                        appController.selectedClipOutlineColor,
+                                                        appController.selectedClipOutlineWidth,
+                                                        "offset_square",
+                                                        true)
+                                                }
+                                            }
                                         }
 
                                         Rectangle {
@@ -1376,133 +1577,265 @@ ApplicationWindow {
                                             color: Theme.borderSubtle
                                         }
 
+                                        Text {
+                                            text: "BORDER"
+                                            font.family: Theme.fontSans
+                                            font.pixelSize: Theme.fontSizeXs
+                                            font.weight: Font.DemiBold
+                                            font.letterSpacing: 0.6
+                                            color: Theme.accentText
+                                        }
+
                                         AppButton {
                                             Layout.fillWidth: true
+                                            iconSource: "qrc:/qt/qml/Cernia/resources/icons/ic_border.svg"
+                                            iconSize: 14
+                                            text: appController.selectedClipBorderEnabled ? "Border: ON" : "Border: OFF"
+                                            activeTone: appController.selectedClipBorderEnabled ? "accent" : ""
+                                            onClicked: appController.setSelectedLayerBorder(
+                                                !appController.selectedClipBorderEnabled,
+                                                appController.selectedClipBorderColor,
+                                                appController.selectedClipBorderWidth,
+                                                appController.selectedClipBorderAlign,
+                                                true)
+                                        }
+
+                                        ColumnLayout {
+                                            visible: appController.selectedClipBorderEnabled
+                                            Layout.fillWidth: true
+                                            spacing: Theme.spaceSm
+
+                                            ColorPickerPopover {
+                                                Layout.fillWidth: true
+                                                label: "Border Color"
+                                                keyframeProp: "borderColor"
+                                                colorValue: appController.selectedClipBorderColor
+                                                onEditStarted: appController.timelineModel.beginUndoGroup()
+                                                onEditFinished: appController.timelineModel.endUndoGroup()
+                                                onColorEdited: (hexColor, commit) => appController.setSelectedLayerBorder(
+                                                    appController.selectedClipBorderEnabled,
+                                                    hexColor,
+                                                    appController.selectedClipBorderWidth,
+                                                    appController.selectedClipBorderAlign,
+                                                    commit)
+                                            }
+
+                                            AppSlider {
+                                                Layout.fillWidth: true
+                                                label: "Width"
+                                                keyframeProp: "borderWidth"
+                                                from: 0
+                                                to: 32
+                                                stepSize: 1
+                                                decimals: 0
+                                                suffix: "px"
+                                                value: appController.selectedClipBorderWidth
+                                                defaultValue: 4
+                                                onEditStarted: appController.timelineModel.beginUndoGroup()
+                                                onEditFinished: appController.timelineModel.endUndoGroup()
+                                                onValueEdited: (v, commit) => appController.setSelectedLayerBorder(
+                                                    appController.selectedClipBorderEnabled,
+                                                    appController.selectedClipBorderColor,
+                                                    Math.round(v),
+                                                    appController.selectedClipBorderAlign,
+                                                    commit)
+                                            }
+
+                                            RowLayout {
+                                                Layout.fillWidth: true
+                                                spacing: 4
+
+                                                AppButton {
+                                                    Layout.fillWidth: true
+                                                    text: "Inside"
+                                                    activeTone: appController.selectedClipBorderAlign === "inside" ? "accent" : ""
+                                                    onClicked: appController.setSelectedLayerBorder(
+                                                        appController.selectedClipBorderEnabled,
+                                                        appController.selectedClipBorderColor,
+                                                        appController.selectedClipBorderWidth,
+                                                        "inside",
+                                                        true)
+                                                }
+
+                                                AppButton {
+                                                    Layout.fillWidth: true
+                                                    text: "Center"
+                                                    activeTone: appController.selectedClipBorderAlign === "center" ? "accent" : ""
+                                                    onClicked: appController.setSelectedLayerBorder(
+                                                        appController.selectedClipBorderEnabled,
+                                                        appController.selectedClipBorderColor,
+                                                        appController.selectedClipBorderWidth,
+                                                        "center",
+                                                        true)
+                                                }
+
+                                                AppButton {
+                                                    Layout.fillWidth: true
+                                                    text: "Outside"
+                                                    activeTone: appController.selectedClipBorderAlign === "outside" ? "accent" : ""
+                                                    onClicked: appController.setSelectedLayerBorder(
+                                                        appController.selectedClipBorderEnabled,
+                                                        appController.selectedClipBorderColor,
+                                                        appController.selectedClipBorderWidth,
+                                                        "outside",
+                                                        true)
+                                                }
+                                            }
+                                        }
+
+                                        Rectangle {
+                                            Layout.fillWidth: true
+                                            Layout.preferredHeight: 1
+                                            color: Theme.borderSubtle
+                                        }
+
+                                        Text {
+                                            text: "SHADOW"
+                                            font.family: Theme.fontSans
+                                            font.pixelSize: Theme.fontSizeXs
+                                            font.weight: Font.DemiBold
+                                            font.letterSpacing: 0.6
+                                            color: Theme.accentText
+                                        }
+
+                                        AppButton {
+                                            Layout.fillWidth: true
+                                            iconSource: "qrc:/qt/qml/Cernia/resources/icons/ic_shadow.svg"
+                                            iconSize: 14
                                             text: appController.selectedClipShadowEnabled ? "Shadow: ON" : "Shadow: OFF"
                                             activeTone: appController.selectedClipShadowEnabled ? "accent" : ""
-                                            onClicked: appController.setSelectedLayerStyle(
-                                                appController.selectedClipFillEnabled,
-                                                appController.selectedClipTextColor,
-                                                appController.selectedClipStrokeEnabled,
-                                                appController.selectedClipOutlineColor,
-                                                appController.selectedClipOutlineWidth,
+                                            onClicked: appController.setSelectedLayerShadow(
                                                 !appController.selectedClipShadowEnabled,
                                                 appController.selectedClipShadowColor,
+                                                appController.selectedClipShadowAlpha,
                                                 appController.selectedClipShadowBlur,
                                                 appController.selectedClipShadowOffsetX,
                                                 appController.selectedClipShadowOffsetY,
                                                 true)
                                         }
 
-                                        ColorPickerPopover {
+                                        ColumnLayout {
+                                            visible: appController.selectedClipShadowEnabled
                                             Layout.fillWidth: true
-                                            label: "Shadow Color"
-                                            keyframeProp: "shadowColor"
-                                            colorValue: appController.selectedClipShadowColor
-                                            allowTransparent: true
-                                            onEditStarted: appController.timelineModel.beginUndoGroup()
-                                            onEditFinished: appController.timelineModel.endUndoGroup()
-                                            onColorEdited: (hexColor, commit) => appController.setSelectedLayerStyle(
-                                                appController.selectedClipFillEnabled,
-                                                appController.selectedClipTextColor,
-                                                appController.selectedClipStrokeEnabled,
-                                                appController.selectedClipOutlineColor,
-                                                appController.selectedClipOutlineWidth,
-                                                appController.selectedClipShadowEnabled,
-                                                hexColor,
-                                                appController.selectedClipShadowBlur,
-                                                appController.selectedClipShadowOffsetX,
-                                                appController.selectedClipShadowOffsetY,
-                                                commit)
-                                        }
+                                            spacing: Theme.spaceSm
 
-                                        AppSlider {
-                                            Layout.fillWidth: true
-                                            label: "Blur"
-                                            keyframeProp: "shadowBlur"
-                                            from: 0
-                                            to: 32
-                                            stepSize: 1
-                                            decimals: 0
-                                            suffix: "px"
-                                            value: appController.selectedClipShadowBlur
-                                            defaultValue: 12
-                                            onEditStarted: appController.timelineModel.beginUndoGroup()
-                                            onEditFinished: appController.timelineModel.endUndoGroup()
-                                            onValueEdited: (v, commit) => appController.setSelectedLayerStyle(
-                                                appController.selectedClipFillEnabled,
-                                                appController.selectedClipTextColor,
-                                                appController.selectedClipStrokeEnabled,
-                                                appController.selectedClipOutlineColor,
-                                                appController.selectedClipOutlineWidth,
-                                                appController.selectedClipShadowEnabled,
-                                                appController.selectedClipShadowColor,
-                                                Math.round(v),
-                                                appController.selectedClipShadowOffsetX,
-                                                appController.selectedClipShadowOffsetY,
-                                                commit)
-                                        }
+                                            ColorPickerPopover {
+                                                Layout.fillWidth: true
+                                                label: "Shadow Color"
+                                                keyframeProp: "shadowColor"
+                                                colorValue: appController.selectedClipShadowColor
+                                                allowTransparent: true
+                                                onEditStarted: appController.timelineModel.beginUndoGroup()
+                                                onEditFinished: appController.timelineModel.endUndoGroup()
+                                                onColorEdited: (hexColor, commit) => appController.setSelectedLayerShadow(
+                                                    appController.selectedClipShadowEnabled,
+                                                    hexColor,
+                                                    appController.selectedClipShadowAlpha,
+                                                    appController.selectedClipShadowBlur,
+                                                    appController.selectedClipShadowOffsetX,
+                                                    appController.selectedClipShadowOffsetY,
+                                                    commit)
+                                            }
 
-                                        AppSlider {
-                                            Layout.fillWidth: true
-                                            label: "Offset X"
-                                            keyframeProp: "shadowOffsetX"
-                                            from: -80
-                                            to: 80
-                                            centeredZero: true
-                                            decimals: 0
-                                            suffix: "px"
-                                            value: appController.selectedClipShadowOffsetX
-                                            defaultValue: 6
-                                            onEditStarted: appController.timelineModel.beginUndoGroup()
-                                            onEditFinished: appController.timelineModel.endUndoGroup()
-                                            onValueEdited: (v, commit) => appController.setSelectedLayerStyle(
-                                                appController.selectedClipFillEnabled,
-                                                appController.selectedClipTextColor,
-                                                appController.selectedClipStrokeEnabled,
-                                                appController.selectedClipOutlineColor,
-                                                appController.selectedClipOutlineWidth,
-                                                appController.selectedClipShadowEnabled,
-                                                appController.selectedClipShadowColor,
-                                                appController.selectedClipShadowBlur,
-                                                v,
-                                                appController.selectedClipShadowOffsetY,
-                                                commit)
-                                        }
+                                            AppSlider {
+                                                Layout.fillWidth: true
+                                                label: "Alpha"
+                                                keyframeProp: "shadowAlpha"
+                                                from: 0
+                                                to: 1
+                                                displayMultiplier: 100
+                                                decimals: 0
+                                                suffix: "%"
+                                                value: appController.selectedClipShadowAlpha
+                                                defaultValue: 0.6
+                                                onEditStarted: appController.timelineModel.beginUndoGroup()
+                                                onEditFinished: appController.timelineModel.endUndoGroup()
+                                                onValueEdited: (v, commit) => appController.setSelectedLayerShadow(
+                                                    appController.selectedClipShadowEnabled,
+                                                    appController.selectedClipShadowColor,
+                                                    v,
+                                                    appController.selectedClipShadowBlur,
+                                                    appController.selectedClipShadowOffsetX,
+                                                    appController.selectedClipShadowOffsetY,
+                                                    commit)
+                                            }
 
-                                        AppSlider {
-                                            Layout.fillWidth: true
-                                            label: "Offset Y"
-                                            keyframeProp: "shadowOffsetY"
-                                            from: -80
-                                            to: 80
-                                            centeredZero: true
-                                            decimals: 0
-                                            suffix: "px"
-                                            value: appController.selectedClipShadowOffsetY
-                                            defaultValue: 6
-                                            onEditStarted: appController.timelineModel.beginUndoGroup()
-                                            onEditFinished: appController.timelineModel.endUndoGroup()
-                                            onValueEdited: (v, commit) => appController.setSelectedLayerStyle(
-                                                appController.selectedClipFillEnabled,
-                                                appController.selectedClipTextColor,
-                                                appController.selectedClipStrokeEnabled,
-                                                appController.selectedClipOutlineColor,
-                                                appController.selectedClipOutlineWidth,
-                                                appController.selectedClipShadowEnabled,
-                                                appController.selectedClipShadowColor,
-                                                appController.selectedClipShadowBlur,
-                                                appController.selectedClipShadowOffsetX,
-                                                v,
-                                                commit)
+                                            AppSlider {
+                                                Layout.fillWidth: true
+                                                label: "Blur"
+                                                keyframeProp: "shadowBlur"
+                                                from: 0
+                                                to: 32
+                                                stepSize: 1
+                                                decimals: 0
+                                                suffix: "px"
+                                                value: appController.selectedClipShadowBlur
+                                                defaultValue: 12
+                                                onEditStarted: appController.timelineModel.beginUndoGroup()
+                                                onEditFinished: appController.timelineModel.endUndoGroup()
+                                                onValueEdited: (v, commit) => appController.setSelectedLayerShadow(
+                                                    appController.selectedClipShadowEnabled,
+                                                    appController.selectedClipShadowColor,
+                                                    appController.selectedClipShadowAlpha,
+                                                    Math.round(v),
+                                                    appController.selectedClipShadowOffsetX,
+                                                    appController.selectedClipShadowOffsetY,
+                                                    commit)
+                                            }
+
+                                            AppSlider {
+                                                Layout.fillWidth: true
+                                                label: "Offset X"
+                                                keyframeProp: "shadowOffsetX"
+                                                from: -80
+                                                to: 80
+                                                centeredZero: true
+                                                decimals: 0
+                                                suffix: "px"
+                                                value: appController.selectedClipShadowOffsetX
+                                                defaultValue: 6
+                                                onEditStarted: appController.timelineModel.beginUndoGroup()
+                                                onEditFinished: appController.timelineModel.endUndoGroup()
+                                                onValueEdited: (v, commit) => appController.setSelectedLayerShadow(
+                                                    appController.selectedClipShadowEnabled,
+                                                    appController.selectedClipShadowColor,
+                                                    appController.selectedClipShadowAlpha,
+                                                    appController.selectedClipShadowBlur,
+                                                    v,
+                                                    appController.selectedClipShadowOffsetY,
+                                                    commit)
+                                            }
+
+                                            AppSlider {
+                                                Layout.fillWidth: true
+                                                label: "Offset Y"
+                                                keyframeProp: "shadowOffsetY"
+                                                from: -80
+                                                to: 80
+                                                centeredZero: true
+                                                decimals: 0
+                                                suffix: "px"
+                                                value: appController.selectedClipShadowOffsetY
+                                                defaultValue: 6
+                                                onEditStarted: appController.timelineModel.beginUndoGroup()
+                                                onEditFinished: appController.timelineModel.endUndoGroup()
+                                                onValueEdited: (v, commit) => appController.setSelectedLayerShadow(
+                                                    appController.selectedClipShadowEnabled,
+                                                    appController.selectedClipShadowColor,
+                                                    appController.selectedClipShadowAlpha,
+                                                    appController.selectedClipShadowBlur,
+                                                    appController.selectedClipShadowOffsetX,
+                                                    v,
+                                                    commit)
+                                            }
                                         }
                                     }
 
                                     Text {
-                                        visible: !appController.selectedClipIsText && !appController.selectedClipIsShape
+                                        visible: appController.selectedClipIsAudio
                                         Layout.fillWidth: true
                                         wrapMode: Text.WordWrap
-                                        text: "Border & Shadow applies to Text and Shape layers"
+                                        text: "Border & Shadow does not apply to Audio layers"
                                         font.family: Theme.fontSans
                                         font.pixelSize: Theme.fontSizeXs
                                         color: Theme.textMuted
@@ -1606,7 +1939,8 @@ ApplicationWindow {
                                                 { label: "Pos", icon: "qrc:/qt/qml/Cernia/resources/icons/ic_move.svg" },
                                                 { label: "Rot", icon: "qrc:/qt/qml/Cernia/resources/icons/ic_rotate.svg" },
                                                 { label: "Scale", icon: "qrc:/qt/qml/Cernia/resources/icons/ic_scale.svg" },
-                                                { label: "Pivot", icon: "qrc:/qt/qml/Cernia/resources/icons/ic_pivot.svg" }
+                                                { label: "Pivot", icon: "qrc:/qt/qml/Cernia/resources/icons/ic_pivot.svg" },
+                                                { label: "Skew", icon: "qrc:/qt/qml/Cernia/resources/icons/ic_skew.svg" }
                                             ]
 
                                             AppButton {
@@ -1678,6 +2012,24 @@ ApplicationWindow {
                                                 commit)
                                         }
 
+                                        AppSlider {
+                                            Layout.fillWidth: true
+                                            label: "Pos Z"
+                                            keyframeProp: "offsetZ"
+                                            from: -2000
+                                            to: 900
+                                            centeredZero: true
+                                            value: appController.selectedClipOffsetZ
+                                            defaultValue: 0
+                                            onEditStarted: appController.timelineModel.beginUndoGroup()
+                                            onEditFinished: appController.timelineModel.endUndoGroup()
+                                            onValueEdited: (v, commit) => appController.setSelectedLayerExtraTransform(
+                                                v,
+                                                appController.selectedClipSkewX,
+                                                appController.selectedClipSkewY,
+                                                commit)
+                                        }
+
                                         RowLayout {
                                             Layout.fillWidth: true
                                             spacing: Theme.spaceXs
@@ -1735,17 +2087,10 @@ ApplicationWindow {
                                         Layout.fillWidth: true
                                         spacing: Theme.spaceSm
 
-                                        AppSlider {
+                                        RotationDial {
                                             Layout.fillWidth: true
-                                            label: "Rotation"
-                                            keyframeProp: "rotationDeg"
-                                            from: -360
-                                            to: 360
-                                            centeredZero: true
-                                            decimals: 1
-                                            suffix: "\u00B0"
                                             value: appController.selectedClipRotationDeg
-                                            defaultValue: 0
+                                            keyframeProp: "rotationDeg"
                                             onEditStarted: appController.timelineModel.beginUndoGroup()
                                             onEditFinished: appController.timelineModel.endUndoGroup()
                                             onValueEdited: (v, commit) => appController.setSelectedLayerTransform(
@@ -1760,38 +2105,6 @@ ApplicationWindow {
                                                 appController.selectedClipOpacity,
                                                 appController.selectedClipBlendMode,
                                                 commit)
-                                        }
-
-                                        RowLayout {
-                                            Layout.fillWidth: true
-                                            spacing: Theme.spaceXs
-
-                                            Repeater {
-                                                model: [
-                                                    { label: "-90\u00B0", value: -90 },
-                                                    { label: "0\u00B0", value: 0 },
-                                                    { label: "+90\u00B0", value: 90 }
-                                                ]
-
-                                                AppButton {
-                                                    required property var modelData
-                                                    Layout.fillWidth: true
-                                                    Layout.preferredHeight: 26
-                                                    text: modelData.label
-                                                    onClicked: appController.setSelectedLayerTransform(
-                                                        appController.selectedClipScale,
-                                                        appController.selectedClipScaleY,
-                                                        appController.selectedClipScaleLinked,
-                                                        appController.selectedClipOffsetX,
-                                                        appController.selectedClipOffsetY,
-                                                        modelData.value,
-                                                        appController.selectedClipPivotX,
-                                                        appController.selectedClipPivotY,
-                                                        appController.selectedClipOpacity,
-                                                        appController.selectedClipBlendMode,
-                                                        true)
-                                                }
-                                            }
                                         }
                                     }
 
@@ -1944,6 +2257,81 @@ ApplicationWindow {
                                                 appController.selectedClipOpacity,
                                                 appController.selectedClipBlendMode,
                                                 true)
+                                        }
+                                    }
+
+                                    ColumnLayout {
+                                        visible: window.transformSubTab === 4
+                                        Layout.fillWidth: true
+                                        spacing: Theme.spaceSm
+
+                                        AppSlider {
+                                            Layout.fillWidth: true
+                                            label: "Skew X"
+                                            keyframeProp: "skewX"
+                                            from: -75
+                                            to: 75
+                                            centeredZero: true
+                                            decimals: 1
+                                            suffix: "\u00B0"
+                                            value: appController.selectedClipSkewX
+                                            defaultValue: 0
+                                            onEditStarted: appController.timelineModel.beginUndoGroup()
+                                            onEditFinished: appController.timelineModel.endUndoGroup()
+                                            onValueEdited: (v, commit) => appController.setSelectedLayerExtraTransform(
+                                                appController.selectedClipOffsetZ,
+                                                v,
+                                                appController.selectedClipSkewY,
+                                                commit)
+                                        }
+
+                                        AppSlider {
+                                            Layout.fillWidth: true
+                                            label: "Skew Y"
+                                            keyframeProp: "skewY"
+                                            from: -75
+                                            to: 75
+                                            centeredZero: true
+                                            decimals: 1
+                                            suffix: "\u00B0"
+                                            value: appController.selectedClipSkewY
+                                            defaultValue: 0
+                                            onEditStarted: appController.timelineModel.beginUndoGroup()
+                                            onEditFinished: appController.timelineModel.endUndoGroup()
+                                            onValueEdited: (v, commit) => appController.setSelectedLayerExtraTransform(
+                                                appController.selectedClipOffsetZ,
+                                                appController.selectedClipSkewX,
+                                                v,
+                                                commit)
+                                        }
+
+                                        RowLayout {
+                                            Layout.fillWidth: true
+                                            spacing: Theme.spaceXs
+
+                                            AppButton {
+                                                Layout.fillWidth: true
+                                                Layout.preferredHeight: 26
+                                                iconSource: "qrc:/qt/qml/Cernia/resources/icons/ic_flip_h.svg"
+                                                iconSize: 12
+                                                text: "Flip H"
+                                                activeTone: appController.selectedClipFlipH ? "accent" : ""
+                                                onClicked: appController.flipLayer(
+                                                    appController.timelineModel.selectedClipId,
+                                                    true)
+                                            }
+
+                                            AppButton {
+                                                Layout.fillWidth: true
+                                                Layout.preferredHeight: 26
+                                                iconSource: "qrc:/qt/qml/Cernia/resources/icons/ic_flip_v.svg"
+                                                iconSize: 12
+                                                text: "Flip V"
+                                                activeTone: appController.selectedClipFlipV ? "accent" : ""
+                                                onClicked: appController.flipLayer(
+                                                    appController.timelineModel.selectedClipId,
+                                                    false)
+                                            }
                                         }
                                     }
                                 }
@@ -2341,15 +2729,6 @@ ApplicationWindow {
                                     Layout.fillWidth: true
                                     spacing: Theme.spaceSm
 
-                                    function effectTitle(type) {
-                                        if (type === "gaussian_blur") return "Gaussian Blur"
-                                        if (type === "brightness_contrast") return "Brightness / Contrast"
-                                        if (type === "hue_saturation") return "Hue / Saturation"
-                                        if (type === "vignette") return "Vignette"
-                                        if (type === "tiles") return "Tiles / Mirror"
-                                        return type
-                                    }
-
                                     ColumnLayout {
                                         visible: !appController.selectedClipIsAudio
                                         Layout.fillWidth: true
@@ -2376,56 +2755,7 @@ ApplicationWindow {
                                                 iconSize: 13
                                                 text: "Add Effect"
                                                 variant: "primary"
-                                                onClicked: addEffectMenu.popup(addEffectBtn, 0, addEffectBtn.height + 2)
-                                            }
-                                        }
-
-                                        Menu {
-                                            id: addEffectMenu
-                                            padding: 4
-                                            background: Rectangle {
-                                                implicitWidth: 196
-                                                color: Theme.bgPopover
-                                                radius: Theme.radiusSm
-                                                border.width: 1
-                                                border.color: Theme.borderStrong
-                                            }
-                                            delegate: MenuItem {
-                                                id: addEffectMenuItem
-                                                implicitHeight: 28
-                                                font.family: Theme.fontSans
-                                                font.pixelSize: Theme.fontSizeXs
-                                                contentItem: Text {
-                                                    text: addEffectMenuItem.text
-                                                    font: addEffectMenuItem.font
-                                                    color: addEffectMenuItem.highlighted ? Theme.textPrimary : Theme.textSecondary
-                                                    verticalAlignment: Text.AlignVCenter
-                                                    elide: Text.ElideRight
-                                                }
-                                                background: Rectangle {
-                                                    radius: Theme.radiusXs
-                                                    color: addEffectMenuItem.highlighted ? Theme.bgSurfaceHover : "transparent"
-                                                }
-                                            }
-                                            MenuItem {
-                                                text: "Gaussian Blur"
-                                                onTriggered: appController.addSelectedLayerEffect("gaussian_blur")
-                                            }
-                                            MenuItem {
-                                                text: "Brightness / Contrast"
-                                                onTriggered: appController.addSelectedLayerEffect("brightness_contrast")
-                                            }
-                                            MenuItem {
-                                                text: "Hue / Saturation"
-                                                onTriggered: appController.addSelectedLayerEffect("hue_saturation")
-                                            }
-                                            MenuItem {
-                                                text: "Vignette"
-                                                onTriggered: appController.addSelectedLayerEffect("vignette")
-                                            }
-                                            MenuItem {
-                                                text: "Tiles / Mirror"
-                                                onTriggered: appController.addSelectedLayerEffect("tiles")
+                                                onClicked: effectBrowserDialog.open()
                                             }
                                         }
 
@@ -2445,7 +2775,16 @@ ApplicationWindow {
                                                 required property int index
                                                 readonly property var fxItem: index < appController.selectedClipEffects.length
                                                     ? appController.selectedClipEffects[index]
-                                                    : ({ id: -1, type: "", enabled: false, param1: 0, param2: 0, p1Key: "", p2Key: "" })
+                                                    : ({
+                                                        id: -1, type: "", name: "", enabled: false,
+                                                        param1: 0, param2: 0, p1Key: "", p2Key: "",
+                                                        p1Label: "", p1Min: 0, p1Max: 1, p1Default: 0,
+                                                        p1Step: 0, p1Mult: 1, p1Decimals: 0, p1Suffix: "",
+                                                        p1Centered: false, p1Toggle: false,
+                                                        hasP2: false, p2Label: "", p2Min: 0, p2Max: 1,
+                                                        p2Default: 0, p2Step: 0, p2Mult: 1,
+                                                        p2Decimals: 0, p2Suffix: "", p2Centered: false, p2Toggle: false
+                                                    })
                                                 Layout.fillWidth: true
                                                 implicitHeight: fxCardCol.implicitHeight + 16
                                                 radius: Theme.radiusSm
@@ -2478,7 +2817,7 @@ ApplicationWindow {
 
                                                         Text {
                                                             Layout.fillWidth: true
-                                                            text: effectsTabColumn.effectTitle(fxItem.type)
+                                                            text: fxItem.name
                                                             elide: Text.ElideRight
                                                             font.family: Theme.fontSans
                                                             font.pixelSize: Theme.fontSizeSm
@@ -2518,145 +2857,35 @@ ApplicationWindow {
                                                         }
                                                     }
 
+                                                    AppButton {
+                                                        visible: fxItem.p1Toggle
+                                                        Layout.fillWidth: true
+                                                        implicitHeight: 28
+                                                        enabled: fxItem.enabled
+                                                        text: fxItem.p1Label + ": " + (fxItem.param1 >= 0.5 ? "ON" : "OFF")
+                                                        variant: "secondary"
+                                                        activeTone: fxItem.param1 >= 0.5 ? "accent" : ""
+                                                        onClicked: appController.setSelectedLayerEffectParams(
+                                                            fxItem.id,
+                                                            fxItem.param1 >= 0.5 ? 0.0 : 1.0,
+                                                            fxItem.param2,
+                                                            true)
+                                                    }
+
                                                     AppSlider {
-                                                        visible: fxItem.type === "gaussian_blur"
+                                                        visible: !fxItem.p1Toggle
                                                         Layout.fillWidth: true
                                                         enabled: fxItem.enabled
-                                                        label: "Blur"
-                                                        from: 0.0
-                                                        to: 40.0
-                                                        suffix: "px"
+                                                        label: fxItem.p1Label
+                                                        from: fxItem.p1Min
+                                                        to: fxItem.p1Max
                                                         value: fxItem.param1
-                                                        defaultValue: 8.0
-                                                        keyframeProp: fxItem.p1Key
-                                                        onEditStarted: appController.timelineModel.beginUndoGroup()
-                                                        onEditFinished: appController.timelineModel.endUndoGroup()
-                                                        onValueEdited: (v, commit) => appController.setSelectedLayerEffectParams(
-                                                            fxItem.id, v, fxItem.param2, commit)
-                                                    }
-
-                                                    AppSlider {
-                                                        visible: fxItem.type === "brightness_contrast"
-                                                        Layout.fillWidth: true
-                                                        enabled: fxItem.enabled
-                                                        label: "Bright"
-                                                        from: -1.0
-                                                        to: 1.0
-                                                        displayMultiplier: 100.0
-                                                        centeredZero: true
-                                                        suffix: "%"
-                                                        value: fxItem.param1
-                                                        defaultValue: 0.0
-                                                        keyframeProp: fxItem.p1Key
-                                                        onEditStarted: appController.timelineModel.beginUndoGroup()
-                                                        onEditFinished: appController.timelineModel.endUndoGroup()
-                                                        onValueEdited: (v, commit) => appController.setSelectedLayerEffectParams(
-                                                            fxItem.id, v, fxItem.param2, commit)
-                                                    }
-
-                                                    AppSlider {
-                                                        visible: fxItem.type === "brightness_contrast"
-                                                        Layout.fillWidth: true
-                                                        enabled: fxItem.enabled
-                                                        label: "Contrast"
-                                                        from: -1.0
-                                                        to: 1.0
-                                                        displayMultiplier: 100.0
-                                                        centeredZero: true
-                                                        suffix: "%"
-                                                        value: fxItem.param2
-                                                        defaultValue: 0.0
-                                                        keyframeProp: fxItem.p2Key
-                                                        onEditStarted: appController.timelineModel.beginUndoGroup()
-                                                        onEditFinished: appController.timelineModel.endUndoGroup()
-                                                        onValueEdited: (v, commit) => appController.setSelectedLayerEffectParams(
-                                                            fxItem.id, fxItem.param1, v, commit)
-                                                    }
-
-                                                    AppSlider {
-                                                        visible: fxItem.type === "hue_saturation"
-                                                        Layout.fillWidth: true
-                                                        enabled: fxItem.enabled
-                                                        label: "Hue"
-                                                        from: -180.0
-                                                        to: 180.0
-                                                        centeredZero: true
-                                                        suffix: "\u00B0"
-                                                        value: fxItem.param1
-                                                        defaultValue: 0.0
-                                                        keyframeProp: fxItem.p1Key
-                                                        onEditStarted: appController.timelineModel.beginUndoGroup()
-                                                        onEditFinished: appController.timelineModel.endUndoGroup()
-                                                        onValueEdited: (v, commit) => appController.setSelectedLayerEffectParams(
-                                                            fxItem.id, v, fxItem.param2, commit)
-                                                    }
-
-                                                    AppSlider {
-                                                        visible: fxItem.type === "hue_saturation"
-                                                        Layout.fillWidth: true
-                                                        enabled: fxItem.enabled
-                                                        label: "Saturate"
-                                                        from: -1.0
-                                                        to: 1.0
-                                                        displayMultiplier: 100.0
-                                                        centeredZero: true
-                                                        suffix: "%"
-                                                        value: fxItem.param2
-                                                        defaultValue: 0.0
-                                                        keyframeProp: fxItem.p2Key
-                                                        onEditStarted: appController.timelineModel.beginUndoGroup()
-                                                        onEditFinished: appController.timelineModel.endUndoGroup()
-                                                        onValueEdited: (v, commit) => appController.setSelectedLayerEffectParams(
-                                                            fxItem.id, fxItem.param1, v, commit)
-                                                    }
-
-                                                    AppSlider {
-                                                        visible: fxItem.type === "vignette"
-                                                        Layout.fillWidth: true
-                                                        enabled: fxItem.enabled
-                                                        label: "Size"
-                                                        from: 0.1
-                                                        to: 1.0
-                                                        displayMultiplier: 100.0
-                                                        suffix: "%"
-                                                        value: fxItem.param1
-                                                        defaultValue: 0.65
-                                                        keyframeProp: fxItem.p1Key
-                                                        onEditStarted: appController.timelineModel.beginUndoGroup()
-                                                        onEditFinished: appController.timelineModel.endUndoGroup()
-                                                        onValueEdited: (v, commit) => appController.setSelectedLayerEffectParams(
-                                                            fxItem.id, v, fxItem.param2, commit)
-                                                    }
-
-                                                    AppSlider {
-                                                        visible: fxItem.type === "vignette"
-                                                        Layout.fillWidth: true
-                                                        enabled: fxItem.enabled
-                                                        label: "Strength"
-                                                        from: 0.0
-                                                        to: 1.0
-                                                        displayMultiplier: 100.0
-                                                        suffix: "%"
-                                                        value: fxItem.param2
-                                                        defaultValue: 0.5
-                                                        keyframeProp: fxItem.p2Key
-                                                        onEditStarted: appController.timelineModel.beginUndoGroup()
-                                                        onEditFinished: appController.timelineModel.endUndoGroup()
-                                                        onValueEdited: (v, commit) => appController.setSelectedLayerEffectParams(
-                                                            fxItem.id, fxItem.param1, v, commit)
-                                                    }
-
-                                                    AppSlider {
-                                                        visible: fxItem.type === "tiles"
-                                                        Layout.fillWidth: true
-                                                        enabled: fxItem.enabled
-                                                        label: "Crop"
-                                                        from: 1.0
-                                                        to: 4.0
-                                                        decimals: 2
-                                                        suffix: "x"
-                                                        value: fxItem.param1
-                                                        defaultValue: 1.5
+                                                        defaultValue: fxItem.p1Default
+                                                        stepSize: fxItem.p1Step
+                                                        displayMultiplier: fxItem.p1Mult
+                                                        decimals: fxItem.p1Decimals
+                                                        suffix: fxItem.p1Suffix
+                                                        centeredZero: fxItem.p1Centered
                                                         keyframeProp: fxItem.p1Key
                                                         onEditStarted: appController.timelineModel.beginUndoGroup()
                                                         onEditFinished: appController.timelineModel.endUndoGroup()
@@ -2665,11 +2894,11 @@ ApplicationWindow {
                                                     }
 
                                                     AppButton {
-                                                        visible: fxItem.type === "tiles"
+                                                        visible: fxItem.hasP2 && fxItem.p2Toggle
                                                         Layout.fillWidth: true
                                                         implicitHeight: 28
                                                         enabled: fxItem.enabled
-                                                        text: "Mirror: " + (fxItem.param2 >= 0.5 ? "ON" : "OFF")
+                                                        text: fxItem.p2Label + ": " + (fxItem.param2 >= 0.5 ? "ON" : "OFF")
                                                         variant: "secondary"
                                                         activeTone: fxItem.param2 >= 0.5 ? "accent" : ""
                                                         onClicked: appController.setSelectedLayerEffectParams(
@@ -2677,6 +2906,27 @@ ApplicationWindow {
                                                             fxItem.param1,
                                                             fxItem.param2 >= 0.5 ? 0.0 : 1.0,
                                                             true)
+                                                    }
+
+                                                    AppSlider {
+                                                        visible: fxItem.hasP2 && !fxItem.p2Toggle
+                                                        Layout.fillWidth: true
+                                                        enabled: fxItem.enabled
+                                                        label: fxItem.p2Label
+                                                        from: fxItem.p2Min
+                                                        to: fxItem.p2Max
+                                                        value: fxItem.param2
+                                                        defaultValue: fxItem.p2Default
+                                                        stepSize: fxItem.p2Step
+                                                        displayMultiplier: fxItem.p2Mult
+                                                        decimals: fxItem.p2Decimals
+                                                        suffix: fxItem.p2Suffix
+                                                        centeredZero: fxItem.p2Centered
+                                                        keyframeProp: fxItem.p2Key
+                                                        onEditStarted: appController.timelineModel.beginUndoGroup()
+                                                        onEditFinished: appController.timelineModel.endUndoGroup()
+                                                        onValueEdited: (v, commit) => appController.setSelectedLayerEffectParams(
+                                                            fxItem.id, fxItem.param1, v, commit)
                                                     }
                                                 }
                                             }
@@ -2777,6 +3027,126 @@ ApplicationWindow {
                                         text: "Cross Dissolve with Previous (0.5s)"
                                         variant: "secondary"
                                         onClicked: appController.crossDissolveSelectedWithPrevious(500)
+                                    }
+                                }
+
+                                ColumnLayout {
+                                    id: speedTabColumn
+                                    visible: window.leftTabIndex === 7 && appController.timelineModel.selectedClipId >= 0
+                                    Layout.fillWidth: true
+                                    spacing: Theme.spaceSm
+
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        spacing: 6
+
+                                        Text {
+                                            Layout.fillWidth: true
+                                            text: "SPEED"
+                                            font.family: Theme.fontSans
+                                            font.pixelSize: Theme.fontSizeXs
+                                            font.weight: Font.DemiBold
+                                            font.letterSpacing: 0.6
+                                            color: Theme.accentText
+                                        }
+
+                                        Text {
+                                            text: appController.selectedClipSpeed.toFixed(2) + "x"
+                                            font.family: Theme.fontMono
+                                            font.pixelSize: Theme.fontSizeSm
+                                            font.weight: Font.Medium
+                                            color: Theme.textPrimary
+                                        }
+                                    }
+
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        spacing: 8
+
+                                        Image {
+                                            id: turtleIcon
+                                            Layout.preferredWidth: 18
+                                            Layout.preferredHeight: 18
+                                            source: "qrc:/qt/qml/Cernia/resources/icons/ic_turtle.svg"
+                                            sourceSize.width: 36
+                                            sourceSize.height: 36
+                                            fillMode: Image.PreserveAspectFit
+
+                                            MouseArea {
+                                                id: turtleHover
+                                                anchors.fill: parent
+                                                hoverEnabled: true
+                                                acceptedButtons: Qt.NoButton
+                                            }
+
+                                            ToolTip.visible: turtleHover.containsMouse
+                                            ToolTip.text: "0.05x Slowest"
+                                            ToolTip.delay: 250
+                                        }
+
+                                        AppSlider {
+                                            Layout.fillWidth: true
+                                            label: ""
+                                            labelWidth: 0
+                                            from: 0.05
+                                            to: 4.0
+                                            stepSize: 0.05
+                                            decimals: 2
+                                            suffix: "x"
+                                            defaultValue: 1.0
+                                            value: appController.selectedClipSpeed
+                                            onEditStarted: appController.timelineModel.beginUndoGroup()
+                                            onEditFinished: appController.timelineModel.endUndoGroup()
+                                            onValueEdited: (v, commit) => appController.setSelectedClipSpeed(v, commit)
+                                        }
+
+                                        Image {
+                                            id: rabbitIcon
+                                            Layout.preferredWidth: 18
+                                            Layout.preferredHeight: 18
+                                            source: "qrc:/qt/qml/Cernia/resources/icons/ic_rabbit.svg"
+                                            sourceSize.width: 36
+                                            sourceSize.height: 36
+                                            fillMode: Image.PreserveAspectFit
+
+                                            MouseArea {
+                                                id: rabbitHover
+                                                anchors.fill: parent
+                                                hoverEnabled: true
+                                                acceptedButtons: Qt.NoButton
+                                            }
+
+                                            ToolTip.visible: rabbitHover.containsMouse
+                                            ToolTip.text: "4.00x Fastest"
+                                            ToolTip.delay: 250
+                                        }
+                                    }
+
+                                    GridLayout {
+                                        Layout.fillWidth: true
+                                        columns: 3
+                                        columnSpacing: 6
+                                        rowSpacing: 6
+
+                                        Repeater {
+                                            model: [0.05, 0.25, 0.5, 1.0, 2.0, 4.0]
+
+                                            AppButton {
+                                                required property var modelData
+                                                Layout.fillWidth: true
+                                                Layout.preferredHeight: 26
+                                                text: modelData.toFixed(2) + "x"
+                                                activeTone: Math.abs(appController.selectedClipSpeed - modelData) < 0.001 ? "accent" : ""
+                                                onClicked: appController.setSelectedClipSpeed(modelData, true)
+                                            }
+                                        }
+                                    }
+
+                                    InfoRow {
+                                        Layout.fillWidth: true
+                                        label: "Duration"
+                                        value: appController.selectedClipDurationText
+                                        labelWidth: 56
                                     }
                                 }
                             }
@@ -3195,6 +3565,7 @@ ApplicationWindow {
                     expanded: window.timelineExpanded
                     maximized: window.timelineMaximized
                     active: appController.activePane === "timeline"
+                    activeTabIndex: window.leftTabIndex
                     onToggleMaximizeRequested: window.toggleTimelineMaximized()
                     onToggleShortcutsHelpRequested: shortcutsPopup.opened ? shortcutsPopup.close() : shortcutsPopup.open()
                     onTextClipAdded: {

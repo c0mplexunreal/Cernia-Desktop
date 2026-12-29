@@ -3,12 +3,15 @@
 #include <QColor>
 #include <QFont>
 #include <QFontMetricsF>
+#include <QLinearGradient>
 #include <QPainter>
 #include <QPainterPath>
 #include <QPen>
 #include <QPointF>
+#include <QRadialGradient>
 #include <QRectF>
 #include <QSize>
+#include <QtMath>
 
 #include <algorithm>
 #include <cmath>
@@ -57,55 +60,6 @@ QPainterPath buildShapePath(const TextRenderSpec& spec, qreal cx, qreal cy) {
     return path;
 }
 
-QImage blurAlphaMask(const QImage& mask, int radius) {
-    const int w = mask.width();
-    const int h = mask.height();
-    if (w <= 0 || h <= 0) return {};
-    std::vector<int> src(static_cast<size_t>(w) * static_cast<size_t>(h));
-    for (int y = 0; y < h; ++y) {
-        const uchar* line = mask.constScanLine(y);
-        for (int x = 0; x < w; ++x) {
-            src[static_cast<size_t>(y) * static_cast<size_t>(w) + static_cast<size_t>(x)] = line[x * 4 + 3];
-        }
-    }
-    if (radius > 0) {
-        const int win = radius * 2 + 1;
-        std::vector<int> tmp(src.size());
-        for (int y = 0; y < h; ++y) {
-            const size_t row = static_cast<size_t>(y) * static_cast<size_t>(w);
-            int sum = 0;
-            for (int k = -radius; k <= radius; ++k) {
-                sum += src[row + static_cast<size_t>(std::clamp(k, 0, w - 1))];
-            }
-            for (int x = 0; x < w; ++x) {
-                tmp[row + static_cast<size_t>(x)] = sum / win;
-                sum -= src[row + static_cast<size_t>(std::clamp(x - radius, 0, w - 1))];
-                sum += src[row + static_cast<size_t>(std::clamp(x + radius + 1, 0, w - 1))];
-            }
-        }
-        for (int x = 0; x < w; ++x) {
-            int sum = 0;
-            for (int k = -radius; k <= radius; ++k) {
-                sum += tmp[static_cast<size_t>(std::clamp(k, 0, h - 1)) * static_cast<size_t>(w) + static_cast<size_t>(x)];
-            }
-            for (int y = 0; y < h; ++y) {
-                src[static_cast<size_t>(y) * static_cast<size_t>(w) + static_cast<size_t>(x)] = sum / win;
-                sum -= tmp[static_cast<size_t>(std::clamp(y - radius, 0, h - 1)) * static_cast<size_t>(w) + static_cast<size_t>(x)];
-                sum += tmp[static_cast<size_t>(std::clamp(y + radius + 1, 0, h - 1)) * static_cast<size_t>(w) + static_cast<size_t>(x)];
-            }
-        }
-    }
-    QImage out(w, h, QImage::Format_RGBA8888_Premultiplied);
-    out.fill(Qt::transparent);
-    for (int y = 0; y < h; ++y) {
-        uchar* line = out.scanLine(y);
-        for (int x = 0; x < w; ++x) {
-            line[x * 4 + 3] = static_cast<uchar>(std::clamp(src[static_cast<size_t>(y) * static_cast<size_t>(w) + static_cast<size_t>(x)], 0, 255));
-        }
-    }
-    return out;
-}
-
 void drawDropShadow(QPainter& painter, const QPainterPath& path, const QImage& shapeMask, const TextRenderSpec& spec) {
     if (!spec.shadowEnabled) return;
     const QColor shadowColor(spec.shadowColor);
@@ -120,25 +74,98 @@ void drawDropShadow(QPainter& painter, const QPainterPath& path, const QImage& s
         mp.setRenderHint(QPainter::Antialiasing, true);
         mp.fillPath(path, Qt::white);
     }
-    const QImage alpha = blurAlphaMask(mask, std::clamp(spec.shadowBlur, 0, 32));
-    if (alpha.isNull()) return;
-    QImage shadow(alpha.width(), alpha.height(), QImage::Format_RGBA8888_Premultiplied);
+    const int w = mask.width();
+    const int h = mask.height();
+    if (w <= 0 || h <= 0) return;
+    std::vector<uchar> alpha(static_cast<size_t>(w) * static_cast<size_t>(h));
+    for (int y = 0; y < h; ++y) {
+        const uchar* line = mask.constScanLine(y);
+        uchar* dst = alpha.data() + static_cast<size_t>(y) * static_cast<size_t>(w);
+        for (int x = 0; x < w; ++x) dst[x] = line[x * 4 + 3];
+    }
+    const int radius = std::clamp(spec.shadowBlur, 0, 32);
+    if (radius > 0) {
+        const int win = radius * 2 + 1;
+        std::vector<uchar> tmp(alpha.size());
+        for (int y = 0; y < h; ++y) {
+            const uchar* row = alpha.data() + static_cast<size_t>(y) * static_cast<size_t>(w);
+            uchar* outRow = tmp.data() + static_cast<size_t>(y) * static_cast<size_t>(w);
+            int sum = 0;
+            for (int k = -radius; k <= radius; ++k) {
+                sum += row[k < 0 ? 0 : (k >= w ? w - 1 : k)];
+            }
+            for (int x = 0; x < w; ++x) {
+                outRow[x] = static_cast<uchar>(sum / win);
+                const int removeX = x - radius < 0 ? 0 : (x - radius >= w ? w - 1 : x - radius);
+                const int addX = x + radius + 1 >= w ? w - 1 : x + radius + 1;
+                sum += row[addX] - row[removeX];
+            }
+        }
+        for (int x = 0; x < w; ++x) {
+            int sum = 0;
+            for (int k = -radius; k <= radius; ++k) {
+                const int yy = k < 0 ? 0 : (k >= h ? h - 1 : k);
+                sum += tmp[static_cast<size_t>(yy) * static_cast<size_t>(w) + static_cast<size_t>(x)];
+            }
+            for (int y = 0; y < h; ++y) {
+                alpha[static_cast<size_t>(y) * static_cast<size_t>(w) + static_cast<size_t>(x)] =
+                    static_cast<uchar>(sum / win);
+                const int removeY = y - radius < 0 ? 0 : (y - radius >= h ? h - 1 : y - radius);
+                const int addY = y + radius + 1 >= h ? h - 1 : y + radius + 1;
+                sum -= tmp[static_cast<size_t>(removeY) * static_cast<size_t>(w) + static_cast<size_t>(x)];
+                sum += tmp[static_cast<size_t>(addY) * static_cast<size_t>(w) + static_cast<size_t>(x)];
+            }
+        }
+    }
+    QImage shadow(w, h, QImage::Format_RGBA8888_Premultiplied);
     shadow.fill(Qt::transparent);
-    const int colorAlpha = shadowColor.alpha();
-    for (int y = 0; y < alpha.height(); ++y) {
-        const uchar* aLine = alpha.constScanLine(y);
+    const int colorAlpha = static_cast<int>(std::lround(
+        shadowColor.alpha() * std::clamp(spec.shadowAlpha, 0.0, 1.0)));
+    const uchar red = static_cast<uchar>(shadowColor.red());
+    const uchar green = static_cast<uchar>(shadowColor.green());
+    const uchar blue = static_cast<uchar>(shadowColor.blue());
+    for (int y = 0; y < h; ++y) {
+        const uchar* aLine = alpha.data() + static_cast<size_t>(y) * static_cast<size_t>(w);
         uchar* sLine = shadow.scanLine(y);
-        for (int x = 0; x < alpha.width(); ++x) {
-            const int a = (aLine[x * 4 + 3] * colorAlpha) / 255;
-            sLine[x * 4 + 0] = static_cast<uchar>((shadowColor.red() * a) / 255);
-            sLine[x * 4 + 1] = static_cast<uchar>((shadowColor.green() * a) / 255);
-            sLine[x * 4 + 2] = static_cast<uchar>((shadowColor.blue() * a) / 255);
+        for (int x = 0; x < w; ++x) {
+            const int a = (aLine[x] * colorAlpha) / 255;
+            sLine[x * 4 + 0] = static_cast<uchar>((red * a) / 255);
+            sLine[x * 4 + 1] = static_cast<uchar>((green * a) / 255);
+            sLine[x * 4 + 2] = static_cast<uchar>((blue * a) / 255);
             sLine[x * 4 + 3] = static_cast<uchar>(a);
         }
     }
     painter.save();
     painter.drawImage(QPointF(spec.shadowOffsetX, spec.shadowOffsetY), shadow);
     painter.restore();
+}
+
+QBrush makeTextGradient(
+    const TextRenderSpec& spec,
+    const QRectF& rect,
+    const QString& color1,
+    const QString& color2) {
+    const QColor c1(color1);
+    const QColor c2(color2);
+    if (spec.fillGradientType == QStringLiteral("radial")) {
+        QRadialGradient gradient(rect.center(), std::max(rect.width(), rect.height()) * 0.5);
+        gradient.setColorAt(0.0, c1);
+        gradient.setColorAt(1.0, c2);
+        return QBrush(gradient);
+    }
+    const double rad = qDegreesToRadians(spec.fillGradientAngle);
+    const double dx = std::cos(rad);
+    const double dy = std::sin(rad);
+    const QPointF center = rect.center();
+    const double half = (std::abs(rect.width() * dx) + std::abs(rect.height() * dy)) * 0.5;
+    QLinearGradient gradient(
+        center.x() - dx * half,
+        center.y() - dy * half,
+        center.x() + dx * half,
+        center.y() + dy * half);
+    gradient.setColorAt(0.0, c1);
+    gradient.setColorAt(1.0, c2);
+    return QBrush(gradient);
 }
 
 }
@@ -253,16 +280,22 @@ TightLayerRender renderVectorLayerTight(const TextRenderSpec& spec) {
         : totalH + bgPadY * 2.0;
     if (contentW <= 0.0 || contentH <= 0.0) return {};
 
-    const double strokePad = spec.strokeEnabled
-        ? static_cast<double>(std::clamp(spec.outlineWidth, 0, 32)) + 2.0
-        : 2.0;
+    const double outlineW = static_cast<double>(std::clamp(spec.outlineWidth, 0, 32));
+    const double strokePad = spec.strokeEnabled ? outlineW + 2.0 : 2.0;
+    double extraPad = 0.0;
+    if (spec.strokeEnabled && spec.strokeStyle == QStringLiteral("offset_square")) {
+        extraPad = std::max(extraPad, std::max(5.0, outlineW * 0.75) + outlineW + 2.0);
+    }
+    if (spec.borderEnabled && spec.borderAlign != QStringLiteral("inside")) {
+        extraPad = std::max(extraPad, static_cast<double>(std::clamp(spec.borderWidth, 0, 32)) + 2.0);
+    }
     const double blurPad = spec.shadowEnabled
         ? static_cast<double>(std::clamp(spec.shadowBlur, 0, 32)) + 2.0
         : 0.0;
-    const double padL = strokePad + blurPad + std::max(0.0, -spec.shadowOffsetX);
-    const double padR = strokePad + blurPad + std::max(0.0, spec.shadowOffsetX);
-    const double padT = strokePad + blurPad + std::max(0.0, -spec.shadowOffsetY);
-    const double padB = strokePad + blurPad + std::max(0.0, spec.shadowOffsetY);
+    const double padL = strokePad + extraPad + blurPad + std::max(0.0, -spec.shadowOffsetX);
+    const double padR = strokePad + extraPad + blurPad + std::max(0.0, spec.shadowOffsetX);
+    const double padT = strokePad + extraPad + blurPad + std::max(0.0, -spec.shadowOffsetY);
+    const double padB = strokePad + extraPad + blurPad + std::max(0.0, spec.shadowOffsetY);
 
     TightLayerRender out;
     out.logicalW = contentW;
@@ -329,18 +362,57 @@ TightLayerRender renderVectorLayerTight(const TextRenderSpec& spec) {
     }
 
     if (spec.strokeEnabled && spec.outlineWidth > 0) {
-        const bool longText = !spec.isShape && spec.textContent.size() > 60;
-        painter.setPen(QPen(
-            QColor(spec.outlineColor),
-            spec.outlineWidth * 2.0,
-            Qt::SolidLine,
-            longText ? Qt::FlatCap : Qt::RoundCap,
-            longText ? Qt::BevelJoin : Qt::RoundJoin));
         painter.setBrush(Qt::NoBrush);
-        painter.drawPath(path);
+        if (spec.strokeStyle == QStringLiteral("offset_square")) {
+            const double gap = std::max(5.0, spec.outlineWidth * 0.75);
+            const QRectF rect = path.boundingRect().adjusted(-gap, -gap, gap, gap);
+            painter.setPen(QPen(
+                QColor(spec.outlineColor),
+                spec.outlineWidth * 2.0,
+                Qt::SolidLine,
+                Qt::SquareCap,
+                Qt::MiterJoin));
+            painter.drawRect(rect);
+        } else if (spec.strokeStyle == QStringLiteral("round")) {
+            painter.setPen(QPen(
+                QColor(spec.outlineColor),
+                spec.outlineWidth * 2.0,
+                Qt::SolidLine,
+                Qt::RoundCap,
+                Qt::RoundJoin));
+            painter.drawPath(path);
+        } else {
+            // shortcut: miter join on long glyph paths exceeds the render budget, switch back when path stroking is batched
+            const bool longText = !spec.isShape && spec.textContent.size() > 60;
+            painter.setPen(QPen(
+                QColor(spec.outlineColor),
+                spec.outlineWidth * 2.0,
+                Qt::SolidLine,
+                longText ? Qt::FlatCap : Qt::SquareCap,
+                longText ? Qt::BevelJoin : Qt::MiterJoin));
+            painter.drawPath(path);
+        }
     }
-    if (spec.fillEnabled) {
-        painter.fillPath(path, QColor(spec.textColor));
+    if (spec.fillEnabled && spec.fillMode != QStringLiteral("none")) {
+        if (spec.fillMode == QStringLiteral("gradient")) {
+            painter.fillPath(
+                path,
+                makeTextGradient(spec, path.boundingRect(), spec.textColor, spec.fillColor2));
+        } else {
+            painter.fillPath(path, QColor(spec.textColor));
+        }
+    }
+    if (spec.borderEnabled && spec.borderWidth > 0) {
+        const double bw = static_cast<double>(std::clamp(spec.borderWidth, 0, 32));
+        QRectF rect = path.boundingRect();
+        if (spec.borderAlign == QStringLiteral("inside")) {
+            rect = rect.adjusted(bw * 0.5, bw * 0.5, -bw * 0.5, -bw * 0.5);
+        } else if (spec.borderAlign == QStringLiteral("outside")) {
+            rect = rect.adjusted(-bw * 0.5, -bw * 0.5, bw * 0.5, bw * 0.5);
+        }
+        painter.setPen(QPen(QColor(spec.borderColor), bw, Qt::SolidLine, Qt::SquareCap, Qt::MiterJoin));
+        painter.setBrush(Qt::NoBrush);
+        painter.drawRect(rect);
     }
     return out;
 }
@@ -370,6 +442,16 @@ TextRenderSpec textSpecFromClip(const TimelineClip& clip, int canvasWidth, int c
     spec.shadowBlur = clip.shadowBlur;
     spec.shadowOffsetX = clip.shadowOffsetX;
     spec.shadowOffsetY = clip.shadowOffsetY;
+    spec.fillMode = clip.fillMode;
+    spec.fillColor2 = clip.fillColor2;
+    spec.fillGradientType = clip.fillGradientType;
+    spec.fillGradientAngle = clip.fillGradientAngle;
+    spec.strokeStyle = clip.strokeStyle;
+    spec.borderEnabled = clip.borderEnabled;
+    spec.borderColor = clip.borderColor;
+    spec.borderWidth = clip.borderWidth;
+    spec.borderAlign = clip.borderAlign;
+    spec.shadowAlpha = clip.shadowAlpha;
     return spec;
 }
 
