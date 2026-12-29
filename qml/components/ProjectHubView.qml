@@ -8,6 +8,7 @@ Rectangle {
     id: root
     signal newProjectRequested()
     signal openProjectRequested()
+    signal settingsRequested()
     signal exportVideoRequested(string projectFilePath)
 
     property string searchQuery: ""
@@ -146,8 +147,8 @@ Rectangle {
                         anchors.right: parent.right
                         anchors.margins: 10
                         spacing: 1
-                        Text { text: "Portable bundle (.cernia + Media)"; font.pixelSize: Theme.fontSizeXs; font.weight: Font.DemiBold; color: Theme.textPrimary }
-                        Text { text: "Copies source videos into media/ with relative paths"; font.pixelSize: 10; color: Theme.textMuted }
+                        Text { text: "Portable bundle (.cernia + Media + Fonts)"; font.pixelSize: Theme.fontSizeXs; font.weight: Font.DemiBold; color: Theme.textPrimary }
+                        Text { text: "Copies media and custom fonts with relative paths"; font.pixelSize: 10; color: Theme.textMuted }
                     }
                     MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: root.exportBundleMode = true }
                 }
@@ -472,6 +473,16 @@ Rectangle {
                     color: Theme.textPrimary
                 }
 
+                AppButton {
+                    visible: appController.updateAvailable
+                    implicitHeight: 24
+                    text: "Update " + appController.latestReleaseTag
+                    variant: "secondary"
+                    activeTone: "ok"
+                    tooltipText: "Open GitHub Releases page to download " + appController.latestReleaseTag
+                    onClicked: appController.openLatestReleasePage()
+                }
+
                 Item { Layout.fillWidth: true }
 
                 Rectangle {
@@ -534,8 +545,8 @@ Rectangle {
                     iconSource: "qrc:/qt/qml/Cernia/resources/icons/ic_settings.svg"
                     iconSize: 14
                     variant: "ghost"
-                    tooltipText: "Default save folder: " + appController.defaultProjectsRoot
-                    onClicked: defaultDirDialog.open()
+                    tooltipText: "Preferences & Updates"
+                    onClicked: root.settingsRequested()
                 }
 
                 AppButton {

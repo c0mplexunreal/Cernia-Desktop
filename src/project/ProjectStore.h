@@ -49,6 +49,7 @@ struct ProjectDocument {
     std::vector<TimelineClip> clips;
     std::vector<TimelineMarker> markers;
     std::vector<ProjectMediaItem> mediaBin;
+    QStringList bundledFonts;
 };
 
 struct ProjectSummary {
@@ -76,6 +77,7 @@ QString normalizeSequenceBackground(const QString& bg);
 QString defaultProjectsRoot();
 QString registryFilePath();
 QString sanitizeSafeName(const QString& name);
+bool isNewerReleaseTag(const QString& currentTag, const QString& candidateTag);
 bool saveProjectDocument(const ProjectDocument& doc, const QString& filePath, QString& errorOut);
 bool loadProjectDocument(const QString& filePath, ProjectDocument& outDoc, QString& errorOut);
 
@@ -127,7 +129,8 @@ public:
         const QString& targetDir,
         bool portableBundle,
         QString& outExportPath,
-        QString& errorOut);
+        QString& errorOut,
+        const QStringList& extraFontPaths = {});
 
 private:
     bool isValidProjectId(const QString& projectId) const;

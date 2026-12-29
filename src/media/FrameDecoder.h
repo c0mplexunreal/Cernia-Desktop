@@ -104,6 +104,8 @@ private:
 };
 
 bool isD3D11VaAvailable();
+void setD3D11VaEnabled(bool enabled);
+bool isD3D11VaEnabled();
 std::shared_ptr<void> acquireSharedD3D11VaDevice();
 
 bool decodeSingleFrameSync(

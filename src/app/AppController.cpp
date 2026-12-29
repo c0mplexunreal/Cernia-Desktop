@@ -156,6 +156,15 @@ AppController::AppController(QObject* parent)
     gpuAdapterName_ = QString::fromStdString(renderer_.adapterName());
     renderBackendName_ = QString::fromStdString(renderer_.backendName());
     audioBackendName_ = QString::fromStdString(audioOutput_.backendName());
+
+    {
+        QSettings prefs(QStringLiteral("Cernia"), QStringLiteral("Cernia"));
+        hwDecodeEnabled_ = prefs.value(QStringLiteral("preferences/hwDecodeEnabled"), true).toBool();
+        autoSaveEnabled_ = prefs.value(QStringLiteral("preferences/autoSaveEnabled"), true).toBool();
+        autoSaveIntervalSec_ = std::clamp(prefs.value(QStringLiteral("preferences/autoSaveIntervalSec"), 5).toInt(), 5, 120);
+        autoCheckUpdates_ = prefs.value(QStringLiteral("preferences/autoCheckUpdates"), true).toBool();
+        cernia::media::setD3D11VaEnabled(hwDecodeEnabled_);
+    }
     reprobeHardware();
 
     filmstripNotifyTimer_.setSingleShot(true);
@@ -177,9 +186,9 @@ AppController::AppController(QObject* parent)
     });
 
     autoSaveTimer_.setSingleShot(true);
-    autoSaveTimer_.setInterval(5000);
+    autoSaveTimer_.setInterval(autoSaveIntervalSec_ * 1000);
     connect(&autoSaveTimer_, &QTimer::timeout, this, [this]() {
-        if (appMode_ == QStringLiteral("editor") && isDirty_ && !loadingProject_) {
+        if (autoSaveEnabled_ && appMode_ == QStringLiteral("editor") && isDirty_ && !loadingProject_) {
             saveCurrentProject();
         }
     });
@@ -257,6 +266,9 @@ AppController::AppController(QObject* parent)
     connect(&timelineModel_, &TimelineModel::trackStateChanged, this, &AppController::selectedClipOverlayChanged);
 
     refreshProjectList();
+    if (autoCheckUpdates_) {
+        QTimer::singleShot(2500, this, [this]() { checkForUpdates(false); });
+    }
 }
 
 AppController::~AppController() {
@@ -2090,9 +2102,13 @@ void AppController::clearPreview(const QString& errorText) {
 void AppController::reprobeHardware() {
     const auto enc = cernia::media::detectVideoEncoder();
     encoderBackend_ = QString::fromStdString(enc.activeBackend);
-    decoderBackend_ = cernia::media::isD3D11VaAvailable()
-        ? QStringLiteral("D3D11VA (GPU)")
-        : QStringLiteral("CPU");
+    if (!hwDecodeEnabled_) {
+        decoderBackend_ = QStringLiteral("CPU (Disabled in Settings)");
+    } else if (cernia::media::isD3D11VaAvailable()) {
+        decoderBackend_ = QStringLiteral("D3D11VA (GPU)");
+    } else {
+        decoderBackend_ = QStringLiteral("CPU");
+    }
     nvencReady_ = enc.nvencAvailable;
     encoderDetail_ = QString::fromStdString(enc.detailMessage);
     emit hardwareChanged();

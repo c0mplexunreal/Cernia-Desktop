@@ -10,8 +10,14 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QFontDatabase>
 #include <QImage>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QMetaObject>
+#include <QNetworkReply>
+#include <QNetworkRequest>
 #include <QSettings>
 #include <QVariantMap>
 
@@ -33,7 +39,7 @@ void AppController::markDirty() {
     isDirty_ = true;
     saveStatusText_.clear();
     if (changed) emit saveStateChanged();
-    autoSaveTimer_.start();
+    if (autoSaveEnabled_) autoSaveTimer_.start();
 }
 
 void AppController::teardownEditorSession() {
@@ -287,6 +293,16 @@ bool AppController::openProjectFile(const QString& projectFilePath) {
     else if (sequenceWidth_ == 1080 && sequenceHeight_ == 1080) sequencePreset_ = QStringLiteral("1:1");
     else sequencePreset_ = QStringLiteral("Custom");
 
+    if (!doc.bundledFonts.isEmpty()) {
+        bool loadedFont = false;
+        for (const QString& fontPath : doc.bundledFonts) {
+            if (QFileInfo::exists(fontPath) && QFontDatabase::addApplicationFont(fontPath) >= 0) {
+                loadedFont = true;
+            }
+        }
+        if (loadedFont) emit availableFontsChanged();
+    }
+
     for (const auto& m : doc.mediaBin) {
         MediaBinEntry e;
         e.sourceId = nextThumbId_++;
@@ -489,11 +505,14 @@ void AppController::exportHubProject(const QString& projectId, const QUrl& targe
     emit exportStatusChanged();
     emit projectListChanged();
 
-    exportThread_ = std::thread([this, srcProjectPath, targetDir, portableBundle]() {
+    QSettings fontSettings(QStringLiteral("Cernia"), QStringLiteral("Cernia"));
+    const QStringList customFonts = fontSettings.value(QStringLiteral("customFonts/paths")).toStringList();
+
+    exportThread_ = std::thread([this, srcProjectPath, targetDir, portableBundle, customFonts]() {
         QString outPath;
         QString err;
         const bool ok = cernia::project::ProjectStore::exportProjectPackage(
-            srcProjectPath, targetDir, portableBundle, outPath, err);
+            srcProjectPath, targetDir, portableBundle, outPath, err, customFonts);
         QMetaObject::invokeMethod(
             this,
             [this, ok, outPath, err]() {
@@ -752,4 +771,147 @@ bool AppController::exportCurrentFramePng(const QUrl& targetFileUrl) {
 
     const QImage& composed = compositor.composeFrame(layers);
     return composed.save(outPath, "PNG");
+}
+
+void AppController::setHwDecodeEnabled(bool enabled) {
+    if (hwDecodeEnabled_ == enabled) return;
+    hwDecodeEnabled_ = enabled;
+    cernia::media::setD3D11VaEnabled(enabled);
+    QSettings prefs(QStringLiteral("Cernia"), QStringLiteral("Cernia"));
+    prefs.setValue(QStringLiteral("preferences/hwDecodeEnabled"), enabled);
+
+    // Reopen clip decoders cleanly on the newly selected backend (D3D11VA vs CPU).
+    pauseInternal(false);
+    for (auto& entry : clipDecoders_) {
+        if (entry.second) entry.second->clear();
+    }
+    cachedClipFrames_.clear();
+    reprobeHardware();
+    emit preferencesChanged();
+    if (appMode_ == QStringLiteral("editor")) {
+        refreshScrubPreview();
+    }
+}
+
+void AppController::setAutoSaveEnabled(bool enabled) {
+    if (autoSaveEnabled_ == enabled) return;
+    autoSaveEnabled_ = enabled;
+    QSettings prefs(QStringLiteral("Cernia"), QStringLiteral("Cernia"));
+    prefs.setValue(QStringLiteral("preferences/autoSaveEnabled"), enabled);
+    if (!enabled) autoSaveTimer_.stop();
+    else if (isDirty_ && appMode_ == QStringLiteral("editor")) autoSaveTimer_.start();
+    emit preferencesChanged();
+}
+
+void AppController::setAutoSaveIntervalSec(int seconds) {
+    const int clamped = std::clamp(seconds, 5, 120);
+    if (autoSaveIntervalSec_ == clamped) return;
+    autoSaveIntervalSec_ = clamped;
+    autoSaveTimer_.setInterval(clamped * 1000);
+    QSettings prefs(QStringLiteral("Cernia"), QStringLiteral("Cernia"));
+    prefs.setValue(QStringLiteral("preferences/autoSaveIntervalSec"), clamped);
+    emit preferencesChanged();
+}
+
+void AppController::setAutoCheckUpdates(bool enabled) {
+    if (autoCheckUpdates_ == enabled) return;
+    autoCheckUpdates_ = enabled;
+    QSettings prefs(QStringLiteral("Cernia"), QStringLiteral("Cernia"));
+    prefs.setValue(QStringLiteral("preferences/autoCheckUpdates"), enabled);
+    emit preferencesChanged();
+}
+
+void AppController::clearRenderCache() {
+    const int clearedCount = static_cast<int>(
+        cachedClipFrames_.size() + cachedTextFrames_.size() +
+        cachedEffectFrames_.size() + cachedStaticImages_.size());
+    cachedClipFrames_.clear();
+    cachedTextFrames_.clear();
+    cachedEffectFrames_.clear();
+    cachedStaticImages_.clear();
+    if (filmstripProvider_) {
+        filmstripProvider_->clear();
+        filmstripRevision_ += 1;
+        emit filmstripRevisionChanged();
+    }
+    cacheStatusText_ = clearedCount > 0
+        ? QStringLiteral("Cleared %1 cached frame entries").arg(clearedCount)
+        : QStringLiteral("Render cache cleared");
+    emit preferencesChanged();
+    if (appMode_ == QStringLiteral("editor") && !isPlaying_) {
+        refreshScrubPreview();
+    }
+}
+
+void AppController::checkForUpdates(bool userInitiated) {
+    if (updateCheckState_ == QStringLiteral("checking")) return;
+    updateCheckState_ = QStringLiteral("checking");
+    updateStatusText_ = QStringLiteral("Checking GitHub Releases...");
+    emit updateStatusChanged();
+
+    QNetworkRequest req(QUrl(QStringLiteral("https://api.github.com/repos/c0mplexunreal/Cernia-Desktop/releases?per_page=5")));
+    req.setRawHeader("User-Agent", "Cernia-Desktop/1.0.0-beta");
+    req.setRawHeader("Accept", "application/vnd.github+json");
+    req.setTransferTimeout(4500);
+
+    QNetworkReply* reply = updateNam_.get(req);
+    connect(reply, &QNetworkReply::finished, this, [this, reply, userInitiated]() {
+        reply->deleteLater();
+        if (reply->error() != QNetworkReply::NoError) {
+            updateCheckState_ = userInitiated ? QStringLiteral("error") : QStringLiteral("idle");
+            updateStatusText_ = userInitiated
+                ? QStringLiteral("Could not reach GitHub Releases")
+                : QString();
+            emit updateStatusChanged();
+            return;
+        }
+
+        const QJsonDocument doc = QJsonDocument::fromJson(reply->readAll());
+        if (!doc.isArray()) {
+            updateCheckState_ = userInitiated ? QStringLiteral("error") : QStringLiteral("idle");
+            updateStatusText_ = userInitiated ? QStringLiteral("Unexpected GitHub response") : QString();
+            emit updateStatusChanged();
+            return;
+        }
+
+        QString newestTag;
+        QString newestUrl;
+        const QJsonArray arr = doc.array();
+        for (const QJsonValue& val : arr) {
+            if (!val.isObject()) continue;
+            const QJsonObject obj = val.toObject();
+            if (obj.value(QStringLiteral("draft")).toBool(false)) continue;
+            const QString tag = obj.value(QStringLiteral("tag_name")).toString().trimmed();
+            const QString htmlUrl = obj.value(QStringLiteral("html_url")).toString().trimmed();
+            if (tag.isEmpty()) continue;
+            if (newestTag.isEmpty() || cernia::project::isNewerReleaseTag(newestTag, tag)) {
+                newestTag = tag;
+                newestUrl = htmlUrl;
+            }
+        }
+
+        if (!newestTag.isEmpty() && cernia::project::isNewerReleaseTag(appVersion(), newestTag)) {
+            updateAvailable_ = true;
+            latestReleaseTag_ = newestTag;
+            latestReleaseUrl_ = newestUrl.isEmpty()
+                ? QStringLiteral("https://github.com/c0mplexunreal/Cernia-Desktop/releases")
+                : newestUrl;
+            updateCheckState_ = QStringLiteral("available");
+            updateStatusText_ = QStringLiteral("Update available: %1").arg(newestTag);
+        } else {
+            updateAvailable_ = false;
+            latestReleaseTag_ = newestTag;
+            latestReleaseUrl_ = newestUrl;
+            updateCheckState_ = QStringLiteral("upToDate");
+            updateStatusText_ = QStringLiteral("Up to date (v%1)").arg(appVersion());
+        }
+        emit updateStatusChanged();
+    });
+}
+
+void AppController::openLatestReleasePage() {
+    const QString url = latestReleaseUrl_.isEmpty()
+        ? QStringLiteral("https://github.com/c0mplexunreal/Cernia-Desktop/releases")
+        : latestReleaseUrl_;
+    QDesktopServices::openUrl(QUrl(url));
 }

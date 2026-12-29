@@ -19,6 +19,7 @@ namespace cernia::media {
 namespace {
 
 constexpr size_t kMaxPlaybackQueue = 24;
+std::atomic<bool> gD3D11VaEnabled{true};
 
 struct AvFormatDeleter {
     void operator()(AVFormatContext* ctx) const noexcept {
@@ -197,7 +198,7 @@ public:
             hwPixFmt_ = AV_PIX_FMT_NONE;
             hwActive_ = false;
 
-            if (useHw && allowHw) {
+            if (useHw && allowHw && isD3D11VaEnabled()) {
                 const AVPixelFormat hwFmt = findD3D11HwPixFmt(decoder);
                 if (hwFmt != AV_PIX_FMT_NONE && isD3D11VaAvailable()) {
                     auto sharedDev = acquireSharedD3D11VaDevice();
@@ -820,6 +821,14 @@ bool isD3D11VaAvailable() {
         av_log_set_level(prevLevel);
     });
     return available;
+}
+
+void setD3D11VaEnabled(bool enabled) {
+    gD3D11VaEnabled.store(enabled, std::memory_order_relaxed);
+}
+
+bool isD3D11VaEnabled() {
+    return gD3D11VaEnabled.load(std::memory_order_relaxed);
 }
 
 std::shared_ptr<void> acquireSharedD3D11VaDevice() {

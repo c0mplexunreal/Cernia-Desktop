@@ -259,6 +259,10 @@ ApplicationWindow {
         id: exportDialog
     }
 
+    SettingsDialog {
+        id: settingsDialog
+    }
+
     EffectBrowserDialog {
         id: effectBrowserDialog
         onEffectChosen: (fxType) => appController.addSelectedLayerEffect(fxType)
@@ -403,6 +407,7 @@ ApplicationWindow {
             appController.sequenceBackground,
             appController.defaultProjectsRoot)
         onOpenProjectRequested: openProjectDialog.open()
+        onSettingsRequested: settingsDialog.open()
         onExportVideoRequested: (projectFilePath) => exportDialog.openFromProject(projectFilePath)
     }
 
@@ -571,6 +576,16 @@ ApplicationWindow {
                             InfoRow { label: "Audio"; value: appController.audioBackendName; monospace: false; labelWidth: 72 }
                         }
                     }
+                }
+
+                AppButton {
+                    implicitWidth: 28
+                    implicitHeight: 28
+                    iconSource: "qrc:/qt/qml/Cernia/resources/icons/ic_settings.svg"
+                    iconSize: 14
+                    variant: "ghost"
+                    tooltipText: "Preferences & Updates"
+                    onClicked: settingsDialog.open()
                 }
 
                 AppButton {

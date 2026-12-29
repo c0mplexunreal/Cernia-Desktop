@@ -15,6 +15,7 @@
 
 #include <QImage>
 #include <QList>
+#include <QNetworkAccessManager>
 #include <QObject>
 #include <QPointer>
 #include <QString>
@@ -216,6 +217,19 @@ class AppController final : public QObject {
     Q_PROPERTY(QString renderBackendName READ renderBackendName NOTIFY hardwareChanged)
     Q_PROPERTY(QString audioBackendName READ audioBackendName NOTIFY hardwareChanged)
 
+    Q_PROPERTY(QString appVersion READ appVersion CONSTANT)
+    Q_PROPERTY(bool hwDecodeEnabled READ hwDecodeEnabled WRITE setHwDecodeEnabled NOTIFY preferencesChanged)
+    Q_PROPERTY(bool autoSaveEnabled READ autoSaveEnabled WRITE setAutoSaveEnabled NOTIFY preferencesChanged)
+    Q_PROPERTY(int autoSaveIntervalSec READ autoSaveIntervalSec WRITE setAutoSaveIntervalSec NOTIFY preferencesChanged)
+    Q_PROPERTY(bool autoCheckUpdates READ autoCheckUpdates WRITE setAutoCheckUpdates NOTIFY preferencesChanged)
+    Q_PROPERTY(QString cacheStatusText READ cacheStatusText NOTIFY preferencesChanged)
+
+    Q_PROPERTY(QString updateCheckState READ updateCheckState NOTIFY updateStatusChanged)
+    Q_PROPERTY(bool updateAvailable READ updateAvailable NOTIFY updateStatusChanged)
+    Q_PROPERTY(QString latestReleaseTag READ latestReleaseTag NOTIFY updateStatusChanged)
+    Q_PROPERTY(QString latestReleaseUrl READ latestReleaseUrl NOTIFY updateStatusChanged)
+    Q_PROPERTY(QString updateStatusText READ updateStatusText NOTIFY updateStatusChanged)
+
 public:
     explicit AppController(QObject* parent = nullptr);
     ~AppController() override;
@@ -376,6 +390,19 @@ public:
     QString gpuAdapterName() const { return gpuAdapterName_; }
     QString renderBackendName() const { return renderBackendName_; }
     QString audioBackendName() const { return audioBackendName_; }
+
+    QString appVersion() const { return QStringLiteral("1.0.0-beta"); }
+    bool hwDecodeEnabled() const { return hwDecodeEnabled_; }
+    bool autoSaveEnabled() const { return autoSaveEnabled_; }
+    int autoSaveIntervalSec() const { return autoSaveIntervalSec_; }
+    bool autoCheckUpdates() const { return autoCheckUpdates_; }
+    QString cacheStatusText() const { return cacheStatusText_; }
+
+    QString updateCheckState() const { return updateCheckState_; }
+    bool updateAvailable() const { return updateAvailable_; }
+    QString latestReleaseTag() const { return latestReleaseTag_; }
+    QString latestReleaseUrl() const { return latestReleaseUrl_; }
+    QString updateStatusText() const { return updateStatusText_; }
 
     Q_INVOKABLE QString formatTimecode(qint64 ms) const;
     Q_INVOKABLE QString formatRulerTimecode(qint64 ms, bool includeHours, bool includeFrames) const;
@@ -558,6 +585,13 @@ public:
 
     Q_INVOKABLE void attachPreviewItem(QObject* item);
     Q_INVOKABLE void reprobeHardware();
+    Q_INVOKABLE void setHwDecodeEnabled(bool enabled);
+    Q_INVOKABLE void setAutoSaveEnabled(bool enabled);
+    Q_INVOKABLE void setAutoSaveIntervalSec(int seconds);
+    Q_INVOKABLE void setAutoCheckUpdates(bool enabled);
+    Q_INVOKABLE void clearRenderCache();
+    Q_INVOKABLE void checkForUpdates(bool userInitiated = false);
+    Q_INVOKABLE void openLatestReleasePage();
 
 signals:
     void appModeChanged();
@@ -581,6 +615,8 @@ signals:
     void availableFontsChanged();
     void selectedClipOverlayChanged();
     void hardwareChanged();
+    void preferencesChanged();
+    void updateStatusChanged();
 
 private:
     static constexpr int kMaxTracks = cernia::timeline::LiveTrackFlags::kMaxTracks;
@@ -735,6 +771,19 @@ private:
     QString gpuAdapterName_;
     QString renderBackendName_;
     QString audioBackendName_;
+
+    bool hwDecodeEnabled_ = true;
+    bool autoSaveEnabled_ = true;
+    int autoSaveIntervalSec_ = 5;
+    bool autoCheckUpdates_ = true;
+    QString cacheStatusText_;
+
+    QNetworkAccessManager updateNam_;
+    QString updateCheckState_ = QStringLiteral("idle");
+    bool updateAvailable_ = false;
+    QString latestReleaseTag_;
+    QString latestReleaseUrl_;
+    QString updateStatusText_;
 
     cernia::render::D3DRenderStub renderer_;
 };

@@ -2916,6 +2916,60 @@ void testPhase17HardwareDecode() {
               << " | export_reader=yes | marquee_select=yes\n";
 }
 
+void testPhase18SettingsBundleAndUpdater() {
+    using namespace cernia::project;
+    // 1. Semver / release tag comparison for GitHub Update Checker
+    assert(isNewerReleaseTag(QStringLiteral("1.0.0-beta"), QStringLiteral("v1.0.0-beta.2")));
+    assert(isNewerReleaseTag(QStringLiteral("1.0.0-beta"), QStringLiteral("v1.0.0")));
+    assert(isNewerReleaseTag(QStringLiteral("1.0.0-beta.2"), QStringLiteral("v1.0.0-rc.1")));
+    assert(isNewerReleaseTag(QStringLiteral("1.0.0"), QStringLiteral("v1.1.0")));
+    assert(!isNewerReleaseTag(QStringLiteral("1.0.0-beta"), QStringLiteral("v1.0.0-beta")));
+    assert(!isNewerReleaseTag(QStringLiteral("1.0.0"), QStringLiteral("v1.0.0-beta.9")));
+    assert(!isNewerReleaseTag(QStringLiteral("1.2.0"), QStringLiteral("v1.1.9")));
+
+    // 2. Runtime D3D11VA toggle (forces CPU fallback when disabled)
+    const QString tempDir = QDir::tempPath() + QStringLiteral("/cernia_phase18_") +
+                            QUuid::createUuid().toString(QUuid::Id128).left(8);
+    QDir().mkpath(tempDir);
+    const QString mp4Path = tempDir + QStringLiteral("/toggle_test.mp4");
+    const auto ffmpegExe = findFfmpegExe();
+    assert(makeSourceVideo(mp4Path, 320, 180, QStringLiteral("#33aa55"), L"0x33aa55", 440, ffmpegExe));
+
+    cernia::media::setD3D11VaEnabled(false);
+    assert(!cernia::media::isD3D11VaEnabled());
+    cernia::media::DecodedFrame cpuFrame;
+    std::string err;
+    assert(cernia::media::decodeSingleFrameSync(mp4Path.toUtf8().toStdString(), 100, cpuFrame, err, 640, true));
+    assert(!cpuFrame.hwDecoded && cpuFrame.width == 320 && cpuFrame.height == 180);
+    cernia::media::setD3D11VaEnabled(true);
+    assert(cernia::media::isD3D11VaEnabled());
+
+    // 3. Portable Bundle custom font packaging + relative path resolution
+    const QString fakeFontPath = tempDir + QStringLiteral("/CustomTestFont.ttf");
+    {
+        QFile f(fakeFontPath);
+        assert(f.open(QIODevice::WriteOnly));
+        f.write("FAKE_TTF_DATA_18");
+    }
+    ProjectStore store(tempDir + QStringLiteral("/root"), tempDir + QStringLiteral("/recent.json"));
+    ProjectDocument doc;
+    QString projPath;
+    QString projErr;
+    assert(store.createProject(QStringLiteral("FontBundleTest"), 1920, 1080, 30.0, doc, projPath, projErr));
+    QString outBundleDir;
+    assert(ProjectStore::exportProjectPackage(
+        projPath, tempDir + QStringLiteral("/exported"), true, outBundleDir, projErr, { fakeFontPath }));
+    const QString bundledProj = outBundleDir + QStringLiteral("/project.cernia");
+    ProjectDocument reloaded;
+    assert(loadProjectDocument(bundledProj, reloaded, projErr));
+    assert(reloaded.bundledFonts.size() == 1);
+    assert(QFileInfo::exists(reloaded.bundledFonts[0]));
+    assert(reloaded.bundledFonts[0].endsWith(QStringLiteral("/fonts/CustomTestFont.ttf")));
+
+    QDir(tempDir).removeRecursively();
+    std::cout << "Phase 18 OK | semver=yes | hw_toggle=yes | font_bundle=yes\n";
+}
+
 }
 
 int main(int argc, char* argv[]) {
@@ -2952,6 +3006,7 @@ int main(int argc, char* argv[]) {
     testPhase16AFontsBlendAndPng();
     testPhase16BEffectsAndSpeedRamp();
     testPhase17HardwareDecode();
+    testPhase18SettingsBundleAndUpdater();
 
     const auto enc = cernia::media::detectVideoEncoder();
     assert(enc.activeBackend == "NVENC" || enc.activeBackend == "CPU");

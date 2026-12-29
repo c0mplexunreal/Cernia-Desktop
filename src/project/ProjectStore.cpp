@@ -270,6 +270,14 @@ QJsonObject serializeDocument(const ProjectDocument& doc) {
     }
     root.insert(QStringLiteral("timeline"), tl);
 
+    if (!doc.bundledFonts.isEmpty()) {
+        QJsonArray fontsArr;
+        for (const QString& f : doc.bundledFonts) {
+            if (!f.trimmed().isEmpty()) fontsArr.append(f);
+        }
+        if (!fontsArr.isEmpty()) root.insert(QStringLiteral("bundledFonts"), fontsArr);
+    }
+
     return root;
 }
 
@@ -304,6 +312,14 @@ bool deserializeDocument(const QByteArray& bytes, const QString& projectDir, Pro
     doc.sequenceHeight = std::max(128, std::min(4320, (rawH / 2) * 2));
     doc.sequenceFps = normalizeSequenceFps(seq.value(QStringLiteral("fps")).toDouble(30.0));
     doc.sequenceBackground = normalizeSequenceBackground(seq.value(QStringLiteral("background")).toString());
+
+    const QJsonArray bundledFontsArr = root.value(QStringLiteral("bundledFonts")).toArray();
+    for (const QJsonValue& val : bundledFontsArr) {
+        const QString resolved = resolveMaybeRelativePath(projectDir, val.toString());
+        if (!resolved.isEmpty() && !doc.bundledFonts.contains(resolved)) {
+            doc.bundledFonts.push_back(resolved);
+        }
+    }
 
     const QJsonArray mediaArr = root.value(QStringLiteral("mediaBin")).toArray();
     doc.mediaBin.reserve(static_cast<size_t>(mediaArr.size()));
@@ -682,6 +698,61 @@ QString sanitizeSafeName(const QString& name) {
     }
     while (out.endsWith(QLatin1Char('_'))) out.chop(1);
     return out.isEmpty() ? QStringLiteral("cernia_project") : out.left(48);
+}
+
+bool isNewerReleaseTag(const QString& currentTag, const QString& candidateTag) {
+    struct ParsedSemver {
+        int major = 0;
+        int minor = 0;
+        int patch = 0;
+        bool isPrerelease = false;
+        int preNum = 0;
+        bool valid = false;
+    };
+    auto parse = [](const QString& raw) -> ParsedSemver {
+        ParsedSemver v;
+        QString s = raw.trimmed();
+        if (s.startsWith(QLatin1Char('v'), Qt::CaseInsensitive)) s = s.mid(1);
+        const int dash = s.indexOf(QLatin1Char('-'));
+        QString core = dash >= 0 ? s.left(dash) : s;
+        QString pre = dash >= 0 ? s.mid(dash + 1).toLower() : QString();
+        const QStringList parts = core.split(QLatin1Char('.'));
+        if (parts.isEmpty()) return v;
+        bool ok0 = false;
+        v.major = parts[0].toInt(&ok0);
+        if (!ok0) return v;
+        v.minor = parts.size() >= 2 ? parts[1].toInt() : 0;
+        v.patch = parts.size() >= 3 ? parts[2].toInt() : 0;
+        v.isPrerelease = !pre.isEmpty();
+        if (v.isPrerelease) {
+            // Extract trailing prerelease counter (e.g. beta -> 1, beta.2 -> 2, rc.1 -> 101)
+            int baseRank = 0;
+            if (pre.startsWith(QStringLiteral("rc"))) baseRank = 100;
+            else if (pre.startsWith(QStringLiteral("beta"))) baseRank = 50;
+            else if (pre.startsWith(QStringLiteral("alpha"))) baseRank = 10;
+            int tail = 1;
+            const int dot = pre.lastIndexOf(QLatin1Char('.'));
+            if (dot >= 0) {
+                bool okTail = false;
+                const int parsedTail = pre.mid(dot + 1).toInt(&okTail);
+                if (okTail) tail = parsedTail;
+            }
+            v.preNum = baseRank * 1000 + tail;
+        }
+        v.valid = true;
+        return v;
+    };
+
+    const ParsedSemver cur = parse(currentTag);
+    const ParsedSemver cand = parse(candidateTag);
+    if (!cur.valid || !cand.valid) return false;
+    if (cand.major != cur.major) return cand.major > cur.major;
+    if (cand.minor != cur.minor) return cand.minor > cur.minor;
+    if (cand.patch != cur.patch) return cand.patch > cur.patch;
+    // Stable release (isPrerelease == false) is newer than prerelease of same X.Y.Z
+    if (cand.isPrerelease != cur.isPrerelease) return !cand.isPrerelease;
+    if (cand.isPrerelease) return cand.preNum > cur.preNum;
+    return false;
 }
 
 bool saveProjectDocument(const ProjectDocument& doc, const QString& filePath, QString& errorOut) {
@@ -1090,7 +1161,8 @@ bool ProjectStore::exportProjectPackage(
     const QString& targetDir,
     bool portableBundle,
     QString& outExportPath,
-    QString& errorOut) {
+    QString& errorOut,
+    const QStringList& extraFontPaths) {
     ProjectDocument doc;
     if (!loadProjectDocument(sourceProjectFilePath, doc, errorOut)) {
         return false;
@@ -1157,6 +1229,34 @@ bool ProjectStore::exportProjectPackage(
     for (auto& c : doc.clips) {
         if (c.isText || c.isShape || c.sourcePath.isEmpty()) continue;
         c.sourcePath = mapAndCopy(c.sourcePath);
+    }
+
+    // Copy custom .ttf/.otf fonts into fonts/ so Portable Bundles render identically on other PCs.
+    QStringList fontCandidates = doc.bundledFonts;
+    for (const QString& fp : extraFontPaths) {
+        if (!fp.trimmed().isEmpty() && !fontCandidates.contains(fp)) fontCandidates.push_back(fp);
+    }
+    doc.bundledFonts.clear();
+    if (!fontCandidates.isEmpty()) {
+        const QString fontsDir = QDir::cleanPath(bundleDir + QStringLiteral("/fonts"));
+        std::unordered_set<std::string> usedFontNames;
+        int fontPrefix = 1;
+        for (const QString& srcFont : fontCandidates) {
+            if (!QFileInfo::exists(srcFont)) continue;
+            if (!QDir().mkpath(fontsDir)) break;
+            const QString baseName = QFileInfo(srcFont).fileName();
+            QString targetName = baseName;
+            while (usedFontNames.count(targetName.toLower().toStdString()) > 0) {
+                targetName = QStringLiteral("%1_%2").arg(fontPrefix++, 2, 10, QLatin1Char('0')).arg(baseName);
+            }
+            usedFontNames.insert(targetName.toLower().toStdString());
+            const QString dstFont = QDir(fontsDir).filePath(targetName);
+            if (canonicalCompareKey(srcFont) != canonicalCompareKey(dstFont)) {
+                QFile::remove(dstFont);
+                if (!QFile::copy(srcFont, dstFont)) continue;
+            }
+            doc.bundledFonts.push_back(QStringLiteral("fonts/") + targetName);
+        }
     }
 
     if (!srcPoster.isEmpty()) {

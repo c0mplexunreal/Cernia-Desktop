@@ -216,7 +216,7 @@ struct SequentialVideoReader::Impl {
             hwDeviceHolder_.reset();
             hwPixFmt_ = AV_PIX_FMT_NONE;
             hwActive_ = false;
-            if (useHw) {
+            if (useHw && cernia::media::isD3D11VaEnabled()) {
                 const AVPixelFormat hwFmt = findExportD3D11PixFmt(decoder);
                 if (hwFmt != AV_PIX_FMT_NONE && cernia::media::isD3D11VaAvailable()) {
                     auto sharedDev = cernia::media::acquireSharedD3D11VaDevice();

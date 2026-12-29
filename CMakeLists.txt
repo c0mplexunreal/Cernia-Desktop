@@ -13,7 +13,7 @@ elseif(DEFINED ENV{QTDIR} AND NOT "$ENV{QTDIR}" STREQUAL "")
     list(PREPEND CMAKE_PREFIX_PATH "$ENV{QTDIR}")
 endif()
 
-find_package(Qt6 REQUIRED COMPONENTS Core Gui Quick QuickControls2 Qml QuickDialogs2 Svg)
+find_package(Qt6 REQUIRED COMPONENTS Core Gui Quick QuickControls2 Qml QuickDialogs2 Svg Network)
 qt_standard_project_setup(REQUIRES 6.5)
 
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/FindFFmpeg.cmake")
@@ -106,6 +106,7 @@ qt_add_qml_module(cernia
         qml/components/AppButton.qml
         qml/components/AppSlider.qml
         qml/components/SequenceSettingsDialog.qml
+        qml/components/SettingsDialog.qml
         qml/components/ExportDialog.qml
         qml/components/ProjectHubView.qml
         qml/components/StatusBadge.qml
@@ -230,6 +231,7 @@ target_link_libraries(cernia PRIVATE
     Qt6::Qml
     Qt6::QuickDialogs2
     Qt6::Svg
+    Qt6::Network
 )
 
 add_custom_command(TARGET cernia POST_BUILD
