@@ -111,6 +111,38 @@ Popup {
 
             RowLayout {
                 Layout.fillWidth: true
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 1
+                    Text {
+                        Layout.fillWidth: true
+                        text: "D3D11 HLSL GPU Effects"
+                        font.family: Theme.fontSans
+                        font.pixelSize: Theme.fontSizeXs
+                        font.weight: Font.Medium
+                        color: Theme.textPrimary
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        text: "Active: " + appController.fxBackendName
+                        font.family: Theme.fontMono
+                        font.pixelSize: 10
+                        color: Theme.textMuted
+                    }
+                }
+
+                AppButton {
+                    implicitWidth: 64
+                    implicitHeight: 26
+                    text: appController.gpuEffectsEnabled ? "On" : "Off"
+                    variant: "secondary"
+                    activeTone: appController.gpuEffectsEnabled ? "accent" : ""
+                    onClicked: appController.setGpuEffectsEnabled(!appController.gpuEffectsEnabled)
+                }
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
                 spacing: 6
                 Text {
                     Layout.fillWidth: true

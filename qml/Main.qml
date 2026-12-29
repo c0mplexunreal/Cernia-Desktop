@@ -570,6 +570,7 @@ ApplicationWindow {
 
                             InfoRow { label: "Encoder"; value: appController.encoderBackend; labelWidth: 72 }
                             InfoRow { label: "Decoder"; value: appController.decoderBackend; labelWidth: 72 }
+                            InfoRow { label: "FX Engine"; value: appController.fxBackendName; labelWidth: 72 }
                             InfoRow { label: "Probe"; value: appController.encoderDetail; monospace: false; labelWidth: 72 }
                             InfoRow { label: "GPU"; value: appController.gpuAdapterName; monospace: false; labelWidth: 72 }
                             InfoRow { label: "Renderer"; value: appController.renderBackendName; monospace: false; labelWidth: 72 }

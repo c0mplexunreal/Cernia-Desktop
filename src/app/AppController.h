@@ -214,6 +214,7 @@ class AppController final : public QObject {
 
     Q_PROPERTY(QString encoderBackend READ encoderBackend NOTIFY hardwareChanged)
     Q_PROPERTY(QString decoderBackend READ decoderBackend NOTIFY hardwareChanged)
+    Q_PROPERTY(QString fxBackendName READ fxBackendName NOTIFY hardwareChanged)
     Q_PROPERTY(bool nvencReady READ nvencReady NOTIFY hardwareChanged)
     Q_PROPERTY(QString encoderDetail READ encoderDetail NOTIFY hardwareChanged)
     Q_PROPERTY(QString gpuAdapterName READ gpuAdapterName NOTIFY hardwareChanged)
@@ -222,6 +223,7 @@ class AppController final : public QObject {
 
     Q_PROPERTY(QString appVersion READ appVersion CONSTANT)
     Q_PROPERTY(bool hwDecodeEnabled READ hwDecodeEnabled WRITE setHwDecodeEnabled NOTIFY preferencesChanged)
+    Q_PROPERTY(bool gpuEffectsEnabled READ gpuEffectsEnabled WRITE setGpuEffectsEnabled NOTIFY preferencesChanged)
     Q_PROPERTY(bool autoSaveEnabled READ autoSaveEnabled WRITE setAutoSaveEnabled NOTIFY preferencesChanged)
     Q_PROPERTY(int autoSaveIntervalSec READ autoSaveIntervalSec WRITE setAutoSaveIntervalSec NOTIFY preferencesChanged)
     Q_PROPERTY(bool autoCheckUpdates READ autoCheckUpdates WRITE setAutoCheckUpdates NOTIFY preferencesChanged)
@@ -391,6 +393,7 @@ public:
 
     QString encoderBackend() const { return encoderBackend_; }
     QString decoderBackend() const { return decoderBackend_; }
+    QString fxBackendName() const { return fxBackendName_; }
     bool nvencReady() const { return nvencReady_; }
     QString encoderDetail() const { return encoderDetail_; }
     QString gpuAdapterName() const { return gpuAdapterName_; }
@@ -399,6 +402,7 @@ public:
 
     QString appVersion() const { return QStringLiteral("1.0.0-beta"); }
     bool hwDecodeEnabled() const { return hwDecodeEnabled_; }
+    bool gpuEffectsEnabled() const { return gpuEffectsEnabled_; }
     bool autoSaveEnabled() const { return autoSaveEnabled_; }
     int autoSaveIntervalSec() const { return autoSaveIntervalSec_; }
     bool autoCheckUpdates() const { return autoCheckUpdates_; }
@@ -594,6 +598,7 @@ public:
     Q_INVOKABLE void attachPreviewItem(QObject* item);
     Q_INVOKABLE void reprobeHardware();
     Q_INVOKABLE void setHwDecodeEnabled(bool enabled);
+    Q_INVOKABLE void setGpuEffectsEnabled(bool enabled);
     Q_INVOKABLE void setAutoSaveEnabled(bool enabled);
     Q_INVOKABLE void setAutoSaveIntervalSec(int seconds);
     Q_INVOKABLE void setAutoCheckUpdates(bool enabled);
@@ -774,6 +779,7 @@ private:
 
     QString encoderBackend_ = QStringLiteral("CPU");
     QString decoderBackend_ = QStringLiteral("CPU");
+    QString fxBackendName_ = QStringLiteral("CPU (Multi-Thread)");
     bool nvencReady_ = false;
     QString encoderDetail_;
     QString gpuAdapterName_;
@@ -781,6 +787,7 @@ private:
     QString audioBackendName_;
 
     bool hwDecodeEnabled_ = true;
+    bool gpuEffectsEnabled_ = true;
     bool autoSaveEnabled_ = true;
     int autoSaveIntervalSec_ = 5;
     bool autoCheckUpdates_ = true;

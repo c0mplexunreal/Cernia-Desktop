@@ -17,6 +17,7 @@
 #include "project/ProjectStore.h"
 #include "render/D3DRenderStub.h"
 #include "render/FilmstripImageProvider.h"
+#include "render/GpuEffectEngine.h"
 #include "render/ThumbnailImageProvider.h"
 #include "timeline/TimelineModel.h"
 
@@ -3057,6 +3058,127 @@ void testPhase19AudioSyncAndTrimPath() {
     std::cout << "Phase 19 OK | audio_vol_kf=yes | audio_speed_ramp=yes | trim_path=yes | persist_19=yes\n";
 }
 
+void testPhase20GpuHlslEffects() {
+    const bool gpuAvail = cernia::render::isGpuEffectsAvailable();
+    assert(cernia::render::isEffectGpuSupported(QStringLiteral("gaussian_blur")));
+    assert(cernia::render::isEffectGpuSupported(QStringLiteral("glow")));
+    assert(cernia::render::isEffectGpuSupported(QStringLiteral("zoom_blur")));
+    assert(cernia::render::isEffectGpuSupported(QStringLiteral("turbulent_displace")));
+    assert(!cernia::render::isEffectGpuSupported(QStringLiteral("wave_warp")));
+
+    QImage testImg(320, 180, QImage::Format_RGBA8888);
+    for (int y = 0; y < testImg.height(); ++y) {
+        uchar* row = testImg.scanLine(y);
+        for (int x = 0; x < testImg.width(); ++x) {
+            const bool box = (x >= 100 && x < 220 && y >= 45 && y < 135);
+            row[x * 4 + 0] = box ? 240 : static_cast<uchar>((x * 255) / 319);
+            row[x * 4 + 1] = box ? 190 : static_cast<uchar>((y * 255) / 179);
+            row[x * 4 + 2] = box ? 60 : static_cast<uchar>(((x + y) * 2) % 256);
+            row[x * 4 + 3] = 255;
+        }
+    }
+
+    auto buildAllGpuStack = []() {
+        std::vector<cernia::media::LayerEffect> fx;
+        const char* types[] = {
+            "brightness_contrast", "exposure_gamma", "hue_saturation", "invert_color",
+            "vignette", "colorize", "chroma_key", "posterize", "wipe",
+            "gaussian_blur", "glow", "directional_blur", "zoom_blur",
+            "rgb_split", "pixelate", "turbulent_displace"
+        };
+        int id = 1;
+        for (const char* t : types) {
+            fx.push_back(cernia::media::makeDefaultLayerEffect(id++, QString::fromLatin1(t)));
+        }
+        fx[0].param1 = 0.12; fx[0].param2 = 0.15;
+        fx[3].param1 = 0.25;
+        fx[6].param1 = 120.0; fx[6].param2 = 0.25;
+        fx[8].param1 = 0.15;
+        return fx;
+    };
+
+    const auto allFx = buildAllGpuStack();
+    cernia::render::setGpuEffectsEnabled(true);
+    const QImage gpuOut = cernia::media::applyLayerEffects(testImg, allFx, false, 1.25);
+    assert(!gpuOut.isNull() && gpuOut.size() == testImg.size());
+    assert(gpuOut != testImg);
+
+    cernia::render::setGpuEffectsEnabled(false);
+    const QImage cpuOut = cernia::media::applyLayerEffects(testImg, allFx, false, 1.25);
+    assert(!cpuOut.isNull() && cpuOut.size() == testImg.size());
+    assert(cpuOut != testImg);
+
+    // Motion blur GPU vs CPU
+    cernia::media::MotionBlurVelocity vel{ 24.0, -8.0, 5.0, 0.08 };
+    cernia::render::setGpuEffectsEnabled(true);
+    const QImage mbGpu = cernia::media::applyMotionBlurVelocity(testImg, 1.0, 10, vel);
+    assert(!mbGpu.isNull() && mbGpu.size() == testImg.size() && mbGpu != testImg);
+    cernia::render::setGpuEffectsEnabled(false);
+    const QImage mbCpu = cernia::media::applyMotionBlurVelocity(testImg, 1.0, 10, vel);
+    assert(!mbCpu.isNull() && mbCpu.size() == testImg.size() && mbCpu != testImg);
+    cernia::render::setGpuEffectsEnabled(true);
+
+    // 1080p heavy stack benchmark: Gaussian Blur(24) + Glow(20, 1.5, 0.4) + Zoom Blur(0.25)
+    QImage hdImg(1920, 1080, QImage::Format_RGBA8888);
+    for (int y = 0; y < 1080; ++y) {
+        uchar* row = hdImg.scanLine(y);
+        for (int x = 0; x < 1920; ++x) {
+            const bool hi = (x > 700 && x < 1220 && y > 320 && y < 760);
+            row[x * 4 + 0] = hi ? 255 : static_cast<uchar>((x * 255) / 1919);
+            row[x * 4 + 1] = hi ? 220 : static_cast<uchar>((y * 255) / 1079);
+            row[x * 4 + 2] = hi ? 120 : 80;
+            row[x * 4 + 3] = 255;
+        }
+    }
+    std::vector<cernia::media::LayerEffect> heavy = {
+        cernia::media::makeDefaultLayerEffect(1, QStringLiteral("gaussian_blur")),
+        cernia::media::makeDefaultLayerEffect(2, QStringLiteral("glow")),
+        cernia::media::makeDefaultLayerEffect(3, QStringLiteral("zoom_blur"))
+    };
+    heavy[0].param1 = 24.0;
+    heavy[1].param1 = 20.0; heavy[1].param2 = 1.5; heavy[1].param3 = 0.4;
+    heavy[2].param1 = 0.25; heavy[2].param4 = 10.0;
+
+    // Warm up GPU texture allocation once
+    cernia::render::setGpuEffectsEnabled(true);
+    const QImage warm = cernia::media::applyLayerEffects(hdImg, heavy, false, 0.5);
+    assert(!warm.isNull() && warm.size() == QSize(1920, 1080));
+
+    const auto tGpu0 = std::chrono::steady_clock::now();
+    const QImage hdGpu = cernia::media::applyLayerEffects(hdImg, heavy, false, 0.5);
+    const auto tGpu1 = std::chrono::steady_clock::now();
+    const double gpuMs = std::chrono::duration<double, std::milli>(tGpu1 - tGpu0).count();
+    assert(!hdGpu.isNull() && hdGpu != hdImg);
+
+    cernia::render::setGpuEffectsEnabled(false);
+    const auto tCpu0 = std::chrono::steady_clock::now();
+    const QImage hdCpu = cernia::media::applyLayerEffects(hdImg, heavy, false, 0.5);
+    const auto tCpu1 = std::chrono::steady_clock::now();
+    const double cpuMs = std::chrono::duration<double, std::milli>(tCpu1 - tCpu0).count();
+    assert(!hdCpu.isNull() && hdCpu != hdImg);
+    cernia::render::setGpuEffectsEnabled(true);
+
+    // Parity check between GPU and CPU on 1080p heavy stack (mean channel error)
+    double totalDiff = 0.0;
+    for (int y = 0; y < 1080; y += 4) {
+        const uchar* pg = hdGpu.constScanLine(y);
+        const uchar* pc = hdCpu.constScanLine(y);
+        for (int x = 0; x < 1920; x += 4) {
+            for (int c = 0; c < 3; ++c) {
+                totalDiff += std::abs(static_cast<int>(pg[x * 4 + c]) - static_cast<int>(pc[x * 4 + c]));
+            }
+        }
+    }
+    const double meanErr = totalDiff / (270.0 * 480.0 * 3.0);
+    assert(meanErr < 18.0);
+
+    std::cout << "Phase 20 OK | gpu_fx_avail=" << (gpuAvail ? "yes" : "no")
+              << " | gpu_1080p_ms=" << static_cast<int>(std::lround(gpuMs))
+              << " | cpu_1080p_ms=" << static_cast<int>(std::lround(cpuMs))
+              << " | parity_err=" << meanErr
+              << " | motion_blur_gpu=" << (gpuAvail ? "yes" : "fallback") << "\n";
+}
+
 }
 
 int main(int argc, char* argv[]) {
@@ -3095,6 +3217,7 @@ int main(int argc, char* argv[]) {
     testPhase17HardwareDecode();
     testPhase18SettingsBundleAndUpdater();
     testPhase19AudioSyncAndTrimPath();
+    testPhase20GpuHlslEffects();
 
     const auto enc = cernia::media::detectVideoEncoder();
     assert(enc.activeBackend == "NVENC" || enc.activeBackend == "CPU");
@@ -3102,6 +3225,7 @@ int main(int argc, char* argv[]) {
     cernia::render::D3DRenderStub renderer;
     assert(renderer.initialize());
     renderer.shutdown();
+    cernia::render::shutdownGpuEffects();
 
     std::cout << "Encoder: " << enc.activeBackend
               << " | h264_nvenc=" << (enc.h264NvencAvailable ? "yes" : "no")

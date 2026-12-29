@@ -2,6 +2,7 @@
 
 #include "media/MediaProbe.h"
 #include "render/FilmstripImageProvider.h"
+#include "render/GpuEffectEngine.h"
 #include "render/ThumbnailImageProvider.h"
 #include "render/VideoPreviewItem.h"
 
@@ -790,6 +791,21 @@ void AppController::setHwDecodeEnabled(bool enabled) {
     emit preferencesChanged();
     if (appMode_ == QStringLiteral("editor")) {
         refreshScrubPreview();
+    }
+}
+
+void AppController::setGpuEffectsEnabled(bool enabled) {
+    if (gpuEffectsEnabled_ == enabled) return;
+    gpuEffectsEnabled_ = enabled;
+    cernia::render::setGpuEffectsEnabled(enabled);
+    QSettings prefs(QStringLiteral("Cernia"), QStringLiteral("Cernia"));
+    prefs.setValue(QStringLiteral("preferences/gpuEffectsEnabled"), enabled);
+    cachedEffectFrames_.clear();
+    reprobeHardware();
+    emit preferencesChanged();
+    if (appMode_ == QStringLiteral("editor")) {
+        if (isPlaying_) pushProgramLayersToPreview();
+        else refreshScrubPreview();
     }
 }
 

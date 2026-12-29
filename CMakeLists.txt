@@ -47,6 +47,8 @@ add_library(cernia_core STATIC
     src/render/IVideoRenderer.h
     src/render/D3DRenderStub.h
     src/render/D3DRenderStub.cpp
+    src/render/GpuEffectEngine.h
+    src/render/GpuEffectEngine.cpp
     src/audio/IAudioOutput.h
     src/audio/WasapiAudioOutput.h
     src/audio/WasapiAudioOutput.cpp
@@ -71,6 +73,7 @@ target_link_libraries(cernia_core PUBLIC
     FFmpeg::swscale
     FFmpeg::swresample
     d3d11
+    d3dcompiler
     dxgi
     dwmapi
     ole32

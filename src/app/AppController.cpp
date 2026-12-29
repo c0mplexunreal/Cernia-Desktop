@@ -3,6 +3,7 @@
 #include "media/EncoderDetector.h"
 #include "media/MediaProbe.h"
 #include "render/FilmstripImageProvider.h"
+#include "render/GpuEffectEngine.h"
 #include "render/ThumbnailImageProvider.h"
 #include "render/VideoPreviewItem.h"
 
@@ -160,10 +161,12 @@ AppController::AppController(QObject* parent)
     {
         QSettings prefs(QStringLiteral("Cernia"), QStringLiteral("Cernia"));
         hwDecodeEnabled_ = prefs.value(QStringLiteral("preferences/hwDecodeEnabled"), true).toBool();
+        gpuEffectsEnabled_ = prefs.value(QStringLiteral("preferences/gpuEffectsEnabled"), true).toBool();
         autoSaveEnabled_ = prefs.value(QStringLiteral("preferences/autoSaveEnabled"), true).toBool();
         autoSaveIntervalSec_ = std::clamp(prefs.value(QStringLiteral("preferences/autoSaveIntervalSec"), 5).toInt(), 5, 120);
         autoCheckUpdates_ = prefs.value(QStringLiteral("preferences/autoCheckUpdates"), true).toBool();
         cernia::media::setD3D11VaEnabled(hwDecodeEnabled_);
+        cernia::render::setGpuEffectsEnabled(gpuEffectsEnabled_);
     }
     reprobeHardware();
 
@@ -288,6 +291,7 @@ AppController::~AppController() {
     for (auto& entry : clipDecoders_) {
         if (entry.second) entry.second->stop();
     }
+    cernia::render::shutdownGpuEffects();
 }
 
 cernia::media::FrameDecoder& AppController::ensureClipDecoder(int key) {
@@ -2143,6 +2147,13 @@ void AppController::reprobeHardware() {
         decoderBackend_ = QStringLiteral("D3D11VA (GPU)");
     } else {
         decoderBackend_ = QStringLiteral("CPU");
+    }
+    if (!gpuEffectsEnabled_) {
+        fxBackendName_ = QStringLiteral("CPU (Disabled in Settings)");
+    } else if (cernia::render::isGpuEffectsAvailable()) {
+        fxBackendName_ = QStringLiteral("D3D11 HLSL (GPU)");
+    } else {
+        fxBackendName_ = QStringLiteral("CPU (Multi-Thread)");
     }
     nvencReady_ = enc.nvencAvailable;
     encoderDetail_ = QString::fromStdString(enc.detailMessage);

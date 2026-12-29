@@ -1,6 +1,7 @@
 #include "media/LayerEffectProcessor.h"
 
 #include "media/ParallelRows.h"
+#include "render/GpuEffectEngine.h"
 
 #include <QBrush>
 #include <QColor>
@@ -1025,75 +1026,97 @@ void colorizeTint(QImage& image, double strength, bool preserveLuma, const QStri
     });
 }
 
+void runSingleEffectCpu(QImage& image, const LayerEffect& effect, double scale, double timeSec) {
+    if (effect.type == QStringLiteral("gaussian_blur")) {
+        const int radius = std::clamp(static_cast<int>(std::lround(effect.param1 * scale)), 0, 40);
+        if (radius > 0) gaussianBlur(image, radius);
+    } else if (effect.type == QStringLiteral("brightness_contrast")) {
+        const double brightness = std::clamp(effect.param1, -1.0, 1.0);
+        const double contrast = std::clamp(effect.param2, -1.0, 1.0);
+        brightnessContrast(image, brightness, contrast);
+    } else if (effect.type == QStringLiteral("hue_saturation")) {
+        const double hueDeg = std::clamp(effect.param1, -180.0, 180.0);
+        const double satDelta = std::clamp(effect.param2, -1.0, 1.0);
+        hueSaturation(image, hueDeg, satDelta);
+    } else if (effect.type == QStringLiteral("vignette")) {
+        const double size = std::clamp(effect.param1, 0.1, 1.0);
+        const double strength = std::clamp(effect.param2, 0.0, 1.0);
+        vignette(image, size, strength);
+    } else if (effect.type == QStringLiteral("tiles")) {
+        const double crop = std::clamp(effect.param1, 1.0, 4.0);
+        tiles(image, crop, effect.param2 >= 0.5);
+    } else if (effect.type == QStringLiteral("exposure_gamma")) {
+        exposureGamma(image, std::clamp(effect.param1, -2.0, 2.0), std::clamp(effect.param2, 0.2, 3.0));
+    } else if (effect.type == QStringLiteral("invert_color")) {
+        invertColor(image, std::clamp(effect.param1, 0.0, 1.0), effect.param2 >= 0.5);
+    } else if (effect.type == QStringLiteral("edge_glow")) {
+        edgeGlow(image, std::clamp(effect.param1, 0.0, 2.0), std::clamp(effect.param2, 0.0, 1.0));
+    } else if (effect.type == QStringLiteral("directional_blur")) {
+        directionalBlur(image, std::clamp(effect.param1, 0.0, 40.0), effect.param2, scale);
+    } else if (effect.type == QStringLiteral("wave_warp")) {
+        waveWarp(image, std::clamp(effect.param1, 0.0, 60.0), std::clamp(effect.param2, 1.0, 20.0), scale);
+    } else if (effect.type == QStringLiteral("pinch_bulge")) {
+        pinchBulge(image, std::clamp(effect.param1, -1.0, 1.0), std::clamp(effect.param2, 0.1, 1.0));
+    } else if (effect.type == QStringLiteral("noise_grain")) {
+        noiseGrain(image, std::clamp(effect.param1, 0.0, 1.0), effect.param2 >= 0.5);
+    } else if (effect.type == QStringLiteral("perspective_tilt")) {
+        perspectiveTilt(image, std::clamp(effect.param1, -1.0, 1.0), std::clamp(effect.param2, -1.0, 1.0));
+    } else if (effect.type == QStringLiteral("oscillate_shift")) {
+        oscillateShift(image, std::clamp(effect.param1, -200.0, 200.0), std::clamp(effect.param2, -200.0, 200.0), scale);
+    } else if (effect.type == QStringLiteral("mirror_repeat")) {
+        mirrorRepeat(image, effect.param1 >= 0.5, effect.param2 >= 0.5);
+    } else if (effect.type == QStringLiteral("chroma_key")) {
+        chromaKey(image, effect.param1, std::clamp(effect.param2, 0.05, 0.6));
+    } else if (effect.type == QStringLiteral("alpha_fade")) {
+        alphaFade(image, std::clamp(effect.param1, 0.0, 1.0), std::clamp(effect.param2, 0.0, 1.0));
+    } else if (effect.type == QStringLiteral("outline_highlight")) {
+        outlineHighlight(image, std::clamp(effect.param1, 0.0, 1.0), std::clamp(effect.param2, 1.0, 10.0), scale);
+    } else if (effect.type == QStringLiteral("pixelate")) {
+        pixelate(image, std::clamp(effect.param1, 2.0, 64.0), std::clamp(effect.param2, 0.0, 1.0), scale);
+    } else if (effect.type == QStringLiteral("rgb_split")) {
+        rgbSplit(image, std::clamp(effect.param1, 0.0, 40.0), effect.param2, scale);
+    } else if (effect.type == QStringLiteral("posterize")) {
+        posterize(image, effect.param1, std::clamp(effect.param2, 0.0, 1.0));
+    } else if (effect.type == QStringLiteral("oscillate")) {
+        oscillateMotion(image, effect.param1, std::clamp(effect.param2, 0.1, 10.0), std::clamp(effect.param3, 0.0, 200.0), effect.param4, scale, timeSec);
+    } else if (effect.type == QStringLiteral("swing")) {
+        swingMotion(image, std::clamp(effect.param1, 0.1, 10.0), std::clamp(effect.param2, -90.0, 90.0), std::clamp(effect.param3, -90.0, 90.0), effect.param4, timeSec);
+    } else if (effect.type == QStringLiteral("zoom_blur")) {
+        zoomBlur(image, effect.param1, effect.param2, effect.param3, static_cast<int>(std::lround(effect.param4)));
+    } else if (effect.type == QStringLiteral("glow")) {
+        coloredGlow(image, effect.param1, effect.param2, effect.param3, effect.colorParam, scale);
+    } else if (effect.type == QStringLiteral("turbulent_displace")) {
+        turbulentDisplace(image, effect.param1, effect.param2, effect.param3, static_cast<int>(std::lround(effect.param4)), scale, timeSec);
+    } else if (effect.type == QStringLiteral("wipe")) {
+        linearWipe(image, effect.param1, effect.param2, effect.param3, effect.param4 >= 0.5);
+    } else if (effect.type == QStringLiteral("colorize")) {
+        colorizeTint(image, effect.param1, effect.param2 >= 0.5, effect.colorParam);
+    }
+}
+
 void runEffectStack(QImage& image, const std::vector<LayerEffect>& effects, double scale, double timeSec) {
+    const bool allowGpu = cernia::render::isGpuEffectsEnabled();
+    std::vector<LayerEffect> gpuBatch;
+    auto flushGpuBatch = [&]() {
+        if (gpuBatch.empty()) return;
+        if (!allowGpu || !cernia::render::runGpuEffectBatch(image, gpuBatch, scale, timeSec)) {
+            for (const LayerEffect& fx : gpuBatch) {
+                runSingleEffectCpu(image, fx, scale, timeSec);
+            }
+        }
+        gpuBatch.clear();
+    };
+
     for (const LayerEffect& effect : effects) {
         if (!effect.enabled) continue;
-        if (effect.type == QStringLiteral("gaussian_blur")) {
-            const int radius = std::clamp(static_cast<int>(std::lround(effect.param1 * scale)), 0, 40);
-            if (radius > 0) gaussianBlur(image, radius);
-        } else if (effect.type == QStringLiteral("brightness_contrast")) {
-            const double brightness = std::clamp(effect.param1, -1.0, 1.0);
-            const double contrast = std::clamp(effect.param2, -1.0, 1.0);
-            brightnessContrast(image, brightness, contrast);
-        } else if (effect.type == QStringLiteral("hue_saturation")) {
-            const double hueDeg = std::clamp(effect.param1, -180.0, 180.0);
-            const double satDelta = std::clamp(effect.param2, -1.0, 1.0);
-            hueSaturation(image, hueDeg, satDelta);
-        } else if (effect.type == QStringLiteral("vignette")) {
-            const double size = std::clamp(effect.param1, 0.1, 1.0);
-            const double strength = std::clamp(effect.param2, 0.0, 1.0);
-            vignette(image, size, strength);
-        } else if (effect.type == QStringLiteral("tiles")) {
-            const double crop = std::clamp(effect.param1, 1.0, 4.0);
-            tiles(image, crop, effect.param2 >= 0.5);
-        } else if (effect.type == QStringLiteral("exposure_gamma")) {
-            exposureGamma(image, std::clamp(effect.param1, -2.0, 2.0), std::clamp(effect.param2, 0.2, 3.0));
-        } else if (effect.type == QStringLiteral("invert_color")) {
-            invertColor(image, std::clamp(effect.param1, 0.0, 1.0), effect.param2 >= 0.5);
-        } else if (effect.type == QStringLiteral("edge_glow")) {
-            edgeGlow(image, std::clamp(effect.param1, 0.0, 2.0), std::clamp(effect.param2, 0.0, 1.0));
-        } else if (effect.type == QStringLiteral("directional_blur")) {
-            directionalBlur(image, std::clamp(effect.param1, 0.0, 40.0), effect.param2, scale);
-        } else if (effect.type == QStringLiteral("wave_warp")) {
-            waveWarp(image, std::clamp(effect.param1, 0.0, 60.0), std::clamp(effect.param2, 1.0, 20.0), scale);
-        } else if (effect.type == QStringLiteral("pinch_bulge")) {
-            pinchBulge(image, std::clamp(effect.param1, -1.0, 1.0), std::clamp(effect.param2, 0.1, 1.0));
-        } else if (effect.type == QStringLiteral("noise_grain")) {
-            noiseGrain(image, std::clamp(effect.param1, 0.0, 1.0), effect.param2 >= 0.5);
-        } else if (effect.type == QStringLiteral("perspective_tilt")) {
-            perspectiveTilt(image, std::clamp(effect.param1, -1.0, 1.0), std::clamp(effect.param2, -1.0, 1.0));
-        } else if (effect.type == QStringLiteral("oscillate_shift")) {
-            oscillateShift(image, std::clamp(effect.param1, -200.0, 200.0), std::clamp(effect.param2, -200.0, 200.0), scale);
-        } else if (effect.type == QStringLiteral("mirror_repeat")) {
-            mirrorRepeat(image, effect.param1 >= 0.5, effect.param2 >= 0.5);
-        } else if (effect.type == QStringLiteral("chroma_key")) {
-            chromaKey(image, effect.param1, std::clamp(effect.param2, 0.05, 0.6));
-        } else if (effect.type == QStringLiteral("alpha_fade")) {
-            alphaFade(image, std::clamp(effect.param1, 0.0, 1.0), std::clamp(effect.param2, 0.0, 1.0));
-        } else if (effect.type == QStringLiteral("outline_highlight")) {
-            outlineHighlight(image, std::clamp(effect.param1, 0.0, 1.0), std::clamp(effect.param2, 1.0, 10.0), scale);
-        } else if (effect.type == QStringLiteral("pixelate")) {
-            pixelate(image, std::clamp(effect.param1, 2.0, 64.0), std::clamp(effect.param2, 0.0, 1.0), scale);
-        } else if (effect.type == QStringLiteral("rgb_split")) {
-            rgbSplit(image, std::clamp(effect.param1, 0.0, 40.0), effect.param2, scale);
-        } else if (effect.type == QStringLiteral("posterize")) {
-            posterize(image, effect.param1, std::clamp(effect.param2, 0.0, 1.0));
-        } else if (effect.type == QStringLiteral("oscillate")) {
-            oscillateMotion(image, effect.param1, std::clamp(effect.param2, 0.1, 10.0), std::clamp(effect.param3, 0.0, 200.0), effect.param4, scale, timeSec);
-        } else if (effect.type == QStringLiteral("swing")) {
-            swingMotion(image, std::clamp(effect.param1, 0.1, 10.0), std::clamp(effect.param2, -90.0, 90.0), std::clamp(effect.param3, -90.0, 90.0), effect.param4, timeSec);
-        } else if (effect.type == QStringLiteral("zoom_blur")) {
-            zoomBlur(image, effect.param1, effect.param2, effect.param3, static_cast<int>(std::lround(effect.param4)));
-        } else if (effect.type == QStringLiteral("glow")) {
-            coloredGlow(image, effect.param1, effect.param2, effect.param3, effect.colorParam, scale);
-        } else if (effect.type == QStringLiteral("turbulent_displace")) {
-            turbulentDisplace(image, effect.param1, effect.param2, effect.param3, static_cast<int>(std::lround(effect.param4)), scale, timeSec);
-        } else if (effect.type == QStringLiteral("wipe")) {
-            linearWipe(image, effect.param1, effect.param2, effect.param3, effect.param4 >= 0.5);
-        } else if (effect.type == QStringLiteral("colorize")) {
-            colorizeTint(image, effect.param1, effect.param2 >= 0.5, effect.colorParam);
+        if (allowGpu && cernia::render::isEffectGpuSupported(effect.type)) {
+            gpuBatch.push_back(effect);
+        } else {
+            flushGpuBatch();
+            runSingleEffectCpu(image, effect, scale, timeSec);
         }
     }
+    flushGpuBatch();
 }
 
 }
@@ -1390,6 +1413,12 @@ QImage applyMotionBlurVelocity(
     const int width = src.width();
     const int height = src.height();
     const int count = std::clamp(samples, 4, 16);
+    if (cernia::render::isGpuEffectsEnabled()) {
+        QImage gpuOut = src.copy();
+        if (cernia::render::runGpuMotionBlur(gpuOut, dx, dy, dRotRad, dScale, count)) {
+            return gpuOut;
+        }
+    }
     const double cx = (width - 1) * 0.5;
     const double cy = (height - 1) * 0.5;
 
