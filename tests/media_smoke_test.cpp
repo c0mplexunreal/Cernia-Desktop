@@ -1,6 +1,7 @@
 #ifdef NDEBUG
 #undef NDEBUG
 #endif
+#include "app/MediaToolsController.h"
 #include "audio/WasapiAudioOutput.h"
 #include "export/ExportCompositor.h"
 #include "export/ExportEngine.h"
@@ -3336,6 +3337,60 @@ void testPhase23HardwareTrimSoloKeyframes() {
     assert(!cernia::project::hasNewerAutosave(mainPath));
 }
 
+void testPhase24MediaTools() {
+    const auto vPlan = cernia::tools::calculateVideoBitrates(10.0, 60.0, true);
+    assert(vPlan.valid);
+    assert(vPlan.audioKbps == 128);
+    assert(vPlan.videoKbps > 1000);
+    const auto vTiny = cernia::tools::calculateVideoBitrates(0.1, 120.0, true);
+    assert(!vTiny.valid);
+    assert(cernia::tools::calculateAudioBitrate(100.0, 10.0) == 320);
+    assert(cernia::tools::calculateAudioBitrate(0.01, 600.0) == 32);
+
+    assert(cernia::tools::canStreamCopyVideo(QStringLiteral("h264"), QStringLiteral("aac"), true, QStringLiteral("mp4")));
+    assert(!cernia::tools::canStreamCopyVideo(QStringLiteral("vp9"), QStringLiteral("opus"), true, QStringLiteral("mp4")));
+    assert(cernia::tools::canStreamCopyVideo(QStringLiteral("vp9"), QStringLiteral("opus"), true, QStringLiteral("webm")));
+    assert(cernia::tools::canStreamCopyVideo(QStringLiteral("hevc"), QStringLiteral("flac"), true, QStringLiteral("mkv")));
+
+    assert(cernia::tools::parseFfmpegProgressPercent(QStringLiteral("out_time_us=5000000"), 10.0) == 50);
+    assert(cernia::tools::parseFfmpegProgressPercent(QStringLiteral("progress=end"), 10.0) == 100);
+    assert(cernia::tools::parseFfmpegProgressPercent(QStringLiteral("frame=12"), 10.0) == -1);
+
+    const auto dl1 = cernia::tools::parseYtdlpProgressLine(QStringLiteral("CERNIA_DL:downloading|500|1000|NA|50.0%"));
+    assert(dl1.matched && !dl1.finished && dl1.percent == 50);
+    const auto dl2 = cernia::tools::parseYtdlpProgressLine(QStringLiteral("CERNIA_DL:finished|1000|1000|NA|100.0%"));
+    assert(dl2.matched && dl2.finished && dl2.percent == 100);
+    const auto dl3 = cernia::tools::parseYtdlpProgressLine(QStringLiteral("[Merger] Merging formats into \"a.mp4\""));
+    assert(dl3.matched && dl3.postprocess);
+    const auto dl4 = cernia::tools::parseYtdlpProgressLine(QStringLiteral("[download]  37.4% of ~ 12.34MiB"));
+    assert(dl4.matched && dl4.percent == 37);
+
+    assert(cernia::tools::extractFirstUrl(QStringLiteral("check this https://youtu.be/abc123!")) == QStringLiteral("https://youtu.be/abc123"));
+    assert(cernia::tools::detectDownloadPlatform(QStringLiteral("https://youtu.be/abc")) == QStringLiteral("YouTube"));
+    assert(cernia::tools::detectDownloadPlatform(QStringLiteral("https://www.tiktok.com/@a/video/1")) == QStringLiteral("TikTok"));
+    assert(cernia::tools::detectDownloadPlatform(QStringLiteral("https://www.instagram.com/reel/x/")) == QStringLiteral("Instagram"));
+    assert(cernia::tools::detectDownloadPlatform(QStringLiteral("https://www.threads.net/@u/post/1")) == QStringLiteral("Threads"));
+    assert(cernia::tools::detectDownloadPlatform(QStringLiteral("https://fb.watch/xyz/")) == QStringLiteral("Facebook"));
+    assert(cernia::tools::detectDownloadPlatform(QStringLiteral("https://x.com/u/status/1")) == QStringLiteral("X / Twitter"));
+    assert(cernia::tools::detectDownloadPlatform(QStringLiteral("https://pin.it/abc")) == QStringLiteral("Pinterest"));
+    assert(cernia::tools::detectDownloadPlatform(QStringLiteral("https://www.reddit.com/r/x/comments/1/")) == QStringLiteral("Reddit"));
+    assert(cernia::tools::detectDownloadPlatform(QStringLiteral("https://www.pixiv.net/artworks/123")) == QStringLiteral("Pixiv"));
+    assert(cernia::tools::detectDownloadPlatform(QStringLiteral("https://open.spotify.com/track/1")) == QStringLiteral("Spotify"));
+    assert(cernia::tools::detectDownloadPlatform(QStringLiteral("https://soundcloud.com/a/b")) == QStringLiteral("SoundCloud"));
+    assert(cernia::tools::detectDownloadPlatform(QStringLiteral("https://example.com/file.mp4")).isEmpty());
+
+    QTemporaryDir td;
+    assert(td.isValid());
+    const QString u1 = cernia::tools::uniqueOutputPath(td.path(), QStringLiteral("a:b?c"), QStringLiteral("compressed"), QStringLiteral("mp4"));
+    assert(!u1.contains(QLatin1Char('?')));
+    QFile f1(u1);
+    assert(f1.open(QIODevice::WriteOnly));
+    f1.write("x");
+    f1.close();
+    const QString u2 = cernia::tools::uniqueOutputPath(td.path(), QStringLiteral("a:b?c"), QStringLiteral("compressed"), QStringLiteral("mp4"));
+    assert(u2 != u1);
+}
+
 int main(int argc, char* argv[]) {
 #ifdef _MSC_VER
     _set_abort_behavior(0, _WRITE_ABORT_MSG | _CALL_REPORTFAULT);
@@ -3375,6 +3430,7 @@ int main(int argc, char* argv[]) {
     testPhase20GpuHlslEffects();
     testPhase21FullAlightEffectLibrary();
     testPhase23HardwareTrimSoloKeyframes();
+    testPhase24MediaTools();
 
     const auto enc = cernia::media::detectVideoEncoder();
     assert(enc.activeBackend == "NVENC" || enc.activeBackend == "CPU");

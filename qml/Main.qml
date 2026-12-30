@@ -425,6 +425,15 @@ ApplicationWindow {
         id: exportDialog
     }
 
+    MediaToolsDialog {
+        id: mediaToolsDialog
+        canImportToEditor: appController.appMode === "editor"
+        onImportOutputRequested: (localPath) => {
+            appController.openFilePath(localPath)
+            mediaToolsDialog.close()
+        }
+    }
+
     SettingsDialog {
         id: settingsDialog
         onHardwareCheckRequested: {
@@ -594,6 +603,7 @@ ApplicationWindow {
             appController.defaultProjectsRoot)
         onOpenProjectRequested: openProjectDialog.open()
         onSettingsRequested: settingsDialog.open()
+        onMediaToolsRequested: mediaToolsDialog.open()
         onExportVideoRequested: (projectFilePath) => exportDialog.openFromProject(projectFilePath)
     }
 
@@ -805,6 +815,16 @@ ApplicationWindow {
                             InfoRow { label: "Audio"; value: appController.audioBackendName; monospace: false; labelWidth: 72 }
                         }
                     }
+                }
+
+                AppButton {
+                    implicitHeight: 28
+                    leftPadding: 10
+                    rightPadding: 10
+                    text: "Tools"
+                    variant: "ghost"
+                    tooltipText: "Compress, Convert & Download Media"
+                    onClicked: mediaToolsDialog.open()
                 }
 
                 AppButton {

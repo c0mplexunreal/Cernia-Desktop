@@ -58,6 +58,8 @@ add_library(cernia_core STATIC
     src/audio/IAudioOutput.h
     src/audio/WasapiAudioOutput.h
     src/audio/WasapiAudioOutput.cpp
+    src/app/MediaToolsController.h
+    src/app/MediaToolsController.cpp
     src/export/ExportTypes.h
     src/export/ExportCompositor.h
     src/export/ExportCompositor.cpp
@@ -120,6 +122,7 @@ qt_add_qml_module(cernia
         qml/components/SettingsDialog.qml
         qml/components/HardwareCheckDialog.qml
         qml/components/ShortcutsDialog.qml
+        qml/components/MediaToolsDialog.qml
         qml/components/ExportDialog.qml
         qml/components/ProjectHubView.qml
         qml/components/StatusBadge.qml

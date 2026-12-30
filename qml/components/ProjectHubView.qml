@@ -10,6 +10,7 @@ Rectangle {
     signal newProjectRequested()
     signal openProjectRequested()
     signal settingsRequested()
+    signal mediaToolsRequested()
     signal exportVideoRequested(string projectFilePath)
 
     property string searchQuery: ""
@@ -578,6 +579,16 @@ Rectangle {
                     variant: "secondary"
                     tooltipText: "Toggle sort order"
                     onClicked: root.sortMode = (root.sortMode === "recent" ? "name" : "recent")
+                }
+
+                AppButton {
+                    implicitHeight: 30
+                    leftPadding: 10
+                    rightPadding: 10
+                    text: "Tools"
+                    variant: "secondary"
+                    tooltipText: "Compress, Convert & Download Media"
+                    onClicked: root.mediaToolsRequested()
                 }
 
                 AppButton {

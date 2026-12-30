@@ -1,5 +1,6 @@
 #include "app/AppController.h"
 #include "app/ExportController.h"
+#include "app/MediaToolsController.h"
 #include "render/EffectPreviewImageProvider.h"
 #include "render/FilmstripImageProvider.h"
 #include "render/ThumbnailImageProvider.h"
@@ -62,6 +63,7 @@ int main(int argc, char* argv[]) {
 
     AppController controller;
     ExportController exportController(&controller);
+    MediaToolsController mediaTools;
     auto* thumbProvider = new ThumbnailImageProvider();
     auto* filmstripProvider = new FilmstripImageProvider();
     controller.setThumbnailProvider(thumbProvider);
@@ -77,6 +79,7 @@ int main(int argc, char* argv[]) {
     engine.addImageProvider(QStringLiteral("fxpreview"), new EffectPreviewImageProvider());
     engine.rootContext()->setContextProperty(QStringLiteral("appController"), &controller);
     engine.rootContext()->setContextProperty(QStringLiteral("exportController"), &exportController);
+    engine.rootContext()->setContextProperty(QStringLiteral("mediaTools"), &mediaTools);
 
     QObject::connect(
         &engine,
