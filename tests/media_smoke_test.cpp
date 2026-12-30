@@ -9,6 +9,7 @@
 #include "media/EncoderDetector.h"
 #include "media/FilmstripWorker.h"
 #include "media/FrameDecoder.h"
+#include "media/HardwareProbe.h"
 #include "media/LayerEffectProcessor.h"
 #include "media/MediaProbe.h"
 #include "media/ThumbnailWorker.h"
@@ -22,6 +23,7 @@
 #include "render/ThumbnailImageProvider.h"
 #include "timeline/TimelineModel.h"
 
+#include <QDateTime>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -32,6 +34,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QSize>
+#include <QTemporaryDir>
 #include <QUuid>
 
 #include <algorithm>
@@ -3224,6 +3227,115 @@ void testPhase21FullAlightEffectLibrary() {
 
 }
 
+void testPhase23HardwareTrimSoloKeyframes() {
+    auto report = cernia::media::probeHardwareSpecs();
+    assert(report.cpuCores >= 1);
+    assert(report.totalRamMb > 0);
+    assert(report.tier == QStringLiteral("Ultra") || report.tier == QStringLiteral("High") ||
+           report.tier == QStringLiteral("Balanced") || report.tier == QStringLiteral("Low"));
+    report = cernia::media::runHardwareBenchmark(report);
+    assert(report.benchCompleted);
+    assert(report.cpuBenchMs > 0.0 || report.gpuBenchMs > 0.0);
+
+    TimelineModel tm;
+    const int c1 = tm.addClipAt(QStringLiteral("a.mp4"), QStringLiteral("a.mp4"), 4000, 0, 1000, 16.0 / 9.0);
+    const int c2 = tm.addClipAt(QStringLiteral("b.mp4"), QStringLiteral("b.mp4"), 2000, 0, 6000, 16.0 / 9.0);
+    assert(c1 > 0 && c2 > 0);
+    assert(tm.toggleKeyframe(c1, QStringLiteral("opacity"), 1500));
+    assert(tm.toggleKeyframe(c1, QStringLiteral("opacity"), 3500));
+
+    assert(tm.splitAndDeleteLeft(c1, 2000, false, 40));
+    assert(tm.clipById(c1)->startMs == 2000);
+    assert(tm.clipById(c1)->durationMs == 3000);
+    assert(tm.clipById(c2)->startMs == 6000);
+    assert(tm.undo());
+    assert(tm.clipById(c1)->startMs == 1000);
+
+    assert(tm.splitAndDeleteLeft(c1, 2000, true, 40));
+    assert(tm.clipById(c1)->startMs == 1000);
+    assert(tm.clipById(c1)->durationMs == 3000);
+    assert(tm.clipById(c2)->startMs == 5000);
+    assert(tm.undo());
+
+    assert(tm.splitAndDeleteRight(c1, 3000, true, 40));
+    assert(tm.clipById(c1)->durationMs == 2000);
+    assert(tm.clipById(c2)->startMs == 4000);
+    assert(tm.undo());
+
+    assert(!tm.splitAndDeleteLeft(c1, 1010, false, 40));
+    assert(!tm.splitAndDeleteRight(c1, 4990, false, 40));
+
+    tm.setTrackSolo(0, true);
+    assert(tm.hasAnySolo());
+    assert(tm.isTrackVisibleEffective(0));
+    assert(!tm.isTrackVisibleEffective(1));
+    assert(tm.liveTrackFlags()->isTrackAudible(0));
+    assert(!tm.liveTrackFlags()->isTrackAudible(1));
+    tm.setTrackSolo(0, false);
+    assert(!tm.hasAnySolo());
+    assert(tm.isTrackVisibleEffective(1));
+
+    const int extAudioId = tm.extractAudioFromClip(c1);
+    assert(extAudioId > 0);
+    assert(tm.clipById(extAudioId)->isAudio);
+    assert(tm.clipById(c1)->layerMuted);
+    assert(tm.clipById(c1)->linkGroupId == tm.clipById(extAudioId)->linkGroupId);
+
+    const QVariantList kfBatch{
+        QVariantMap{{QStringLiteral("clipId"), c1}, {QStringLiteral("relMs"), 500}, {QStringLiteral("group"), 0}},
+        QVariantMap{{QStringLiteral("clipId"), c1}, {QStringLiteral("relMs"), 2500}, {QStringLiteral("group"), 0}},
+    };
+    assert(tm.moveKeyframesBatch(kfBatch, 200));
+    assert(tm.hasKeyframeAt(c1, QStringLiteral("opacity"), 1700));
+    assert(tm.hasKeyframeAt(c1, QStringLiteral("opacity"), 3700));
+    const QVariantList movedBatch{
+        QVariantMap{{QStringLiteral("clipId"), c1}, {QStringLiteral("relMs"), 700}, {QStringLiteral("group"), 0}},
+        QVariantMap{{QStringLiteral("clipId"), c1}, {QStringLiteral("relMs"), 2700}, {QStringLiteral("group"), 0}},
+    };
+    assert(tm.removeKeyframesBatch(movedBatch));
+    assert(!tm.hasAnyKeyframe(c1, QStringLiteral("opacity")));
+
+    assert(cernia::project::autosaveFilePathFor(QStringLiteral("C:/tmp/proj/project.cernia")) ==
+           QStringLiteral("C:/tmp/proj/project.autosave.cernia"));
+    assert(cernia::project::autosaveFilePathFor(QStringLiteral("C:/tmp/proj/project.autosave.cernia")) ==
+           QStringLiteral("C:/tmp/proj/project.autosave.cernia"));
+    assert(cernia::project::autosaveFilePathFor(QStringLiteral("C:/tmp/proj/custom")) ==
+           QStringLiteral("C:/tmp/proj/custom.autosave.cernia"));
+
+    QTemporaryDir autoDir;
+    assert(autoDir.isValid());
+    const QString mainPath = autoDir.filePath(QStringLiteral("project.cernia"));
+    const QString backupPath = cernia::project::autosaveFilePathFor(mainPath);
+    cernia::project::ProjectDocument mainDoc;
+    mainDoc.id = QStringLiteral("autosave_test");
+    mainDoc.name = QStringLiteral("Original Name");
+    QString ioErr;
+    assert(cernia::project::saveProjectDocument(mainDoc, mainPath, ioErr));
+    assert(!cernia::project::hasNewerAutosave(mainPath));
+
+    cernia::project::ProjectDocument backupDoc = mainDoc;
+    backupDoc.name = QStringLiteral("Recovered Name");
+    assert(cernia::project::saveProjectDocument(backupDoc, backupPath, ioErr));
+    QFile backupFile(backupPath);
+    assert(backupFile.open(QIODevice::ReadWrite));
+    assert(backupFile.setFileTime(QDateTime::currentDateTimeUtc().addSecs(10), QFileDevice::FileModificationTime));
+    backupFile.close();
+    assert(cernia::project::hasNewerAutosave(mainPath));
+
+    cernia::project::ProjectDocument reloadedMain;
+    assert(cernia::project::loadProjectDocument(mainPath, reloadedMain, ioErr));
+    assert(reloadedMain.name == QStringLiteral("Original Name"));
+    cernia::project::ProjectDocument reloadedBackup;
+    assert(cernia::project::loadProjectDocument(backupPath, reloadedBackup, ioErr));
+    assert(reloadedBackup.name == QStringLiteral("Recovered Name"));
+
+    QFile mainFile(mainPath);
+    assert(mainFile.open(QIODevice::ReadWrite));
+    assert(mainFile.setFileTime(QDateTime::currentDateTimeUtc().addSecs(20), QFileDevice::FileModificationTime));
+    mainFile.close();
+    assert(!cernia::project::hasNewerAutosave(mainPath));
+}
+
 int main(int argc, char* argv[]) {
 #ifdef _MSC_VER
     _set_abort_behavior(0, _WRITE_ABORT_MSG | _CALL_REPORTFAULT);
@@ -3262,6 +3374,7 @@ int main(int argc, char* argv[]) {
     testPhase19AudioSyncAndTrimPath();
     testPhase20GpuHlslEffects();
     testPhase21FullAlightEffectLibrary();
+    testPhase23HardwareTrimSoloKeyframes();
 
     const auto enc = cernia::media::detectVideoEncoder();
     assert(enc.activeBackend == "NVENC" || enc.activeBackend == "CPU");

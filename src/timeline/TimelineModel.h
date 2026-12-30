@@ -127,6 +127,7 @@ struct TimelineMarker {
 struct TrackState {
     bool visible = true;
     bool muted = false;
+    bool solo = false;
 };
 
 struct ActiveClipLookup {
@@ -285,6 +286,11 @@ public:
     Q_INVOKABLE bool isTrackVisible(int trackIndex) const;
     Q_INVOKABLE void setTrackVisible(int trackIndex, bool visible);
     Q_INVOKABLE void toggleTrackVisible(int trackIndex);
+    Q_INVOKABLE bool isTrackSolo(int trackIndex) const;
+    Q_INVOKABLE void setTrackSolo(int trackIndex, bool solo);
+    Q_INVOKABLE void toggleTrackSolo(int trackIndex);
+    Q_INVOKABLE bool isTrackVisibleEffective(int trackIndex) const;
+    Q_INVOKABLE bool hasAnySolo() const;
     Q_INVOKABLE bool isTrackMuted(int trackIndex) const;
     Q_INVOKABLE void setTrackMuted(int trackIndex, bool muted);
     Q_INVOKABLE void toggleTrackMuted(int trackIndex);
@@ -295,6 +301,9 @@ public:
     Q_INVOKABLE bool isAudioTrackMuted(int trackIndex) const;
     Q_INVOKABLE void setAudioTrackMuted(int trackIndex, bool muted);
     Q_INVOKABLE void toggleAudioTrackMuted(int trackIndex);
+    Q_INVOKABLE bool isAudioTrackSolo(int trackIndex) const;
+    Q_INVOKABLE void setAudioTrackSolo(int trackIndex, bool solo);
+    Q_INVOKABLE void toggleAudioTrackSolo(int trackIndex);
 
     Q_INVOKABLE int appendClip(
         const QString& sourcePath,
@@ -458,6 +467,10 @@ public:
     Q_INVOKABLE bool trimClipRight(int clipId, qint64 newEndMs, qint64 minClipMs = 40);
     Q_INVOKABLE bool splitClipAt(qint64 posMs, qint64 minClipMs = 40);
     Q_INVOKABLE bool splitClipByIdAt(int clipId, qint64 posMs, qint64 minClipMs = 40);
+    Q_INVOKABLE bool splitAndDeleteLeft(int clipId, qint64 posMs, bool ripple = false, qint64 minClipMs = 40);
+    Q_INVOKABLE bool splitAndDeleteRight(int clipId, qint64 posMs, bool ripple = false, qint64 minClipMs = 40);
+    Q_INVOKABLE bool splitAndDeleteAtPlayhead(bool deleteLeft, bool ripple = false, qint64 minClipMs = 40);
+    Q_INVOKABLE int extractAudioFromClip(int clipId);
     Q_INVOKABLE bool rippleDeleteClip(int clipId);
     Q_INVOKABLE bool updateClipProperties(
         int clipId,
@@ -553,7 +566,9 @@ public:
         double p2,
         bool reversed);
     Q_INVOKABLE bool moveKeyframeTime(int clipId, qint64 oldRelMs, qint64 newRelMs);
+    Q_INVOKABLE bool moveKeyframesBatch(const QVariantList& items, qint64 deltaMs);
     Q_INVOKABLE bool removeKeyframeAt(int clipId, qint64 relMs, int activeGroup = 0);
+    Q_INVOKABLE bool removeKeyframesBatch(const QVariantList& items);
 
     Q_INVOKABLE void beginUndoGroup();
     Q_INVOKABLE void endUndoGroup();

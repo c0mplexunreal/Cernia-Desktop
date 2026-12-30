@@ -627,10 +627,14 @@ void TimelineModel::syncLiveFlags() {
     for (int i = 0; i < cernia::timeline::LiveTrackFlags::kMaxTracks; ++i) {
         const bool vis = i < static_cast<int>(tracks_.size()) ? tracks_[static_cast<size_t>(i)].visible : true;
         const bool mut = i < static_cast<int>(tracks_.size()) ? tracks_[static_cast<size_t>(i)].muted : false;
+        const bool sol = i < static_cast<int>(tracks_.size()) ? tracks_[static_cast<size_t>(i)].solo : false;
         liveFlags_->visible[static_cast<size_t>(i)].store(vis, std::memory_order_release);
         liveFlags_->muted[static_cast<size_t>(i)].store(mut, std::memory_order_release);
+        liveFlags_->solo[static_cast<size_t>(i)].store(sol, std::memory_order_release);
         const bool audioMut = i < static_cast<int>(audioTracks_.size()) ? audioTracks_[static_cast<size_t>(i)].muted : false;
+        const bool audioSol = i < static_cast<int>(audioTracks_.size()) ? audioTracks_[static_cast<size_t>(i)].solo : false;
         liveFlags_->audioMuted[static_cast<size_t>(i)].store(audioMut, std::memory_order_release);
+        liveFlags_->audioSolo[static_cast<size_t>(i)].store(audioSol, std::memory_order_release);
     }
 }
 
@@ -800,6 +804,25 @@ void TimelineModel::toggleAudioTrackMuted(int trackIndex) {
     setAudioTrackMuted(trackIndex, !isAudioTrackMuted(trackIndex));
 }
 
+bool TimelineModel::isAudioTrackSolo(int trackIndex) const {
+    if (trackIndex < 0 || trackIndex >= static_cast<int>(audioTracks_.size())) return false;
+    return audioTracks_[static_cast<size_t>(trackIndex)].solo;
+}
+
+void TimelineModel::setAudioTrackSolo(int trackIndex, bool solo) {
+    if (trackIndex < 0 || trackIndex >= static_cast<int>(audioTracks_.size())) return;
+    if (audioTracks_[static_cast<size_t>(trackIndex)].solo == solo) return;
+    audioTracks_[static_cast<size_t>(trackIndex)].solo = solo;
+    liveFlags_->audioSolo[static_cast<size_t>(trackIndex)].store(solo, std::memory_order_release);
+    ++trackStateVersion_;
+    emit trackStateChanged();
+    emit clipVisualPropsChanged();
+}
+
+void TimelineModel::toggleAudioTrackSolo(int trackIndex) {
+    setAudioTrackSolo(trackIndex, !isAudioTrackSolo(trackIndex));
+}
+
 bool TimelineModel::isTrackVisible(int trackIndex) const {
     if (trackIndex < 0 || trackIndex >= static_cast<int>(tracks_.size())) return false;
     return tracks_[static_cast<size_t>(trackIndex)].visible;
@@ -817,6 +840,33 @@ void TimelineModel::setTrackVisible(int trackIndex, bool visible) {
 
 void TimelineModel::toggleTrackVisible(int trackIndex) {
     setTrackVisible(trackIndex, !isTrackVisible(trackIndex));
+}
+
+bool TimelineModel::isTrackSolo(int trackIndex) const {
+    if (trackIndex < 0 || trackIndex >= static_cast<int>(tracks_.size())) return false;
+    return tracks_[static_cast<size_t>(trackIndex)].solo;
+}
+
+void TimelineModel::setTrackSolo(int trackIndex, bool solo) {
+    if (trackIndex < 0 || trackIndex >= static_cast<int>(tracks_.size())) return;
+    if (tracks_[static_cast<size_t>(trackIndex)].solo == solo) return;
+    tracks_[static_cast<size_t>(trackIndex)].solo = solo;
+    liveFlags_->solo[static_cast<size_t>(trackIndex)].store(solo, std::memory_order_release);
+    ++trackStateVersion_;
+    emit trackStateChanged();
+    emit clipVisualPropsChanged();
+}
+
+void TimelineModel::toggleTrackSolo(int trackIndex) {
+    setTrackSolo(trackIndex, !isTrackSolo(trackIndex));
+}
+
+bool TimelineModel::isTrackVisibleEffective(int trackIndex) const {
+    return liveFlags_->isTrackVisibleEffective(trackIndex);
+}
+
+bool TimelineModel::hasAnySolo() const {
+    return liveFlags_->hasAnySolo();
 }
 
 bool TimelineModel::isTrackMuted(int trackIndex) const {
@@ -1489,6 +1539,239 @@ bool TimelineModel::splitClipByIdAt(int clipId, qint64 posMs, qint64 minClipMs) 
     setSelectedClipId(rightClipId);
     emit timelineChanged();
     return true;
+}
+
+bool TimelineModel::splitAndDeleteLeft(int clipId, qint64 posMs, bool ripple, qint64 minClipMs) {
+    const int targetIdx = indexOfClip(clipId);
+    if (targetIdx < 0) return false;
+    const TimelineClip orig = clips_[static_cast<size_t>(targetIdx)];
+    if (orig.layerLocked) return false;
+    const qint64 safeMin = std::max<qint64>(1, minClipMs);
+    if (posMs < orig.startMs + safeMin || posMs > orig.startMs + orig.durationMs - safeMin) {
+        return false;
+    }
+
+    const int partnerIdx = orig.linkGroupId > 0 ? partnerIndexOfClip(clipId) : -1;
+    bool cutPartner = false;
+    if (partnerIdx >= 0) {
+        const TimelineClip& p = clips_[static_cast<size_t>(partnerIdx)];
+        cutPartner = !p.layerLocked && posMs >= p.startMs + safeMin && posMs <= p.startMs + p.durationMs - safeMin;
+    }
+
+    pushUndoSnapshot(captureSnapshot());
+    const qint64 cutDelta = posMs - orig.startMs;
+
+    auto trimKeepRight = [&](int row) {
+        TimelineClip& c = clips_[static_cast<size_t>(row)];
+        TimelineClip dummyLeft = c;
+        TimelineClip rightCopy = c;
+        const qint64 leftDur = posMs - c.startMs;
+        rightCopy.startMs = posMs;
+        rightCopy.inMs = c.inMs + leftDur;
+        rightCopy.durationMs = c.durationMs - leftDur;
+        rightCopy.outMs = rightCopy.inMs + rightCopy.durationMs;
+        rightCopy.fadeInMs = 0;
+        rightCopy.fadeOutMs = std::min(c.fadeOutMs, rightCopy.durationMs);
+        splitClipKeyframes(dummyLeft, rightCopy, leftDur);
+        c = std::move(rightCopy);
+    };
+
+    const bool targetIsAudio = orig.isAudio;
+    const int targetTrack = orig.trackIndex;
+    const int partnerTrack = cutPartner ? clips_[static_cast<size_t>(partnerIdx)].trackIndex : -1;
+    const bool partnerIsAudio = cutPartner ? clips_[static_cast<size_t>(partnerIdx)].isAudio : false;
+    const qint64 partnerCutDelta = cutPartner ? (posMs - clips_[static_cast<size_t>(partnerIdx)].startMs) : 0;
+
+    trimKeepRight(targetIdx);
+    if (cutPartner) trimKeepRight(partnerIdx);
+
+    if (ripple) {
+        for (size_t i = 0; i < clips_.size(); ++i) {
+            TimelineClip& c = clips_[i];
+            if (c.isAudio == targetIsAudio && c.trackIndex == targetTrack && c.startMs >= posMs) {
+                c.startMs = std::max<qint64>(0, c.startMs - cutDelta);
+            } else if (cutPartner && c.isAudio == partnerIsAudio && c.trackIndex == partnerTrack && c.startMs >= posMs) {
+                c.startMs = std::max<qint64>(0, c.startMs - partnerCutDelta);
+            }
+        }
+    }
+
+    recomputeTotalDuration();
+    if (!clips_.empty()) {
+        emit dataChanged(index(0), index(static_cast<int>(clips_.size()) - 1),
+                         {StartMsRole, InMsRole, OutMsRole, DurationMsRole, FadeInMsRole, FadeOutMsRole, KeyframeTimesRole, KeyframeEntriesRole});
+    }
+    emit totalDurationChanged();
+    emit clipVisualPropsChanged();
+    emit timelineChanged();
+    return true;
+}
+
+bool TimelineModel::splitAndDeleteRight(int clipId, qint64 posMs, bool ripple, qint64 minClipMs) {
+    const int targetIdx = indexOfClip(clipId);
+    if (targetIdx < 0) return false;
+    const TimelineClip orig = clips_[static_cast<size_t>(targetIdx)];
+    if (orig.layerLocked) return false;
+    const qint64 safeMin = std::max<qint64>(1, minClipMs);
+    if (posMs < orig.startMs + safeMin || posMs > orig.startMs + orig.durationMs - safeMin) {
+        return false;
+    }
+
+    const int partnerIdx = orig.linkGroupId > 0 ? partnerIndexOfClip(clipId) : -1;
+    bool cutPartner = false;
+    if (partnerIdx >= 0) {
+        const TimelineClip& p = clips_[static_cast<size_t>(partnerIdx)];
+        cutPartner = !p.layerLocked && posMs >= p.startMs + safeMin && posMs <= p.startMs + p.durationMs - safeMin;
+    }
+
+    pushUndoSnapshot(captureSnapshot());
+    const qint64 oldEnd = orig.startMs + orig.durationMs;
+    const qint64 cutDur = oldEnd - posMs;
+    const bool targetIsAudio = orig.isAudio;
+    const int targetTrack = orig.trackIndex;
+    const qint64 partnerOldEnd = cutPartner ? (clips_[static_cast<size_t>(partnerIdx)].startMs + clips_[static_cast<size_t>(partnerIdx)].durationMs) : 0;
+    const qint64 partnerCutDur = cutPartner ? (partnerOldEnd - posMs) : 0;
+    const int partnerTrack = cutPartner ? clips_[static_cast<size_t>(partnerIdx)].trackIndex : -1;
+    const bool partnerIsAudio = cutPartner ? clips_[static_cast<size_t>(partnerIdx)].isAudio : false;
+
+    auto trimKeepLeft = [&](int row) {
+        TimelineClip& c = clips_[static_cast<size_t>(row)];
+        TimelineClip dummyRight = c;
+        const qint64 leftDur = posMs - c.startMs;
+        c.durationMs = leftDur;
+        c.outMs = c.inMs + leftDur;
+        c.fadeInMs = std::min(c.fadeInMs, leftDur);
+        c.fadeOutMs = 0;
+        splitClipKeyframes(c, dummyRight, leftDur);
+    };
+
+    trimKeepLeft(targetIdx);
+    if (cutPartner) trimKeepLeft(partnerIdx);
+
+    if (ripple) {
+        for (size_t i = 0; i < clips_.size(); ++i) {
+            TimelineClip& c = clips_[i];
+            if (c.isAudio == targetIsAudio && c.trackIndex == targetTrack && c.startMs >= oldEnd) {
+                c.startMs = std::max<qint64>(0, c.startMs - cutDur);
+            } else if (cutPartner && c.isAudio == partnerIsAudio && c.trackIndex == partnerTrack && c.startMs >= partnerOldEnd) {
+                c.startMs = std::max<qint64>(0, c.startMs - partnerCutDur);
+            }
+        }
+    }
+
+    recomputeTotalDuration();
+    if (!clips_.empty()) {
+        emit dataChanged(index(0), index(static_cast<int>(clips_.size()) - 1),
+                         {StartMsRole, OutMsRole, DurationMsRole, FadeInMsRole, FadeOutMsRole, KeyframeTimesRole, KeyframeEntriesRole});
+    }
+    emit totalDurationChanged();
+    emit clipVisualPropsChanged();
+    emit timelineChanged();
+    return true;
+}
+
+bool TimelineModel::splitAndDeleteAtPlayhead(bool deleteLeft, bool ripple, qint64 minClipMs) {
+    const qint64 posMs = positionMs_;
+    const qint64 safeMin = std::max<qint64>(1, minClipMs);
+    if (selectedClipId_ >= 0) {
+        const int row = indexOfClip(selectedClipId_);
+        if (row >= 0) {
+            const TimelineClip& c = clips_[static_cast<size_t>(row)];
+            if (!c.layerLocked && posMs >= c.startMs + safeMin && posMs <= c.startMs + c.durationMs - safeMin) {
+                return deleteLeft
+                    ? splitAndDeleteLeft(c.id, posMs, ripple, safeMin)
+                    : splitAndDeleteRight(c.id, posMs, ripple, safeMin);
+            }
+        }
+    }
+    int bestClipId = -1;
+    int bestOrder = -1;
+    for (const auto& c : clips_) {
+        if (c.layerLocked) continue;
+        if (!c.isAudio && !isTrackVisible(c.trackIndex)) continue;
+        if (posMs >= c.startMs + safeMin && posMs <= c.startMs + c.durationMs - safeMin) {
+            if (c.layerOrder > bestOrder) {
+                bestOrder = c.layerOrder;
+                bestClipId = c.id;
+            }
+        }
+    }
+    if (bestClipId < 0) return false;
+    return deleteLeft
+        ? splitAndDeleteLeft(bestClipId, posMs, ripple, safeMin)
+        : splitAndDeleteRight(bestClipId, posMs, ripple, safeMin);
+}
+
+int TimelineModel::extractAudioFromClip(int clipId) {
+    const int row = indexOfClip(clipId);
+    if (row < 0) return -1;
+    const TimelineClip& src = clips_[static_cast<size_t>(row)];
+    if (src.isAudio || src.isText || src.isShape || src.isNull || src.isCamera || src.sourcePath.isEmpty()) {
+        return -1;
+    }
+    if (src.linkGroupId > 0 && partnerIndexOfClip(clipId) >= 0) {
+        return -1;
+    }
+
+    pushUndoSnapshot(captureSnapshot());
+
+    int audioTrack = -1;
+    for (int t = 0; t < static_cast<int>(audioTracks_.size()); ++t) {
+        if (!hasOverlap(true, t, src.startMs, src.durationMs, -1)) {
+            audioTrack = t;
+            break;
+        }
+    }
+    if (audioTrack < 0) {
+        if (static_cast<int>(audioTracks_.size()) < cernia::timeline::LiveTrackFlags::kMaxTracks) {
+            audioTracks_.push_back(TrackState{});
+            audioTrack = static_cast<int>(audioTracks_.size()) - 1;
+            syncLiveFlags();
+            emit trackCountChanged();
+        } else {
+            audioTrack = 0;
+        }
+    }
+
+    const int linkGroup = nextLinkGroupId_++;
+    TimelineClip audioClip;
+    audioClip.id = nextClipId_++;
+    audioClip.trackIndex = audioTrack;
+    audioClip.sourcePath = src.sourcePath;
+    audioClip.fileName = src.fileName + QStringLiteral(" (Audio)");
+    audioClip.startMs = src.startMs;
+    audioClip.inMs = src.inMs;
+    audioClip.outMs = src.outMs;
+    audioClip.durationMs = src.durationMs;
+    audioClip.sourceDurationMs = src.sourceDurationMs;
+    audioClip.aspectRatio = src.aspectRatio;
+    audioClip.volume = src.volume;
+    audioClip.speed = src.speed;
+    audioClip.fadeInMs = src.fadeInMs;
+    audioClip.fadeOutMs = src.fadeOutMs;
+    audioClip.isAudio = true;
+    audioClip.layerOrder = nextLayerOrder();
+    audioClip.linkGroupId = linkGroup;
+    if (auto it = src.keyframes.find("volume"); it != src.keyframes.end()) {
+        audioClip.keyframes["volume"] = it->second;
+    }
+
+    TimelineClip& mutableSrc = clips_[static_cast<size_t>(row)];
+    mutableSrc.layerMuted = true;
+    mutableSrc.linkGroupId = linkGroup;
+    emit dataChanged(index(row), index(row), {LayerMutedRole, LinkGroupIdRole});
+
+    const int newId = audioClip.id;
+    const int insertRow = static_cast<int>(clips_.size());
+    beginInsertRows(QModelIndex(), insertRow, insertRow);
+    clips_.push_back(std::move(audioClip));
+    endInsertRows();
+
+    recomputeTotalDuration();
+    emit countChanged();
+    emit totalDurationChanged();
+    emit timelineChanged();
+    return newId;
 }
 
 bool TimelineModel::rippleDeleteClip(int clipId) {
@@ -3667,6 +3950,94 @@ bool TimelineModel::removeKeyframeAt(int clipId, qint64 relMs, int activeGroup) 
     return true;
 }
 
+bool TimelineModel::moveKeyframesBatch(const QVariantList& items, qint64 deltaMs) {
+    if (items.isEmpty() || deltaMs == 0) return false;
+    bool changed = false;
+    std::vector<int> touchedRows;
+    pushUndoSnapshot(captureSnapshot());
+    for (const QVariant& itemVar : items) {
+        const QVariantMap m = itemVar.toMap();
+        const int clipId = m.value(QStringLiteral("clipId"), -1).toInt();
+        const qint64 oldRelMs = m.value(QStringLiteral("relMs"), -1).toLongLong();
+        const int row = indexOfClip(clipId);
+        if (row < 0 || oldRelMs < 0) continue;
+        TimelineClip& c = clips_[static_cast<size_t>(row)];
+        const qint64 targetMs = std::clamp<qint64>(oldRelMs + deltaMs, 0, c.durationMs);
+        if (targetMs == oldRelMs) continue;
+        bool rowMoved = false;
+        for (auto& entry : c.keyframes) {
+            bool moved = false;
+            for (auto& kf : entry.second) {
+                if (std::abs(kf.timeMs - oldRelMs) <= 15) {
+                    kf.timeMs = targetMs;
+                    moved = true;
+                    rowMoved = true;
+                }
+            }
+            if (moved) {
+                std::sort(entry.second.begin(), entry.second.end(), [](const auto& a, const auto& b) {
+                    return a.timeMs < b.timeMs;
+                });
+            }
+        }
+        if (rowMoved) {
+            changed = true;
+            if (std::find(touchedRows.begin(), touchedRows.end(), row) == touchedRows.end()) {
+                touchedRows.push_back(row);
+            }
+        }
+    }
+    if (!changed) return false;
+    for (int r : touchedRows) {
+        emit dataChanged(index(r), index(r), {KeyframeTimesRole, KeyframeEntriesRole});
+    }
+    emit clipVisualPropsChanged();
+    emit timelineChanged();
+    return true;
+}
+
+bool TimelineModel::removeKeyframesBatch(const QVariantList& items) {
+    if (items.isEmpty()) return false;
+    bool any = false;
+    std::vector<int> touchedRows;
+    pushUndoSnapshot(captureSnapshot());
+    for (const QVariant& itemVar : items) {
+        const QVariantMap m = itemVar.toMap();
+        const int clipId = m.value(QStringLiteral("clipId"), -1).toInt();
+        const qint64 relMs = m.value(QStringLiteral("relMs"), -1).toLongLong();
+        const int activeGroup = m.value(QStringLiteral("group"), 0).toInt();
+        const int row = indexOfClip(clipId);
+        if (row < 0 || relMs < 0) continue;
+        TimelineClip& c = clips_[static_cast<size_t>(row)];
+        bool rowRemoved = false;
+        for (auto it = c.keyframes.begin(); it != c.keyframes.end();) {
+            if (activeGroup <= 0 || keyframeGroupForProp(it->first) == activeGroup) {
+                auto& track = it->second;
+                const size_t before = track.size();
+                track.erase(std::remove_if(track.begin(), track.end(), [relMs](const auto& kf) {
+                    return std::abs(kf.timeMs - relMs) <= 15;
+                }), track.end());
+                if (track.size() != before) rowRemoved = true;
+            }
+            if (it->second.empty()) it = c.keyframes.erase(it);
+            else ++it;
+        }
+        if (rowRemoved) {
+            any = true;
+            if (std::find(touchedRows.begin(), touchedRows.end(), row) == touchedRows.end()) {
+                touchedRows.push_back(row);
+            }
+        }
+    }
+    if (!any) return false;
+    for (int r : touchedRows) {
+        emit dataChanged(index(r), index(r), {KeyframeTimesRole, KeyframeEntriesRole, EffectCountRole});
+    }
+    emit clipVisualPropsChanged();
+    emit timelineChanged();
+    return true;
+}
+
 QVariantMap TimelineModel::snapStartMs(
     qint64 desiredStartMs,
     qint64 clipDurationMs,
@@ -4033,7 +4404,7 @@ std::vector<ActiveClipLookup> TimelineModel::clipStackAtPosition(qint64 posMs) c
 
     for (const auto& clip : clips_) {
         if (clip.isAudio || clip.isNull || clip.isCamera) continue;
-        if (clip.missing || !clip.layerVisible || !isTrackVisible(clip.trackIndex)) continue;
+        if (clip.missing || !clip.layerVisible || !isTrackVisibleEffective(clip.trackIndex)) continue;
         if (probeMs >= clip.startMs && probeMs < clip.startMs + clip.durationMs) {
             const TimelineClip eval = evaluateClipAt(clip, probeMs);
             ActiveClipLookup entry;
@@ -4090,7 +4461,7 @@ std::optional<TimelineClip> TimelineModel::activeCameraAtPosition(qint64 posMs) 
     }
     std::optional<TimelineClip> best;
     for (const auto& clip : clips_) {
-        if (!clip.isCamera || !clip.layerVisible || !isTrackVisible(clip.trackIndex)) continue;
+        if (!clip.isCamera || !clip.layerVisible || !isTrackVisibleEffective(clip.trackIndex)) continue;
         if (probeMs < clip.startMs || probeMs >= clip.startMs + clip.durationMs) continue;
         if (!best || clip.layerOrder > best->layerOrder) best = clip;
     }

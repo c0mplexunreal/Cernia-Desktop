@@ -71,6 +71,8 @@ class AppController final : public QObject {
     Q_PROPERTY(QString currentProjectPath READ currentProjectPath NOTIFY projectChanged)
     Q_PROPERTY(bool isDirty READ isDirty NOTIFY saveStateChanged)
     Q_PROPERTY(QString saveStatusText READ saveStatusText NOTIFY saveStateChanged)
+    Q_PROPERTY(bool pendingAutosaveRecovery READ pendingAutosaveRecovery NOTIFY autosaveRecoveryChanged)
+    Q_PROPERTY(QString autosaveRecoveryMessage READ autosaveRecoveryMessage NOTIFY autosaveRecoveryChanged)
     Q_PROPERTY(QString projectErrorText READ projectErrorText NOTIFY projectListChanged)
     Q_PROPERTY(QVariantList recentProjects READ recentProjects NOTIFY projectListChanged)
     Q_PROPERTY(QString defaultProjectsRoot READ defaultProjectsRoot NOTIFY projectListChanged)
@@ -237,6 +239,25 @@ class AppController final : public QObject {
     Q_PROPERTY(QString latestReleaseUrl READ latestReleaseUrl NOTIFY updateStatusChanged)
     Q_PROPERTY(QString updateStatusText READ updateStatusText NOTIFY updateStatusChanged)
 
+    Q_PROPERTY(QVariantList selectedKeyframes READ selectedKeyframesVariant NOTIFY selectedKeyframeChanged)
+    Q_PROPERTY(int selectedKeyframeCount READ selectedKeyframeCount NOTIFY selectedKeyframeChanged)
+
+    Q_PROPERTY(QVariantMap hardwareReport READ hardwareReport NOTIFY hardwareCheckChanged)
+    Q_PROPERTY(bool hardwareCheckRunning READ hardwareCheckRunning NOTIFY hardwareCheckChanged)
+    Q_PROPERTY(bool hardwareCheckDone READ hardwareCheckDone NOTIFY hardwareCheckChanged)
+    Q_PROPERTY(bool shouldShowHardwareCheck READ shouldShowHardwareCheck NOTIFY hardwareCheckChanged)
+
+    Q_PROPERTY(QString themePreset READ themePreset NOTIFY themeChanged)
+    Q_PROPERTY(QString themeCustomCanvas READ themeCustomCanvas NOTIFY themeChanged)
+    Q_PROPERTY(QString themeCustomSurface READ themeCustomSurface NOTIFY themeChanged)
+    Q_PROPERTY(QString themeCustomAccent READ themeCustomAccent NOTIFY themeChanged)
+    Q_PROPERTY(QString themeCustomText READ themeCustomText NOTIFY themeChanged)
+    Q_PROPERTY(QString hubWallpaperPath READ hubWallpaperPath NOTIFY themeChanged)
+    Q_PROPERTY(QString editorWallpaperPath READ editorWallpaperPath NOTIFY themeChanged)
+    Q_PROPERTY(double wallpaperOpacity READ wallpaperOpacity NOTIFY themeChanged)
+    Q_PROPERTY(double wallpaperBlur READ wallpaperBlur NOTIFY themeChanged)
+    Q_PROPERTY(double wallpaperDim READ wallpaperDim NOTIFY themeChanged)
+
 public:
     explicit AppController(QObject* parent = nullptr);
     ~AppController() override;
@@ -252,6 +273,8 @@ public:
     QString currentProjectPath() const { return currentProjectPath_; }
     bool isDirty() const { return isDirty_; }
     QString saveStatusText() const { return saveStatusText_; }
+    bool pendingAutosaveRecovery() const { return !pendingAutosavePath_.isEmpty(); }
+    QString autosaveRecoveryMessage() const { return autosaveRecoveryMessage_; }
     QString projectErrorText() const { return projectErrorText_; }
     QVariantList recentProjects() const { return recentProjects_; }
     QString defaultProjectsRoot() const { return projectStore_.defaultSaveDir(); }
@@ -416,6 +439,25 @@ public:
     QString latestReleaseUrl() const { return latestReleaseUrl_; }
     QString updateStatusText() const { return updateStatusText_; }
 
+    QVariantList selectedKeyframesVariant() const;
+    int selectedKeyframeCount() const { return static_cast<int>(selectedKeyframes_.size()); }
+
+    QVariantMap hardwareReport() const { return hardwareReport_; }
+    bool hardwareCheckRunning() const { return hardwareCheckRunning_; }
+    bool hardwareCheckDone() const { return hardwareCheckDone_; }
+    bool shouldShowHardwareCheck() const { return !hardwareCheckDone_; }
+
+    QString themePreset() const { return themePreset_; }
+    QString themeCustomCanvas() const { return themeCustomCanvas_; }
+    QString themeCustomSurface() const { return themeCustomSurface_; }
+    QString themeCustomAccent() const { return themeCustomAccent_; }
+    QString themeCustomText() const { return themeCustomText_; }
+    QString hubWallpaperPath() const { return hubWallpaperPath_; }
+    QString editorWallpaperPath() const { return editorWallpaperPath_; }
+    double wallpaperOpacity() const { return wallpaperOpacity_; }
+    double wallpaperBlur() const { return wallpaperBlur_; }
+    double wallpaperDim() const { return wallpaperDim_; }
+
     Q_INVOKABLE QString formatTimecode(qint64 ms) const;
     Q_INVOKABLE QString formatRulerTimecode(qint64 ms, bool includeHours, bool includeFrames) const;
     Q_INVOKABLE void refreshProjectList();
@@ -432,6 +474,8 @@ public:
     Q_INVOKABLE bool openProjectUrl(const QUrl& projectFileUrl);
     Q_INVOKABLE bool saveCurrentProject();
     Q_INVOKABLE bool saveCurrentProjectAs(const QUrl& targetFileUrl);
+    Q_INVOKABLE void acceptAutosaveRecovery();
+    Q_INVOKABLE void discardAutosaveRecovery();
     Q_INVOKABLE void goHome();
     Q_INVOKABLE bool renameHubProject(const QString& projectId, const QString& newName);
     Q_INVOKABLE bool duplicateHubProject(const QString& projectId);
@@ -484,6 +528,9 @@ public:
     Q_INVOKABLE void linkSelectedClips();
     Q_INVOKABLE void toggleLinkSelectedClips();
     Q_INVOKABLE void selectKeyframe(int clipId, qint64 relMs, int activeGroup = 0);
+    Q_INVOKABLE void toggleSelectKeyframe(int clipId, qint64 relMs, int activeGroup = 0);
+    Q_INVOKABLE bool isKeyframeSelected(int clipId, qint64 relMs) const;
+    Q_INVOKABLE bool moveSelectedKeyframesBy(qint64 deltaMs);
     Q_INVOKABLE void clearSelectedKeyframe();
     Q_INVOKABLE void addAudioTrack();
     Q_INVOKABLE void removeAudioTrack(int trackIndex);
@@ -493,6 +540,11 @@ public:
     Q_INVOKABLE void trimTimelineClipRight(int clipId, qint64 newEndMs);
     Q_INVOKABLE void splitAtPlayhead();
     Q_INVOKABLE void splitClipByIdAt(int clipId, qint64 posMs);
+    Q_INVOKABLE void splitAndDeleteLeft(int clipId = -1, bool ripple = false);
+    Q_INVOKABLE void splitAndDeleteRight(int clipId = -1, bool ripple = false);
+    Q_INVOKABLE void splitAndDeleteAtPlayhead(bool deleteLeft, bool ripple = false);
+    Q_INVOKABLE int freezeFrameAtPlayhead(int clipId = -1);
+    Q_INVOKABLE int extractAudioFromClip(int clipId = -1);
     Q_INVOKABLE void setSelectedClipTransform(double scale, double offsetX, double offsetY, double opacity, double volume, bool recordUndo = true);
     Q_INVOKABLE void setClipVolumeById(int clipId, double volume, bool recordUndo = true);
     Q_INVOKABLE void setSelectedClipFadePcts(double fadeInPct, double fadeOutPct, bool recordUndo = true);
@@ -615,12 +667,27 @@ public:
     Q_INVOKABLE void checkForUpdates(bool userInitiated = false);
     Q_INVOKABLE void openLatestReleasePage();
 
+    Q_INVOKABLE void runHardwareCheck(bool includeBenchmark = true);
+    Q_INVOKABLE void applyRecommendedHardwareSettings();
+    Q_INVOKABLE void dismissHardwareCheck();
+
+    Q_INVOKABLE void setThemePreset(const QString& preset);
+    Q_INVOKABLE void setThemeCustomColor(const QString& role, const QString& hex);
+    Q_INVOKABLE void resetThemeToPreset();
+    Q_INVOKABLE void setHubWallpaper(const QUrl& url);
+    Q_INVOKABLE void clearHubWallpaper();
+    Q_INVOKABLE void setEditorWallpaper(const QUrl& url);
+    Q_INVOKABLE void clearEditorWallpaper();
+    Q_INVOKABLE void setWallpaperParams(double opacity, double blur, double dim);
+    Q_INVOKABLE void syncWindowTitleBarColor(const QString& bgHex, bool isDark);
+
 signals:
     void appModeChanged();
     void projectChanged();
     void projectListChanged();
     void exportStatusChanged();
     void saveStateChanged();
+    void autosaveRecoveryChanged();
     void mediaChanged();
     void sequenceChanged();
     void sequenceSettingsChanged();
@@ -640,6 +707,8 @@ signals:
     void hardwareChanged();
     void preferencesChanged();
     void updateStatusChanged();
+    void hardwareCheckChanged();
+    void themeChanged();
 
 private:
     static constexpr int kMaxTracks = cernia::timeline::LiveTrackFlags::kMaxTracks;
@@ -693,6 +762,9 @@ private:
     void pauseInternal(bool refreshFrame);
     void onPlaybackTick();
     void markDirty();
+    bool writeAutosaveBackup();
+    void removeAutosaveBackup(const QString& projectFilePath);
+    bool loadDocumentIntoEditor(const cernia::project::ProjectDocument& doc, const QString& projectFilePath, bool fromAutosave);
     void teardownEditorSession();
     void savePosterForCurrentProject(const QString& projectFilePath, const QString& posterFile);
     cernia::project::ProjectDocument buildCurrentDocument() const;
@@ -709,6 +781,9 @@ private:
     QString exportStatusText_;
     std::thread exportThread_;
     QString saveStatusText_;
+    QString pendingAutosavePath_;
+    QString pendingAutosaveMainPath_;
+    QString autosaveRecoveryMessage_;
     QString projectErrorText_;
     QVariantList recentProjects_;
     cernia::project::ProjectStore projectStore_;
@@ -756,6 +831,12 @@ private:
     int selectedKfClipId_ = -1;
     qint64 selectedKfRelMs_ = -1;
     int selectedKfGroup_ = 0;
+    struct SelectedKfItem {
+        int clipId = -1;
+        qint64 relMs = -1;
+        int group = 0;
+    };
+    std::vector<SelectedKfItem> selectedKeyframes_;
     ThumbnailImageProvider* thumbnailProvider_ = nullptr;
     FilmstripImageProvider* filmstripProvider_ = nullptr;
     int filmstripRevision_ = 0;
@@ -820,6 +901,21 @@ private:
     QString latestReleaseTag_;
     QString latestReleaseUrl_;
     QString updateStatusText_;
+
+    QVariantMap hardwareReport_;
+    bool hardwareCheckRunning_ = false;
+    bool hardwareCheckDone_ = false;
+
+    QString themePreset_ = QStringLiteral("obsidian");
+    QString themeCustomCanvas_;
+    QString themeCustomSurface_;
+    QString themeCustomAccent_;
+    QString themeCustomText_;
+    QString hubWallpaperPath_;
+    QString editorWallpaperPath_;
+    double wallpaperOpacity_ = 0.24;
+    double wallpaperBlur_ = 6.0;
+    double wallpaperDim_ = 0.55;
 
     cernia::render::D3DRenderStub renderer_;
 };

@@ -165,6 +165,19 @@ AppController::AppController(QObject* parent)
         autoSaveEnabled_ = prefs.value(QStringLiteral("preferences/autoSaveEnabled"), true).toBool();
         autoSaveIntervalSec_ = std::clamp(prefs.value(QStringLiteral("preferences/autoSaveIntervalSec"), 5).toInt(), 5, 120);
         autoCheckUpdates_ = prefs.value(QStringLiteral("preferences/autoCheckUpdates"), true).toBool();
+        hardwareCheckDone_ = prefs.value(QStringLiteral("onboarding/hardwareCheckDone"), false).toBool();
+        themePreset_ = prefs.value(QStringLiteral("theme/preset"), QStringLiteral("obsidian")).toString();
+        themeCustomCanvas_ = prefs.value(QStringLiteral("theme/canvas")).toString();
+        themeCustomSurface_ = prefs.value(QStringLiteral("theme/surface")).toString();
+        themeCustomAccent_ = prefs.value(QStringLiteral("theme/accent")).toString();
+        themeCustomText_ = prefs.value(QStringLiteral("theme/text")).toString();
+        const QString savedHubWp = prefs.value(QStringLiteral("theme/hubWallpaper")).toString();
+        hubWallpaperPath_ = (!savedHubWp.isEmpty() && QFileInfo::exists(savedHubWp)) ? savedHubWp : QString();
+        const QString savedEdWp = prefs.value(QStringLiteral("theme/editorWallpaper")).toString();
+        editorWallpaperPath_ = (!savedEdWp.isEmpty() && QFileInfo::exists(savedEdWp)) ? savedEdWp : QString();
+        wallpaperOpacity_ = std::clamp(prefs.value(QStringLiteral("theme/wallpaperOpacity"), 0.24).toDouble(), 0.05, 0.65);
+        wallpaperBlur_ = std::clamp(prefs.value(QStringLiteral("theme/wallpaperBlur"), 6.0).toDouble(), 0.0, 32.0);
+        wallpaperDim_ = std::clamp(prefs.value(QStringLiteral("theme/wallpaperDim"), 0.55).toDouble(), 0.15, 0.88);
         cernia::media::setD3D11VaEnabled(hwDecodeEnabled_);
         cernia::render::setGpuEffectsEnabled(gpuEffectsEnabled_);
     }
@@ -192,7 +205,7 @@ AppController::AppController(QObject* parent)
     autoSaveTimer_.setInterval(autoSaveIntervalSec_ * 1000);
     connect(&autoSaveTimer_, &QTimer::timeout, this, [this]() {
         if (autoSaveEnabled_ && appMode_ == QStringLiteral("editor") && isDirty_ && !loadingProject_) {
-            saveCurrentProject();
+            writeAutosaveBackup();
         }
     });
 
@@ -704,6 +717,13 @@ void AppController::deleteActiveSelection() {
     if (activePane_ == QStringLiteral("mediaBin") && (!selectedBinIndices_.empty() || selectedBinIndex_ >= 0)) {
         removeSelectedBinItems();
         return;
+    }
+    if (activePane_ == QStringLiteral("timeline") && !selectedKeyframes_.empty()) {
+        if (timelineModel_.removeKeyframesBatch(selectedKeyframesVariant())) {
+            clearSelectedKeyframe();
+            return;
+        }
+        clearSelectedKeyframe();
     }
     if (activePane_ == QStringLiteral("timeline") &&
         selectedKfClipId_ >= 0 && selectedKfRelMs_ >= 0 &&
@@ -1307,12 +1327,75 @@ void AppController::toggleLinkSelectedClips() {
     unlinkSelectedClip();
 }
 
+QVariantList AppController::selectedKeyframesVariant() const {
+    QVariantList out;
+    out.reserve(static_cast<qsizetype>(selectedKeyframes_.size()));
+    for (const auto& item : selectedKeyframes_) {
+        out.append(QVariantMap{
+            {QStringLiteral("clipId"), item.clipId},
+            {QStringLiteral("relMs"), item.relMs},
+            {QStringLiteral("group"), item.group},
+        });
+    }
+    return out;
+}
+
+bool AppController::isKeyframeSelected(int clipId, qint64 relMs) const {
+    for (const auto& item : selectedKeyframes_) {
+        if (item.clipId == clipId && std::abs(item.relMs - relMs) <= 15) return true;
+    }
+    return false;
+}
+
 void AppController::selectKeyframe(int clipId, qint64 relMs, int activeGroup) {
-    if (selectedKfClipId_ == clipId && selectedKfRelMs_ == relMs && selectedKfGroup_ == activeGroup) return;
+    selectedKeyframes_.clear();
+    selectedKeyframes_.push_back(SelectedKfItem{clipId, relMs, activeGroup});
     selectedKfClipId_ = clipId;
     selectedKfRelMs_ = relMs;
     selectedKfGroup_ = activeGroup;
     emit selectedKeyframeChanged();
+}
+
+void AppController::toggleSelectKeyframe(int clipId, qint64 relMs, int activeGroup) {
+    auto it = std::find_if(selectedKeyframes_.begin(), selectedKeyframes_.end(), [&](const SelectedKfItem& k) {
+        return k.clipId == clipId && std::abs(k.relMs - relMs) <= 15;
+    });
+    if (it != selectedKeyframes_.end()) {
+        selectedKeyframes_.erase(it);
+        if (selectedKeyframes_.empty()) {
+            selectedKfClipId_ = -1;
+            selectedKfRelMs_ = -1;
+            selectedKfGroup_ = 0;
+        } else {
+            selectedKfClipId_ = selectedKeyframes_.back().clipId;
+            selectedKfRelMs_ = selectedKeyframes_.back().relMs;
+            selectedKfGroup_ = selectedKeyframes_.back().group;
+        }
+    } else {
+        selectedKeyframes_.push_back(SelectedKfItem{clipId, relMs, activeGroup});
+        selectedKfClipId_ = clipId;
+        selectedKfRelMs_ = relMs;
+        selectedKfGroup_ = activeGroup;
+    }
+    emit selectedKeyframeChanged();
+}
+
+bool AppController::moveSelectedKeyframesBy(qint64 deltaMs) {
+    if (selectedKeyframes_.empty() || deltaMs == 0) return false;
+    const QVariantList batch = selectedKeyframesVariant();
+    if (!timelineModel_.moveKeyframesBatch(batch, deltaMs)) return false;
+    for (auto& item : selectedKeyframes_) {
+        if (const auto* clip = timelineModel_.clipById(item.clipId)) {
+            item.relMs = std::clamp<qint64>(item.relMs + deltaMs, 0, clip->durationMs);
+        }
+    }
+    if (!selectedKeyframes_.empty()) {
+        selectedKfClipId_ = selectedKeyframes_.back().clipId;
+        selectedKfRelMs_ = selectedKeyframes_.back().relMs;
+        selectedKfGroup_ = selectedKeyframes_.back().group;
+    }
+    emit selectedKeyframeChanged();
+    return true;
 }
 
 void AppController::setClipVolumeById(int clipId, double volume, bool recordUndo) {
@@ -1331,7 +1414,8 @@ void AppController::setClipVolumeById(int clipId, double volume, bool recordUndo
 }
 
 void AppController::clearSelectedKeyframe() {
-    if (selectedKfClipId_ < 0 && selectedKfRelMs_ < 0 && selectedKfGroup_ == 0) return;
+    if (selectedKeyframes_.empty() && selectedKfClipId_ < 0 && selectedKfRelMs_ < 0 && selectedKfGroup_ == 0) return;
+    selectedKeyframes_.clear();
     selectedKfClipId_ = -1;
     selectedKfRelMs_ = -1;
     selectedKfGroup_ = 0;
@@ -1462,6 +1546,31 @@ void AppController::splitClipByIdAt(int clipId, qint64 posMs) {
     const qint64 frameMs = std::max<qint64>(16, static_cast<qint64>(std::llround(frameDurationMs())));
     setActivePane(QStringLiteral("timeline"));
     timelineModel_.splitClipByIdAt(clipId, posMs, frameMs);
+}
+
+void AppController::splitAndDeleteLeft(int clipId, bool ripple) {
+    if (previewMode_ != QStringLiteral("program") || timelineModel_.count() == 0) return;
+    const qint64 frameMs = std::max<qint64>(16, static_cast<qint64>(std::llround(frameDurationMs())));
+    setActivePane(QStringLiteral("timeline"));
+    const int target = clipId >= 0 ? clipId : timelineModel_.selectedClipId();
+    if (target >= 0) timelineModel_.splitAndDeleteLeft(target, timelineModel_.positionMs(), ripple, frameMs);
+    else timelineModel_.splitAndDeleteAtPlayhead(true, ripple, frameMs);
+}
+
+void AppController::splitAndDeleteRight(int clipId, bool ripple) {
+    if (previewMode_ != QStringLiteral("program") || timelineModel_.count() == 0) return;
+    const qint64 frameMs = std::max<qint64>(16, static_cast<qint64>(std::llround(frameDurationMs())));
+    setActivePane(QStringLiteral("timeline"));
+    const int target = clipId >= 0 ? clipId : timelineModel_.selectedClipId();
+    if (target >= 0) timelineModel_.splitAndDeleteRight(target, timelineModel_.positionMs(), ripple, frameMs);
+    else timelineModel_.splitAndDeleteAtPlayhead(false, ripple, frameMs);
+}
+
+void AppController::splitAndDeleteAtPlayhead(bool deleteLeft, bool ripple) {
+    if (previewMode_ != QStringLiteral("program") || timelineModel_.count() == 0) return;
+    const qint64 frameMs = std::max<qint64>(16, static_cast<qint64>(std::llround(frameDurationMs())));
+    setActivePane(QStringLiteral("timeline"));
+    timelineModel_.splitAndDeleteAtPlayhead(deleteLeft, ripple, frameMs);
 }
 
 void AppController::addTimelineTrack() {

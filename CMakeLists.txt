@@ -23,6 +23,8 @@ add_library(cernia_core STATIC
     src/media/MediaProbe.cpp
     src/media/EncoderDetector.h
     src/media/EncoderDetector.cpp
+    src/media/HardwareProbe.h
+    src/media/HardwareProbe.cpp
     src/media/FrameDecoder.h
     src/media/FrameDecoder.cpp
     src/media/FilmstripWorker.h
@@ -116,6 +118,8 @@ qt_add_qml_module(cernia
         qml/components/AppSlider.qml
         qml/components/SequenceSettingsDialog.qml
         qml/components/SettingsDialog.qml
+        qml/components/HardwareCheckDialog.qml
+        qml/components/ShortcutsDialog.qml
         qml/components/ExportDialog.qml
         qml/components/ProjectHubView.qml
         qml/components/StatusBadge.qml

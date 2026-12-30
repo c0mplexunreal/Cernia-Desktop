@@ -78,6 +78,8 @@ QString defaultProjectsRoot();
 QString registryFilePath();
 QString sanitizeSafeName(const QString& name);
 bool isNewerReleaseTag(const QString& currentTag, const QString& candidateTag);
+QString autosaveFilePathFor(const QString& projectFilePath);
+bool hasNewerAutosave(const QString& projectFilePath);
 bool saveProjectDocument(const ProjectDocument& doc, const QString& filePath, QString& errorOut);
 bool loadProjectDocument(const QString& filePath, ProjectDocument& outDoc, QString& errorOut);
 

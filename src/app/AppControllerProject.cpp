@@ -1,6 +1,8 @@
 #include "app/AppController.h"
 
+#include "media/HardwareProbe.h"
 #include "media/MediaProbe.h"
+#include "media/FrameDecoder.h"
 #include "render/FilmstripImageProvider.h"
 #include "render/GpuEffectEngine.h"
 #include "render/ThumbnailImageProvider.h"
@@ -12,6 +14,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QFontDatabase>
+#include <QGuiApplication>
 #include <QImage>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -19,12 +22,17 @@
 #include <QMetaObject>
 #include <QNetworkReply>
 #include <QNetworkRequest>
+#include <QQuickWindow>
 #include <QSettings>
+#include <QStandardPaths>
+#include <QThread>
 #include <QVariantMap>
 
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <dwmapi.h>
+#include <windows.h>
 
 namespace {
 
@@ -255,24 +263,15 @@ bool AppController::createNewProject(
     return true;
 }
 
-bool AppController::openProjectFile(const QString& projectFilePath) {
+bool AppController::loadDocumentIntoEditor(
+    const cernia::project::ProjectDocument& doc,
+    const QString& projectFilePath,
+    bool fromAutosave) {
     struct LoadingGuard {
         bool& flag;
         explicit LoadingGuard(bool& f) : flag(f) { flag = true; }
         ~LoadingGuard() { flag = false; }
     };
-
-    if (appMode_ == QStringLiteral("editor") && isDirty_) {
-        saveCurrentProject();
-    }
-
-    cernia::project::ProjectDocument doc;
-    QString err;
-    if (!cernia::project::loadProjectDocument(projectFilePath, doc, err)) {
-        projectErrorText_ = err;
-        emit projectListChanged();
-        return false;
-    }
 
     LoadingGuard guard(loadingProject_);
     teardownEditorSession();
@@ -353,8 +352,8 @@ bool AppController::openProjectFile(const QString& projectFilePath) {
 
     previewMode_ = doc.clips.empty() ? QStringLiteral("source") : QStringLiteral("program");
     activePane_ = doc.clips.empty() ? QStringLiteral("mediaBin") : QStringLiteral("timeline");
-    isDirty_ = false;
-    saveStatusText_ = QStringLiteral("Saved");
+    isDirty_ = fromAutosave;
+    saveStatusText_ = fromAutosave ? QStringLiteral("Recovered") : QStringLiteral("Saved");
     appMode_ = QStringLiteral("editor");
 
     emit mediaBinChanged();
@@ -370,6 +369,97 @@ bool AppController::openProjectFile(const QString& projectFilePath) {
     emit appModeChanged();
     refreshScrubPreview();
     return true;
+}
+
+bool AppController::openProjectFile(const QString& projectFilePath) {
+    if (appMode_ == QStringLiteral("editor") && isDirty_) {
+        saveCurrentProject();
+    }
+
+    if (!pendingAutosavePath_.isEmpty()) {
+        pendingAutosavePath_.clear();
+        pendingAutosaveMainPath_.clear();
+        autosaveRecoveryMessage_.clear();
+        emit autosaveRecoveryChanged();
+    }
+
+    cernia::project::ProjectDocument doc;
+    QString err;
+    if (!cernia::project::loadProjectDocument(projectFilePath, doc, err)) {
+        projectErrorText_ = err;
+        emit projectListChanged();
+        return false;
+    }
+
+    const QString cleanPath = QDir::cleanPath(projectFilePath);
+    loadDocumentIntoEditor(doc, cleanPath, false);
+
+    if (cernia::project::hasNewerAutosave(cleanPath)) {
+        const QString backupPath = cernia::project::autosaveFilePathFor(cleanPath);
+        const QFileInfo backupInfo(backupPath);
+        const QString stamp = backupInfo.lastModified().toLocalTime().toString(QStringLiteral("yyyy-MM-dd HH:mm:ss"));
+        pendingAutosavePath_ = backupPath;
+        pendingAutosaveMainPath_ = cleanPath;
+        autosaveRecoveryMessage_ = QStringLiteral("A newer auto-save backup was found from %1. Recover unsaved changes?").arg(stamp);
+        emit autosaveRecoveryChanged();
+    }
+    return true;
+}
+
+void AppController::acceptAutosaveRecovery() {
+    if (pendingAutosavePath_.isEmpty()) return;
+    const QString backupPath = pendingAutosavePath_;
+    const QString mainPath = pendingAutosaveMainPath_;
+
+    cernia::project::ProjectDocument doc;
+    QString err;
+    const bool loaded = cernia::project::loadProjectDocument(backupPath, doc, err);
+
+    pendingAutosavePath_.clear();
+    pendingAutosaveMainPath_.clear();
+    autosaveRecoveryMessage_.clear();
+    emit autosaveRecoveryChanged();
+
+    if (!loaded) {
+        projectErrorText_ = err;
+        emit projectListChanged();
+        return;
+    }
+    loadDocumentIntoEditor(doc, mainPath, true);
+}
+
+void AppController::discardAutosaveRecovery() {
+    if (pendingAutosavePath_.isEmpty()) return;
+    QFile::remove(pendingAutosavePath_);
+    pendingAutosavePath_.clear();
+    pendingAutosaveMainPath_.clear();
+    autosaveRecoveryMessage_.clear();
+    emit autosaveRecoveryChanged();
+}
+
+bool AppController::writeAutosaveBackup() {
+    if (currentProjectPath_.isEmpty() || !pendingAutosavePath_.isEmpty() || loadingProject_) {
+        return false;
+    }
+    const QString backupPath = cernia::project::autosaveFilePathFor(currentProjectPath_);
+    if (backupPath.isEmpty()) return false;
+    const auto doc = buildCurrentDocument();
+    QString err;
+    if (!cernia::project::saveProjectDocument(doc, backupPath, err)) {
+        saveStatusText_ = QStringLiteral("Auto-save failed");
+        emit saveStateChanged();
+        return false;
+    }
+    saveStatusText_ = QStringLiteral("Auto-saved backup");
+    emit saveStateChanged();
+    return true;
+}
+
+void AppController::removeAutosaveBackup(const QString& projectFilePath) {
+    const QString backupPath = cernia::project::autosaveFilePathFor(projectFilePath);
+    if (!backupPath.isEmpty() && QFileInfo::exists(backupPath)) {
+        QFile::remove(backupPath);
+    }
 }
 
 bool AppController::openProjectUrl(const QUrl& projectFileUrl) {
@@ -394,6 +484,13 @@ bool AppController::saveCurrentProject() {
         return false;
     }
 
+    removeAutosaveBackup(currentProjectPath_);
+    if (!pendingAutosavePath_.isEmpty() && pendingAutosaveMainPath_.compare(currentProjectPath_, Qt::CaseInsensitive) == 0) {
+        pendingAutosavePath_.clear();
+        pendingAutosaveMainPath_.clear();
+        autosaveRecoveryMessage_.clear();
+        emit autosaveRecoveryChanged();
+    }
     isDirty_ = false;
     saveStatusText_ = QStringLiteral("Saved");
     emit saveStateChanged();
@@ -956,4 +1053,229 @@ void AppController::openLatestReleasePage() {
         ? QStringLiteral("https://github.com/c0mplexunreal/Cernia-Desktop/releases")
         : latestReleaseUrl_;
     QDesktopServices::openUrl(QUrl(url));
+}
+
+void AppController::runHardwareCheck(bool includeBenchmark) {
+    if (hardwareCheckRunning_) return;
+    hardwareCheckRunning_ = true;
+    cernia::media::HardwareReport specs = cernia::media::probeHardwareSpecs();
+    hardwareReport_ = specs.toVariantMap();
+    emit hardwareCheckChanged();
+
+    if (!includeBenchmark) {
+        hardwareCheckRunning_ = false;
+        emit hardwareCheckChanged();
+        return;
+    }
+
+    QThread* worker = QThread::create([this, specs]() {
+        const cernia::media::HardwareReport done = cernia::media::runHardwareBenchmark(specs);
+        QMetaObject::invokeMethod(this, [this, done]() {
+            hardwareReport_ = done.toVariantMap();
+            hardwareCheckRunning_ = false;
+            emit hardwareCheckChanged();
+        }, Qt::QueuedConnection);
+    });
+    connect(worker, &QThread::finished, worker, &QObject::deleteLater);
+    worker->start();
+}
+
+void AppController::applyRecommendedHardwareSettings() {
+    const QString recProxy = hardwareReport_.value(QStringLiteral("recPreviewQuality"), QStringLiteral("half")).toString();
+    const bool recHw = hardwareReport_.value(QStringLiteral("recHwDecode"), true).toBool();
+    const bool recGpu = hardwareReport_.value(QStringLiteral("recGpuEffects"), true).toBool();
+    setHwDecodeEnabled(recHw);
+    setGpuEffectsEnabled(recGpu);
+    setPreviewQuality(recProxy);
+    dismissHardwareCheck();
+}
+
+void AppController::dismissHardwareCheck() {
+    hardwareCheckDone_ = true;
+    QSettings prefs(QStringLiteral("Cernia"), QStringLiteral("Cernia"));
+    prefs.setValue(QStringLiteral("onboarding/hardwareCheckDone"), true);
+    emit hardwareCheckChanged();
+}
+
+void AppController::setThemePreset(const QString& preset) {
+    const QString clean = preset.trimmed().toLower();
+    themePreset_ = clean.isEmpty() ? QStringLiteral("obsidian") : clean;
+    themeCustomCanvas_.clear();
+    themeCustomSurface_.clear();
+    themeCustomAccent_.clear();
+    themeCustomText_.clear();
+    QSettings prefs(QStringLiteral("Cernia"), QStringLiteral("Cernia"));
+    prefs.setValue(QStringLiteral("theme/preset"), themePreset_);
+    prefs.remove(QStringLiteral("theme/canvas"));
+    prefs.remove(QStringLiteral("theme/surface"));
+    prefs.remove(QStringLiteral("theme/accent"));
+    prefs.remove(QStringLiteral("theme/text"));
+    emit themeChanged();
+}
+
+void AppController::setThemeCustomColor(const QString& role, const QString& hex) {
+    const QColor c(hex);
+    if (!c.isValid()) return;
+    const QString clean = c.name(QColor::HexRgb);
+    QSettings prefs(QStringLiteral("Cernia"), QStringLiteral("Cernia"));
+    if (role == QStringLiteral("canvas")) {
+        themeCustomCanvas_ = clean;
+        prefs.setValue(QStringLiteral("theme/canvas"), clean);
+    } else if (role == QStringLiteral("surface")) {
+        themeCustomSurface_ = clean;
+        prefs.setValue(QStringLiteral("theme/surface"), clean);
+    } else if (role == QStringLiteral("accent")) {
+        themeCustomAccent_ = clean;
+        prefs.setValue(QStringLiteral("theme/accent"), clean);
+    } else if (role == QStringLiteral("text")) {
+        themeCustomText_ = clean;
+        prefs.setValue(QStringLiteral("theme/text"), clean);
+    } else {
+        return;
+    }
+    emit themeChanged();
+}
+
+void AppController::resetThemeToPreset() {
+    setThemePreset(themePreset_);
+}
+
+void AppController::setHubWallpaper(const QUrl& url) {
+    const QString local = url.isLocalFile() ? url.toLocalFile() : url.toString();
+    if (local.isEmpty() || !QFileInfo::exists(local)) return;
+    hubWallpaperPath_ = QDir::cleanPath(local);
+    QSettings prefs(QStringLiteral("Cernia"), QStringLiteral("Cernia"));
+    prefs.setValue(QStringLiteral("theme/hubWallpaper"), hubWallpaperPath_);
+    emit themeChanged();
+}
+
+void AppController::clearHubWallpaper() {
+    hubWallpaperPath_.clear();
+    QSettings prefs(QStringLiteral("Cernia"), QStringLiteral("Cernia"));
+    prefs.remove(QStringLiteral("theme/hubWallpaper"));
+    emit themeChanged();
+}
+
+void AppController::setEditorWallpaper(const QUrl& url) {
+    const QString local = url.isLocalFile() ? url.toLocalFile() : url.toString();
+    if (local.isEmpty() || !QFileInfo::exists(local)) return;
+    editorWallpaperPath_ = QDir::cleanPath(local);
+    QSettings prefs(QStringLiteral("Cernia"), QStringLiteral("Cernia"));
+    prefs.setValue(QStringLiteral("theme/editorWallpaper"), editorWallpaperPath_);
+    emit themeChanged();
+}
+
+void AppController::clearEditorWallpaper() {
+    editorWallpaperPath_.clear();
+    QSettings prefs(QStringLiteral("Cernia"), QStringLiteral("Cernia"));
+    prefs.remove(QStringLiteral("theme/editorWallpaper"));
+    emit themeChanged();
+}
+
+void AppController::setWallpaperParams(double opacity, double blur, double dim) {
+    wallpaperOpacity_ = std::clamp(opacity, 0.05, 0.65);
+    wallpaperBlur_ = std::clamp(blur, 0.0, 32.0);
+    wallpaperDim_ = std::clamp(dim, 0.15, 0.88);
+    QSettings prefs(QStringLiteral("Cernia"), QStringLiteral("Cernia"));
+    prefs.setValue(QStringLiteral("theme/wallpaperOpacity"), wallpaperOpacity_);
+    prefs.setValue(QStringLiteral("theme/wallpaperBlur"), wallpaperBlur_);
+    prefs.setValue(QStringLiteral("theme/wallpaperDim"), wallpaperDim_);
+    emit themeChanged();
+}
+
+void AppController::syncWindowTitleBarColor(const QString& bgHex, bool isDark) {
+    const QColor c(bgHex);
+    if (!c.isValid()) return;
+    for (QWindow* w : QGuiApplication::topLevelWindows()) {
+        if (auto* qw = qobject_cast<QQuickWindow*>(w)) {
+            const auto hwnd = reinterpret_cast<HWND>(qw->winId());
+            if (!hwnd) continue;
+            const BOOL dark = isDark ? TRUE : FALSE;
+            constexpr DWORD kImmersiveDarkMode = 20;
+            constexpr DWORD kImmersiveDarkModeLegacy = 19;
+            if (FAILED(DwmSetWindowAttribute(hwnd, kImmersiveDarkMode, &dark, sizeof(dark)))) {
+                DwmSetWindowAttribute(hwnd, kImmersiveDarkModeLegacy, &dark, sizeof(dark));
+            }
+            constexpr DWORD kCaptionColor = 35;
+            const COLORREF caption = RGB(c.red(), c.green(), c.blue());
+            DwmSetWindowAttribute(hwnd, kCaptionColor, &caption, sizeof(caption));
+            break;
+        }
+    }
+}
+
+int AppController::freezeFrameAtPlayhead(int clipId) {
+    if (previewMode_ != QStringLiteral("program") || timelineModel_.count() == 0) return -1;
+    const qint64 posMs = timelineModel_.positionMs();
+    const TimelineClip* target = clipId >= 0 ? timelineModel_.clipById(clipId) : nullptr;
+    if (!target && timelineModel_.selectedClipId() >= 0) {
+        target = timelineModel_.clipById(timelineModel_.selectedClipId());
+    }
+    if (!target || target->isAudio || target->isNull || target->isCamera) {
+        target = nullptr;
+        int bestOrder = -1;
+        for (const auto& c : timelineModel_.allClips()) {
+            if (c.isAudio || c.isNull || c.isCamera || c.missing || !c.layerVisible) continue;
+            if (posMs >= c.startMs && posMs < c.startMs + c.durationMs && c.layerOrder > bestOrder) {
+                bestOrder = c.layerOrder;
+                target = &c;
+            }
+        }
+    }
+    if (!target) return -1;
+
+    const TimelineClip eval = evaluateClipAt(*target, posMs);
+    QImage frameImg;
+    if (target->isText || target->isShape) {
+        frameImg = ensureVectorFrame(eval).image;
+    } else if (QStringList{QStringLiteral("png"), QStringLiteral("jpg"), QStringLiteral("jpeg"), QStringLiteral("bmp"), QStringLiteral("webp"), QStringLiteral("tga")}.contains(QFileInfo(target->sourcePath).suffix().toLower())) {
+        frameImg = cachedStaticImage(target->sourcePath);
+    } else {
+        const qint64 srcMs = integrateClipSourceMs(*target, posMs);
+        cernia::media::DecodedFrame decoded;
+        std::string err;
+        const QByteArray u8 = target->sourcePath.toUtf8();
+        if (!cernia::media::decodeSingleFrameSync(
+                std::string(u8.constData(), static_cast<size_t>(u8.size())),
+                srcMs, decoded, err, 3840, false) ||
+            !decoded.rgba || decoded.width <= 0 || decoded.height <= 0) {
+            return -1;
+        }
+        frameImg = QImage(decoded.rgba->data(), decoded.width, decoded.height, decoded.width * 4, QImage::Format_RGBA8888).copy();
+    }
+    if (frameImg.isNull()) return -1;
+
+    const QString baseDir = currentProjectPath_.isEmpty()
+        ? QStandardPaths::writableLocation(QStandardPaths::TempLocation) + QStringLiteral("/Cernia_FreezeFrames")
+        : QFileInfo(currentProjectPath_).absolutePath() + QStringLiteral("/freeze_frames");
+    QDir().mkpath(baseDir);
+    const QString outPath = QStringLiteral("%1/freeze_%2_%3.png").arg(baseDir).arg(target->id).arg(posMs);
+    if (!frameImg.save(outPath, "PNG")) return -1;
+
+    ensureBinEntry(outPath, false);
+    const int targetTrack = std::min(target->trackIndex + 1, std::max(0, timelineModel_.trackCount() - 1));
+    const double aspect = frameImg.height() > 0 ? static_cast<double>(frameImg.width()) / static_cast<double>(frameImg.height()) : target->aspectRatio;
+    const QString label = QStringLiteral("Freeze %1").arg(target->fileName);
+    const int newId = timelineModel_.addClipAt(outPath, label, 2000, targetTrack, posMs, aspect);
+    if (newId > 0) {
+        timelineModel_.updateLayerTransform(
+            newId, eval.scale, eval.scaleY, eval.scaleLinked,
+            eval.offsetX, eval.offsetY, eval.rotationDeg,
+            eval.pivotX, eval.pivotY, eval.opacity, eval.blendMode, false);
+        timelineModel_.setSelectedClipId(newId);
+    }
+    return newId;
+}
+
+int AppController::extractAudioFromClip(int clipId) {
+    const int targetId = clipId >= 0 ? clipId : timelineModel_.selectedClipId();
+    const TimelineClip* src = timelineModel_.clipById(targetId);
+    if (!src || src->isAudio || src->isText || src->isShape || src->isNull || src->isCamera || src->sourcePath.isEmpty()) {
+        return -1;
+    }
+    const cernia::media::MediaInfo probe = cernia::media::probeMediaFile(src->sourcePath.toStdString());
+    if (!probe.valid || !probe.hasAudio) {
+        return -1;
+    }
+    return timelineModel_.extractAudioFromClip(targetId);
 }

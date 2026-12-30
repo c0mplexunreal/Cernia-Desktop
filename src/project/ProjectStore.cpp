@@ -759,6 +759,32 @@ bool isNewerReleaseTag(const QString& currentTag, const QString& candidateTag) {
     return false;
 }
 
+QString autosaveFilePathFor(const QString& projectFilePath) {
+    const QString clean = QDir::cleanPath(projectFilePath.trimmed());
+    if (clean.isEmpty()) return {};
+    if (clean.endsWith(QStringLiteral(".autosave.cernia"), Qt::CaseInsensitive)) {
+        return clean;
+    }
+    if (clean.endsWith(QStringLiteral(".cernia"), Qt::CaseInsensitive)) {
+        return clean.left(clean.size() - 7) + QStringLiteral(".autosave.cernia");
+    }
+    return clean + QStringLiteral(".autosave.cernia");
+}
+
+bool hasNewerAutosave(const QString& projectFilePath) {
+    const QString backupPath = autosaveFilePathFor(projectFilePath);
+    if (backupPath.isEmpty() || backupPath.compare(QDir::cleanPath(projectFilePath), Qt::CaseInsensitive) == 0) {
+        return false;
+    }
+    const QFileInfo backupInfo(backupPath);
+    if (!backupInfo.exists() || !backupInfo.isFile() || backupInfo.size() <= 0) {
+        return false;
+    }
+    const QFileInfo mainInfo(projectFilePath);
+    if (!mainInfo.exists()) return true;
+    return backupInfo.lastModified() > mainInfo.lastModified();
+}
+
 bool saveProjectDocument(const ProjectDocument& doc, const QString& filePath, QString& errorOut) {
     if (filePath.trimmed().isEmpty()) {
         errorOut = QStringLiteral("Project file path is empty");
@@ -1149,6 +1175,7 @@ bool ProjectStore::deleteProject(const QString& projectId, bool deleteFiles, QSt
     }
 
     QFile::remove(filePath);
+    QFile::remove(autosaveFilePathFor(filePath));
     QFile::remove(QDir(dirPath).filePath(QStringLiteral("poster.jpg")));
     QFile::remove(QDir(dirPath).filePath(QStringLiteral("poster.png")));
     QDir parent = QFileInfo(dirPath).dir();

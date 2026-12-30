@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Controls.Basic
 import QtQuick.Dialogs
 import QtQuick.Layouts
+import QtQuick.Effects
 import "../theme"
 
 Rectangle {
@@ -431,6 +432,38 @@ Rectangle {
         }
     }
 
+    Item {
+        id: hubWallpaperLayer
+        anchors.fill: parent
+        visible: appController.hubWallpaperPath.length > 0
+        clip: true
+
+        Image {
+            id: hubWpImg
+            anchors.fill: parent
+            source: appController.hubWallpaperPath.length > 0 ? ("file:///" + appController.hubWallpaperPath.replace(/\\/g, "/")) : ""
+            fillMode: Image.PreserveAspectCrop
+            asynchronous: true
+            cache: true
+            visible: false
+        }
+
+        MultiEffect {
+            anchors.fill: hubWpImg
+            source: hubWpImg
+            blurEnabled: appController.wallpaperBlur > 0.5
+            blur: Math.min(1.0, appController.wallpaperBlur / 32.0)
+            blurMax: 32
+            opacity: appController.wallpaperOpacity
+        }
+
+        Rectangle {
+            anchors.fill: parent
+            color: Theme.bgCanvas
+            opacity: appController.wallpaperDim
+        }
+    }
+
     ColumnLayout {
         anchors.fill: parent
         spacing: 0
@@ -455,6 +488,7 @@ Rectangle {
                     border.color: Theme.borderStrong
 
                     Image {
+                        id: hubLogoImg
                         anchors.centerIn: parent
                         width: 17
                         height: 17
@@ -462,6 +496,13 @@ Rectangle {
                         sourceSize.width: 34
                         sourceSize.height: 34
                         fillMode: Image.PreserveAspectFit
+                        visible: false
+                    }
+                    MultiEffect {
+                        anchors.fill: hubLogoImg
+                        source: hubLogoImg
+                        colorization: 1.0
+                        colorizationColor: Theme.textPrimary
                     }
                 }
 

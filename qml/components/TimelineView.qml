@@ -425,6 +425,30 @@ Rectangle {
                 }
             }
 
+            AppButton {
+                implicitWidth: 28
+                implicitHeight: 28
+                leftPadding: 4
+                rightPadding: 4
+                text: "[|"
+                variant: "ghost"
+                enabled: root.clipCount > 0
+                tooltipText: "Split & Delete Left Half (Q, Shift+Q Ripple)"
+                onClicked: appController.splitAndDeleteAtPlayhead(true, false)
+            }
+
+            AppButton {
+                implicitWidth: 28
+                implicitHeight: 28
+                leftPadding: 4
+                rightPadding: 4
+                text: "|]"
+                variant: "ghost"
+                enabled: root.clipCount > 0
+                tooltipText: "Split & Delete Right Half (W, Shift+W Ripple)"
+                onClicked: appController.splitAndDeleteAtPlayhead(false, false)
+            }
+
             Rectangle {
                 Layout.preferredWidth: 1
                 Layout.preferredHeight: 18
@@ -695,8 +719,40 @@ Rectangle {
             onTriggered: appController.pasteAtPlayhead()
         }
         MenuItem {
-            text: "Split at Playhead"
+            text: "Split at Playhead (S)"
             onTriggered: appController.splitClipByIdAt(clipContextMenu.targetClipId, appController.positionMs)
+        }
+        MenuItem {
+            text: "Trim Left Half (Q)"
+            enabled: !clipContextMenu.ctxLocked
+            onTriggered: appController.splitAndDeleteLeft(clipContextMenu.targetClipId, false)
+        }
+        MenuItem {
+            text: "Trim Right Half (W)"
+            enabled: !clipContextMenu.ctxLocked
+            onTriggered: appController.splitAndDeleteRight(clipContextMenu.targetClipId, false)
+        }
+        MenuItem {
+            text: "Ripple Trim Left (Shift+Q)"
+            enabled: !clipContextMenu.ctxLocked
+            onTriggered: appController.splitAndDeleteLeft(clipContextMenu.targetClipId, true)
+        }
+        MenuItem {
+            text: "Ripple Trim Right (Shift+W)"
+            enabled: !clipContextMenu.ctxLocked
+            onTriggered: appController.splitAndDeleteRight(clipContextMenu.targetClipId, true)
+        }
+        MenuItem {
+            text: "Freeze Frame (Shift+F)"
+            visible: clipContextMenu.ctxVisualLayer
+            height: visible ? 28 : 0
+            onTriggered: appController.freezeFrameAtPlayhead(clipContextMenu.targetClipId)
+        }
+        MenuItem {
+            text: "Extract Audio"
+            visible: !clipContextMenu.ctxIsAudio && clipContextMenu.ctxVisualLayer && !clipContextMenu.ctxLinked
+            height: visible ? 28 : 0
+            onTriggered: appController.extractAudioFromClip(clipContextMenu.targetClipId)
         }
         MenuSeparator {
             padding: 3
@@ -993,6 +1049,28 @@ Rectangle {
                                     activeTone: gutterRow.layerLocked ? "warn" : ""
                                     tooltipText: gutterRow.layerLocked ? "Unlock Layer" : "Lock Layer"
                                     onClicked: appController.setLayerLocked(gutterRow.clipId, !gutterRow.layerLocked)
+                                }
+
+                                AppButton {
+                                    readonly property bool trackSoloed: appController.timelineModel.trackStateVersion >= 0 && (
+                                        gutterRow.isAudio
+                                            ? appController.timelineModel.isAudioTrackSolo(gutterRow.trackIndex)
+                                            : appController.timelineModel.isTrackSolo(gutterRow.trackIndex))
+                                    Layout.preferredWidth: 20
+                                    Layout.preferredHeight: 22
+                                    leftPadding: 0
+                                    rightPadding: 0
+                                    text: "S"
+                                    font.family: Theme.fontMono
+                                    font.pixelSize: 10
+                                    font.weight: Font.Bold
+                                    variant: "ghost"
+                                    activeTone: trackSoloed ? "warn" : ""
+                                    tooltipText: trackSoloed ? "Disable Track Solo" : "Solo Track"
+                                    onClicked: {
+                                        if (gutterRow.isAudio) appController.timelineModel.toggleAudioTrackSolo(gutterRow.trackIndex)
+                                        else appController.timelineModel.toggleTrackSolo(gutterRow.trackIndex)
+                                    }
                                 }
 
                                 Image {
@@ -1922,7 +2000,10 @@ Rectangle {
                                 property bool moved: false
                                 readonly property bool inActiveModule: clipBlock.isSelected && (root.activeTabIndex === 0 ||
                                     (kfEntry.groups && kfEntry.groups.indexOf(root.activeTabIndex) >= 0))
-                                readonly property bool isFocusedKf: (appController.selectedKeyframeClipId === clipBlock.clipId &&
+                                readonly property bool isMultiSelected: appController.selectedKeyframeCount >= 0 &&
+                                    appController.isKeyframeSelected(clipBlock.clipId, kfWrap.kfEntry.timeMs)
+                                readonly property bool isFocusedKf: isMultiSelected ||
+                                    (appController.selectedKeyframeClipId === clipBlock.clipId &&
                                     Math.abs(appController.selectedKeyframeRelMs - kfEntry.timeMs) <= 15) ||
                                     (inActiveModule && Math.abs((clipBlock.startMs + kfEntry.timeMs) - root.positionMs) <= 20)
                                 width: 22
@@ -1952,7 +2033,7 @@ Rectangle {
                                         ctx.save()
                                         ctx.translate(width * 0.5, height * 0.5)
                                         ctx.rotate(Math.PI / 4)
-                                        ctx.strokeStyle = "#f4f4f5"
+                                        ctx.strokeStyle = Theme.textPrimary.toString()
                                         ctx.lineWidth = 1.5
                                         ctx.setLineDash([3, 3])
                                         ctx.lineDashOffset = -dashPhase
@@ -1967,7 +2048,7 @@ Rectangle {
                                     width: 10
                                     height: 10
                                     rotation: 45
-                                    color: "#f4f4f5"
+                                    color: kfWrap.isMultiSelected ? Theme.accent : Theme.textPrimary
                                     border.width: 1
                                     border.color: Theme.bgCanvas
                                     opacity: kfWrap.inActiveModule ? 1.0 : 0.32
@@ -1985,7 +2066,13 @@ Rectangle {
                                         onPressed: (mouse) => {
                                             appController.setActivePane("timeline")
                                             appController.timelineModel.setSelectedClipId(clipBlock.clipId)
-                                            appController.selectKeyframe(clipBlock.clipId, kfWrap.kfEntry.timeMs, root.activeTabIndex > 0 ? root.activeTabIndex : 0)
+                                            const activeGrp = root.activeTabIndex > 0 ? root.activeTabIndex : 0
+                                            const additive = (mouse.modifiers & Qt.ControlModifier) || (mouse.modifiers & Qt.ShiftModifier)
+                                            if (additive) {
+                                                appController.toggleSelectKeyframe(clipBlock.clipId, kfWrap.kfEntry.timeMs, activeGrp)
+                                            } else if (!(appController.selectedKeyframeCount > 1 && appController.isKeyframeSelected(clipBlock.clipId, kfWrap.kfEntry.timeMs))) {
+                                                appController.selectKeyframe(clipBlock.clipId, kfWrap.kfEntry.timeMs, activeGrp)
+                                            }
                                             pressSceneX = mapToItem(lanesArea, mouse.x, 0).x
                                             kfWrap.dragDeltaMs = 0
                                             kfWrap.moved = false
@@ -2006,9 +2093,14 @@ Rectangle {
                                         }
                                         onReleased: {
                                             if (kfWrap.moved) {
-                                                const newRelMs = Math.max(0, Math.round(kfWrap.kfEntry.timeMs + kfWrap.dragDeltaMs))
-                                                appController.moveLayerKeyframeTime(clipBlock.clipId, kfWrap.kfEntry.timeMs, newRelMs)
-                                                appController.selectKeyframe(clipBlock.clipId, newRelMs, root.activeTabIndex > 0 ? root.activeTabIndex : 0)
+                                                const delta = Math.round(kfWrap.dragDeltaMs)
+                                                if (appController.selectedKeyframeCount > 1 && appController.isKeyframeSelected(clipBlock.clipId, kfWrap.kfEntry.timeMs)) {
+                                                    appController.moveSelectedKeyframesBy(delta)
+                                                } else {
+                                                    const newRelMs = Math.max(0, Math.round(kfWrap.kfEntry.timeMs + delta))
+                                                    appController.moveLayerKeyframeTime(clipBlock.clipId, kfWrap.kfEntry.timeMs, newRelMs)
+                                                    appController.selectKeyframe(clipBlock.clipId, newRelMs, root.activeTabIndex > 0 ? root.activeTabIndex : 0)
+                                                }
                                             }
                                             kfWrap.dragDeltaMs = 0
                                             root.snapGuideMs = -1

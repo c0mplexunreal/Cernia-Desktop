@@ -3,6 +3,7 @@ import QtQuick.Window
 import QtQuick.Controls.Basic
 import QtQuick.Dialogs
 import QtQuick.Layouts
+import QtQuick.Effects
 import Cernia 1.0
 import "theme"
 import "components"
@@ -328,9 +329,43 @@ ApplicationWindow {
             window.applyTimelinePaneHeight()
         }
         window.layoutRestored = true
+        window.syncTheme()
+        if (appController.shouldShowHardwareCheck) {
+            hardwareCheckTimer.start()
+        }
+    }
+
+    function syncTheme() {
+        Theme.applyTheme(
+            appController.themePreset,
+            appController.themeCustomCanvas,
+            appController.themeCustomSurface,
+            appController.themeCustomAccent,
+            appController.themeCustomText,
+            appController.editorWallpaperPath.length > 0)
+    }
+
+    Connections {
+        target: appController
+        function onThemeChanged() { window.syncTheme() }
+    }
+
+    Timer {
+        id: hardwareCheckTimer
+        interval: 450
+        onTriggered: {
+            hardwareCheckDialog.open()
+            appController.runHardwareCheck(true)
+        }
     }
 
     Shortcut { sequence: "F11"; context: Qt.ApplicationShortcut; enabled: !window.exportDialogOpen; onActivated: window.toggleFullscreen() }
+    Shortcut { sequence: "F1"; context: Qt.ApplicationShortcut; enabled: !window.typingInInput && !window.exportDialogOpen; onActivated: shortcutsPopup.open() }
+    Shortcut { sequence: "Q"; context: Qt.ApplicationShortcut; enabled: window.editorActive && appController.timelineModel.count > 0 && !window.exportDialogOpen; onActivated: appController.splitAndDeleteAtPlayhead(true, false) }
+    Shortcut { sequence: "W"; context: Qt.ApplicationShortcut; enabled: window.editorActive && appController.timelineModel.count > 0 && !window.exportDialogOpen; onActivated: appController.splitAndDeleteAtPlayhead(false, false) }
+    Shortcut { sequence: "Shift+Q"; context: Qt.ApplicationShortcut; enabled: window.editorActive && appController.timelineModel.count > 0 && !window.exportDialogOpen; onActivated: appController.splitAndDeleteAtPlayhead(true, true) }
+    Shortcut { sequence: "Shift+W"; context: Qt.ApplicationShortcut; enabled: window.editorActive && appController.timelineModel.count > 0 && !window.exportDialogOpen; onActivated: appController.splitAndDeleteAtPlayhead(false, true) }
+    Shortcut { sequence: "Shift+F"; context: Qt.ApplicationShortcut; enabled: window.editorActive && appController.timelineModel.count > 0 && !window.exportDialogOpen; onActivated: appController.freezeFrameAtPlayhead(-1) }
     Shortcut { sequence: "Ctrl+Shift+O"; context: Qt.ApplicationShortcut; enabled: !window.typingInInput && !window.exportDialogOpen; onActivated: openProjectDialog.open() }
     Shortcut { sequence: "Ctrl+S"; context: Qt.ApplicationShortcut; enabled: appController.appMode === "editor" && !window.exportDialogOpen; onActivated: appController.saveCurrentProject() }
     Shortcut { sequence: "Ctrl+Shift+S"; context: Qt.ApplicationShortcut; enabled: appController.appMode === "editor" && !window.exportDialogOpen; onActivated: saveProjectAsDialog.open() }
@@ -392,6 +427,14 @@ ApplicationWindow {
 
     SettingsDialog {
         id: settingsDialog
+        onHardwareCheckRequested: {
+            hardwareCheckDialog.open()
+            appController.runHardwareCheck(true)
+        }
+    }
+
+    HardwareCheckDialog {
+        id: hardwareCheckDialog
     }
 
     EffectBrowserDialog {
@@ -399,57 +442,69 @@ ApplicationWindow {
         onEffectChosen: (fxType) => appController.addSelectedLayerEffect(fxType)
     }
 
-    Popup {
+    ShortcutsDialog {
         id: shortcutsPopup
-        anchors.centerIn: Overlay.overlay
-        width: 380
-        padding: Theme.spaceMd
-        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
-        enter: Transition {
-            ParallelAnimation {
-                NumberAnimation { property: "opacity"; from: 0.0; to: 1.0; duration: Theme.animPopup; easing.type: Theme.animEase }
-                NumberAnimation { property: "scale"; from: 0.96; to: 1.0; duration: Theme.animPopup; easing.type: Theme.animEase }
-            }
-        }
-        exit: Transition {
-            ParallelAnimation {
-                NumberAnimation { property: "opacity"; from: 1.0; to: 0.0; duration: Theme.animNormal; easing.type: Theme.animEaseIn }
-                NumberAnimation { property: "scale"; from: 1.0; to: 0.97; duration: Theme.animNormal; easing.type: Theme.animEaseIn }
-            }
+    }
+
+    Popup {
+        id: autosaveRecoveryDialog
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        width: 420
+        padding: Theme.spaceLg
+        modal: true
+        closePolicy: Popup.NoAutoClose
+        visible: appController.pendingAutosaveRecovery
+
+        Overlay.modal: Rectangle {
+            color: "#99000000"
         }
 
         background: Rectangle {
             color: Theme.bgPopover
-            radius: Theme.radiusMd
+            radius: Theme.radiusLg
             border.width: 1
             border.color: Theme.borderStrong
         }
 
-        contentItem: Column {
-            spacing: 6
+        contentItem: ColumnLayout {
+            spacing: Theme.spaceMd
+
             Text {
-                text: "KEYBOARD SHORTCUTS"
-                font.family: Theme.fontSans
-                font.pixelSize: Theme.fontSizeXs
-                font.weight: Font.DemiBold
-                font.letterSpacing: 0.6
-                color: Theme.accentText
+                text: "Recover Auto-Save Backup?"
+                font.family: Theme.fontDisplay
+                font.pixelSize: Theme.fontSizeTitle
+                font.weight: Font.Bold
+                color: Theme.textPrimary
             }
-            InfoRow { label: "Space / K"; value: "Play or Pause"; monospace: false; labelWidth: 118 }
-            InfoRow { label: "J / L"; value: "Reverse / Forward (1x, 2x)"; monospace: false; labelWidth: 118 }
-            InfoRow { label: "Left / Right"; value: "Step -1 / +1 frame (Shift: 10)"; monospace: false; labelWidth: 118 }
-            InfoRow { label: "Up / Down"; value: "Previous / Next clip edge"; monospace: false; labelWidth: 118 }
-            InfoRow { label: "V / C"; value: "Select / Razor tool"; monospace: false; labelWidth: 118 }
-            InfoRow { label: "S / Ctrl+K"; value: "Split clip at playhead"; monospace: false; labelWidth: 118 }
-            InfoRow { label: "Ctrl+L"; value: "Unlink Audio & Video"; monospace: false; labelWidth: 118 }
-            InfoRow { label: "Del / Shift+Del"; value: "Delete / Ripple Delete"; monospace: false; labelWidth: 118 }
-            InfoRow { label: "Ctrl+Z / Shift+Z"; value: "Undo / Redo (Ctrl+Y)"; monospace: false; labelWidth: 118 }
-            InfoRow { label: "Ctrl+C / V / D"; value: "Copy / Paste / Duplicate"; monospace: false; labelWidth: 118 }
-            InfoRow { label: "Ctrl+G / Shift+G"; value: "Group / Ungroup layers"; monospace: false; labelWidth: 118 }
-            InfoRow { label: "M"; value: "Mute active track / Source"; monospace: false; labelWidth: 118 }
-            InfoRow { label: "B / [ / ]"; value: "Toggle / Previous / Next beat marker"; monospace: false; labelWidth: 118 }
-            InfoRow { label: "\\"; value: "Fit timeline to view"; monospace: false; labelWidth: 118 }
-            InfoRow { label: "F11"; value: "Toggle fullscreen"; monospace: false; labelWidth: 118 }
+
+            Text {
+                Layout.fillWidth: true
+                text: appController.autosaveRecoveryMessage
+                wrapMode: Text.WordWrap
+                font.family: Theme.fontSans
+                font.pixelSize: Theme.fontSizeSm
+                color: Theme.textSecondary
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: Theme.spaceSm
+
+                Item { Layout.fillWidth: true }
+
+                AppButton {
+                    text: "Discard Backup"
+                    variant: "ghost"
+                    onClicked: appController.discardAutosaveRecovery()
+                }
+
+                AppButton {
+                    text: "Recover Backup"
+                    variant: "primary"
+                    onClicked: appController.acceptAutosaveRecovery()
+                }
+            }
         }
     }
 
@@ -578,6 +633,38 @@ ApplicationWindow {
         }
     }
 
+    Item {
+        id: editorWallpaperLayer
+        anchors.fill: parent
+        visible: appController.appMode === "editor" && appController.editorWallpaperPath.length > 0
+        clip: true
+
+        Image {
+            id: editorWpImg
+            anchors.fill: parent
+            source: appController.editorWallpaperPath.length > 0 ? ("file:///" + appController.editorWallpaperPath.replace(/\\/g, "/")) : ""
+            fillMode: Image.PreserveAspectCrop
+            asynchronous: true
+            cache: true
+            visible: false
+        }
+
+        MultiEffect {
+            anchors.fill: editorWpImg
+            source: editorWpImg
+            blurEnabled: appController.wallpaperBlur > 0.5
+            blur: Math.min(1.0, appController.wallpaperBlur / 32.0)
+            blurMax: 32
+            opacity: appController.wallpaperOpacity
+        }
+
+        Rectangle {
+            anchors.fill: parent
+            color: Theme.bgCanvas
+            opacity: appController.wallpaperDim
+        }
+    }
+
     ColumnLayout {
         anchors.fill: parent
         opacity: appController.appMode === "editor" ? 1.0 : 0.0
@@ -617,6 +704,7 @@ ApplicationWindow {
                     border.color: Theme.borderStrong
 
                     Image {
+                        id: topBarLogoImg
                         anchors.centerIn: parent
                         width: 16
                         height: 16
@@ -624,6 +712,13 @@ ApplicationWindow {
                         sourceSize.width: 32
                         sourceSize.height: 32
                         fillMode: Image.PreserveAspectFit
+                        visible: false
+                    }
+                    MultiEffect {
+                        anchors.fill: topBarLogoImg
+                        source: topBarLogoImg
+                        colorization: 1.0
+                        colorizationColor: Theme.textPrimary
                     }
                 }
 
@@ -651,7 +746,9 @@ ApplicationWindow {
                     text: appController.saveStatusText
                     font.family: Theme.fontSans
                     font.pixelSize: Theme.fontSizeXs
-                    color: appController.saveStatusText === "Save failed" ? Theme.dangerText : Theme.textDisabled
+                    color: appController.saveStatusText.indexOf("failed") >= 0
+                        ? Theme.dangerText
+                        : (appController.saveStatusText === "Recovered" ? Theme.warnText : Theme.textDisabled)
                 }
 
                 Item { Layout.fillWidth: true }
@@ -932,10 +1029,20 @@ ApplicationWindow {
                 AppButton {
                     implicitWidth: 28
                     implicitHeight: 28
+                    iconSource: "qrc:/qt/qml/Cernia/resources/icons/ic_help.svg"
+                    iconSize: 14
+                    variant: "ghost"
+                    tooltipText: "Keyboard Shortcuts (F1)"
+                    onClicked: shortcutsPopup.open()
+                }
+
+                AppButton {
+                    implicitWidth: 28
+                    implicitHeight: 28
                     iconSource: "qrc:/qt/qml/Cernia/resources/icons/ic_settings.svg"
                     iconSize: 14
                     variant: "ghost"
-                    tooltipText: "Preferences & Updates"
+                    tooltipText: "Preferences, Theme & Hardware"
                     onClicked: settingsDialog.open()
                 }
 

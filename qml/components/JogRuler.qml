@@ -217,8 +217,8 @@ ColumnLayout {
                     const tickH = isMajor ? 15 : 8
                     const topY = (h - tickH) * 0.5 + (isMajor ? 0 : 1)
                     ctx.strokeStyle = isMajor
-                        ? (rulerMouse.pressed ? "#e4e4e7" : "#a1a1aa")
-                        : "#52525b"
+                        ? (rulerMouse.pressed ? Theme.accent : Theme.textSecondary)
+                        : Theme.textMuted
                     ctx.globalAlpha = fade * (isMajor ? 0.92 : 0.55)
                     ctx.lineWidth = isMajor ? 1.5 : 1.0
                     const px = Math.round(x) + 0.5
