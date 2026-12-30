@@ -263,9 +263,9 @@ const QImage& ExportCompositor::composeFrame(const std::vector<CompositeLayer>& 
         if (std::abs(layer.rotationDeg) > 1e-4) {
             painter.rotate(layer.rotationDeg);
         }
-        const double zScale = 1000.0 / std::clamp(1000.0 - layer.offsetZ, 80.0, 4000.0);
-        const double sx = std::clamp(layer.scale, 0.05, 8.0) * zScale;
-        const double sy = std::clamp(layer.scaleY, 0.05, 8.0) * zScale;
+        const double zScale = 1000.0 / std::clamp(1000.0 - layer.offsetZ, 1.0, 1001000.0);
+        const double sx = std::clamp(layer.scale, 0.0001, 1000.0) * zScale;
+        const double sy = std::clamp(layer.scaleY, 0.0001, 1000.0) * zScale;
         painter.scale((layer.flipH ? -1.0 : 1.0) * sx, (layer.flipV ? -1.0 : 1.0) * sy);
         if (std::abs(layer.skewX) > 1e-4 || std::abs(layer.skewY) > 1e-4) {
             painter.shear(std::tan(layer.skewX * kDegToRad), std::tan(layer.skewY * kDegToRad));
@@ -281,9 +281,11 @@ const QImage& ExportCompositor::composeFrame(const std::vector<CompositeLayer>& 
                 layer.image.width() * mapX,
                 layer.image.height() * mapY);
         }
-        const double aspect = static_cast<double>(layer.image.width()) / static_cast<double>(layer.image.height());
-        const double targetW = std::min(outW, outH * aspect);
-        const double targetH = std::min(outH, outW / aspect);
+        const double aspect = layer.contentAspect > 0.01
+            ? layer.contentAspect
+            : (static_cast<double>(layer.image.width()) / static_cast<double>(layer.image.height()));
+        const double targetW = std::min(outW, outH * aspect) * std::max(0.01, layer.expandX);
+        const double targetH = std::min(outH, outW / aspect) * std::max(0.01, layer.expandY);
         return QRectF((outW - targetW) * 0.5, (outH - targetH) * 0.5, targetW, targetH);
     };
 

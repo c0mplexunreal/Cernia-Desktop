@@ -36,7 +36,7 @@ ColumnLayout {
     function commitInput() {
         const parsed = parseFloat(angleInput.text.replace(/[^0-9.\-]/g, ""))
         if (!isNaN(parsed)) {
-            root.valueEdited(Math.max(-36000, Math.min(36000, parsed)), true)
+            root.valueEdited(Math.max(-36000000, Math.min(36000000, parsed)), true)
         }
     }
 
@@ -150,13 +150,20 @@ ColumnLayout {
                 while (delta > 180) delta -= 360
                 while (delta < -180) delta += 360
                 root.lastPolarAngle = current
-                root.dragAngle = Math.max(-36000, Math.min(36000, root.dragAngle + delta))
-                root.valueEdited(root.dragAngle, false)
+                const fine = (mouse.modifiers & Qt.ControlModifier) !== 0 ? 0.2 : 1.0
+                root.dragAngle = Math.max(-36000000, Math.min(36000000, root.dragAngle + delta * fine))
+                const emitted = (mouse.modifiers & Qt.ShiftModifier) !== 0
+                    ? Math.round(root.dragAngle / 15.0) * 15.0
+                    : root.dragAngle
+                root.valueEdited(emitted, false)
             }
-            onReleased: {
+            onReleased: (mouse) => {
                 if (!root.dragging) return
                 root.dragging = false
-                root.valueEdited(root.dragAngle, true)
+                const emitted = (mouse.modifiers & Qt.ShiftModifier) !== 0
+                    ? Math.round(root.dragAngle / 15.0) * 15.0
+                    : root.dragAngle
+                root.valueEdited(emitted, true)
                 root.editFinished()
             }
             onCanceled: {

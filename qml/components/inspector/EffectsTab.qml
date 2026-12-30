@@ -22,6 +22,34 @@ ColumnLayout {
         collapsedIds = next
     }
 
+    function useJogControl(minV, maxV, suffix, centered) {
+        return centered || suffix === "\u00B0" || suffix === "px" || suffix === "x" || suffix === "Hz" || minV < 0 || maxV > 1.01
+    }
+
+    function jogMin(minV, maxV, suffix, centered) {
+        if (suffix === "\u00B0") return -36000000
+        if (suffix === "px") return minV < 0 ? -1000000 : 0
+        if (suffix === "x" || suffix === "Hz") return minV < 0 ? -10000 : 0
+        if (centered) return maxV >= 10 ? -1000000 : -10000
+        return minV < 0 ? -100000 : Math.min(0, minV)
+    }
+
+    function jogMax(minV, maxV, suffix, centered) {
+        if (suffix === "\u00B0") return 36000000
+        if (suffix === "px") return 1000000
+        if (suffix === "x" || suffix === "Hz") return 10000
+        if (centered) return maxV >= 10 ? 1000000 : 10000
+        return Math.max(10000, maxV * 100)
+    }
+
+    function jogUnitPerPx(minV, maxV) {
+        return Math.max(0.001, (maxV - minV) / 220.0)
+    }
+
+    function jogSnap(step, suffix) {
+        return step > 0 ? step : (suffix === "\u00B0" ? 5.0 : 0.0)
+    }
+
     ColumnLayout {
         visible: !effectsTabColumn.isNonVisual
         Layout.fillWidth: true
@@ -222,8 +250,29 @@ ColumnLayout {
                             true)
                     }
 
+                    JogRuler {
+                        visible: !fxItem.p1Toggle && effectsTabColumn.useJogControl(fxItem.p1Min, fxItem.p1Max, fxItem.p1Suffix, fxItem.p1Centered)
+                        Layout.fillWidth: true
+                        enabled: fxItem.enabled
+                        label: fxItem.p1Label
+                        minValue: effectsTabColumn.jogMin(fxItem.p1Min, fxItem.p1Max, fxItem.p1Suffix, fxItem.p1Centered)
+                        maxValue: effectsTabColumn.jogMax(fxItem.p1Min, fxItem.p1Max, fxItem.p1Suffix, fxItem.p1Centered)
+                        unitPerPx: effectsTabColumn.jogUnitPerPx(fxItem.p1Min, fxItem.p1Max)
+                        snapStep: effectsTabColumn.jogSnap(fxItem.p1Step, fxItem.p1Suffix)
+                        value: fxItem.param1
+                        defaultValue: fxItem.p1Default
+                        displayMultiplier: fxItem.p1Mult
+                        decimals: fxItem.p1Decimals
+                        suffix: fxItem.p1Suffix
+                        keyframeProp: fxItem.p1Key
+                        onEditStarted: appController.timelineModel.beginUndoGroup()
+                        onEditFinished: appController.timelineModel.endUndoGroup()
+                        onValueEdited: (v, commit) => appController.setSelectedLayerEffectParams(
+                            fxItem.id, v, fxItem.param2, commit)
+                    }
+
                     AppSlider {
-                        visible: !fxItem.p1Toggle
+                        visible: !fxItem.p1Toggle && !effectsTabColumn.useJogControl(fxItem.p1Min, fxItem.p1Max, fxItem.p1Suffix, fxItem.p1Centered)
                         Layout.fillWidth: true
                         enabled: fxItem.enabled
                         label: fxItem.p1Label
@@ -258,8 +307,29 @@ ColumnLayout {
                             true)
                     }
 
+                    JogRuler {
+                        visible: fxItem.hasP2 && !fxItem.p2Toggle && effectsTabColumn.useJogControl(fxItem.p2Min, fxItem.p2Max, fxItem.p2Suffix, fxItem.p2Centered)
+                        Layout.fillWidth: true
+                        enabled: fxItem.enabled
+                        label: fxItem.p2Label
+                        minValue: effectsTabColumn.jogMin(fxItem.p2Min, fxItem.p2Max, fxItem.p2Suffix, fxItem.p2Centered)
+                        maxValue: effectsTabColumn.jogMax(fxItem.p2Min, fxItem.p2Max, fxItem.p2Suffix, fxItem.p2Centered)
+                        unitPerPx: effectsTabColumn.jogUnitPerPx(fxItem.p2Min, fxItem.p2Max)
+                        snapStep: effectsTabColumn.jogSnap(fxItem.p2Step, fxItem.p2Suffix)
+                        value: fxItem.param2
+                        defaultValue: fxItem.p2Default
+                        displayMultiplier: fxItem.p2Mult
+                        decimals: fxItem.p2Decimals
+                        suffix: fxItem.p2Suffix
+                        keyframeProp: fxItem.p2Key
+                        onEditStarted: appController.timelineModel.beginUndoGroup()
+                        onEditFinished: appController.timelineModel.endUndoGroup()
+                        onValueEdited: (v, commit) => appController.setSelectedLayerEffectParams(
+                            fxItem.id, fxItem.param1, v, commit)
+                    }
+
                     AppSlider {
-                        visible: fxItem.hasP2 && !fxItem.p2Toggle
+                        visible: fxItem.hasP2 && !fxItem.p2Toggle && !effectsTabColumn.useJogControl(fxItem.p2Min, fxItem.p2Max, fxItem.p2Suffix, fxItem.p2Centered)
                         Layout.fillWidth: true
                         enabled: fxItem.enabled
                         label: fxItem.p2Label
@@ -292,8 +362,29 @@ ColumnLayout {
                             fxItem.param3 >= 0.5 ? 0.0 : 1.0, fxItem.param4, fxItem.colorParam, true)
                     }
 
+                    JogRuler {
+                        visible: fxItem.hasP3 && !fxItem.p3Toggle && effectsTabColumn.useJogControl(fxItem.p3Min, fxItem.p3Max, fxItem.p3Suffix, fxItem.p3Centered)
+                        Layout.fillWidth: true
+                        enabled: fxItem.enabled
+                        label: fxItem.p3Label
+                        minValue: effectsTabColumn.jogMin(fxItem.p3Min, fxItem.p3Max, fxItem.p3Suffix, fxItem.p3Centered)
+                        maxValue: effectsTabColumn.jogMax(fxItem.p3Min, fxItem.p3Max, fxItem.p3Suffix, fxItem.p3Centered)
+                        unitPerPx: effectsTabColumn.jogUnitPerPx(fxItem.p3Min, fxItem.p3Max)
+                        snapStep: effectsTabColumn.jogSnap(fxItem.p3Step, fxItem.p3Suffix)
+                        value: fxItem.param3
+                        defaultValue: fxItem.p3Default
+                        displayMultiplier: fxItem.p3Mult
+                        decimals: fxItem.p3Decimals
+                        suffix: fxItem.p3Suffix
+                        keyframeProp: fxItem.p3Key
+                        onEditStarted: appController.timelineModel.beginUndoGroup()
+                        onEditFinished: appController.timelineModel.endUndoGroup()
+                        onValueEdited: (v, commit) => appController.setSelectedLayerEffectParamsEx(
+                            fxItem.id, fxItem.param1, fxItem.param2, v, fxItem.param4, fxItem.colorParam, commit)
+                    }
+
                     AppSlider {
-                        visible: fxItem.hasP3 && !fxItem.p3Toggle
+                        visible: fxItem.hasP3 && !fxItem.p3Toggle && !effectsTabColumn.useJogControl(fxItem.p3Min, fxItem.p3Max, fxItem.p3Suffix, fxItem.p3Centered)
                         Layout.fillWidth: true
                         enabled: fxItem.enabled
                         label: fxItem.p3Label
@@ -326,8 +417,29 @@ ColumnLayout {
                             fxItem.param4 >= 0.5 ? 0.0 : 1.0, fxItem.colorParam, true)
                     }
 
+                    JogRuler {
+                        visible: fxItem.hasP4 && !fxItem.p4Toggle && effectsTabColumn.useJogControl(fxItem.p4Min, fxItem.p4Max, fxItem.p4Suffix, fxItem.p4Centered)
+                        Layout.fillWidth: true
+                        enabled: fxItem.enabled
+                        label: fxItem.p4Label
+                        minValue: effectsTabColumn.jogMin(fxItem.p4Min, fxItem.p4Max, fxItem.p4Suffix, fxItem.p4Centered)
+                        maxValue: effectsTabColumn.jogMax(fxItem.p4Min, fxItem.p4Max, fxItem.p4Suffix, fxItem.p4Centered)
+                        unitPerPx: effectsTabColumn.jogUnitPerPx(fxItem.p4Min, fxItem.p4Max)
+                        snapStep: effectsTabColumn.jogSnap(fxItem.p4Step, fxItem.p4Suffix)
+                        value: fxItem.param4
+                        defaultValue: fxItem.p4Default
+                        displayMultiplier: fxItem.p4Mult
+                        decimals: fxItem.p4Decimals
+                        suffix: fxItem.p4Suffix
+                        keyframeProp: fxItem.p4Key
+                        onEditStarted: appController.timelineModel.beginUndoGroup()
+                        onEditFinished: appController.timelineModel.endUndoGroup()
+                        onValueEdited: (v, commit) => appController.setSelectedLayerEffectParamsEx(
+                            fxItem.id, fxItem.param1, fxItem.param2, fxItem.param3, v, fxItem.colorParam, commit)
+                    }
+
                     AppSlider {
-                        visible: fxItem.hasP4 && !fxItem.p4Toggle
+                        visible: fxItem.hasP4 && !fxItem.p4Toggle && !effectsTabColumn.useJogControl(fxItem.p4Min, fxItem.p4Max, fxItem.p4Suffix, fxItem.p4Centered)
                         Layout.fillWidth: true
                         enabled: fxItem.enabled
                         label: fxItem.p4Label

@@ -119,6 +119,8 @@ class AppController final : public QObject {
     Q_PROPERTY(int selectedClipTrack READ selectedClipTrack NOTIFY selectedClipInfoChanged)
     Q_PROPERTY(bool selectedClipIsAudio READ selectedClipIsAudio NOTIFY selectedClipInfoChanged)
     Q_PROPERTY(bool selectedClipLinked READ selectedClipLinked NOTIFY selectedClipInfoChanged)
+    Q_PROPERTY(int selectedKeyframeClipId READ selectedKeyframeClipId NOTIFY selectedKeyframeChanged)
+    Q_PROPERTY(qint64 selectedKeyframeRelMs READ selectedKeyframeRelMs NOTIFY selectedKeyframeChanged)
     Q_PROPERTY(QString selectedClipStartText READ selectedClipStartText NOTIFY selectedClipInfoChanged)
     Q_PROPERTY(QString selectedClipDurationText READ selectedClipDurationText NOTIFY selectedClipInfoChanged)
     Q_PROPERTY(QString selectedClipName READ selectedClipName NOTIFY selectedClipInfoChanged)
@@ -400,7 +402,7 @@ public:
     QString renderBackendName() const { return renderBackendName_; }
     QString audioBackendName() const { return audioBackendName_; }
 
-    QString appVersion() const { return QStringLiteral("1.0.0-beta"); }
+    QString appVersion() const { return QStringLiteral("1.1.0-beta"); }
     bool hwDecodeEnabled() const { return hwDecodeEnabled_; }
     bool gpuEffectsEnabled() const { return gpuEffectsEnabled_; }
     bool autoSaveEnabled() const { return autoSaveEnabled_; }
@@ -476,7 +478,13 @@ public:
     Q_INVOKABLE void dropExternalUrlsToTimelineAt(const QList<QUrl>& urls, int trackIndex, qint64 startMs);
     Q_INVOKABLE void addAudioPathToTimelineAt(const QString& localPath, int audioTrackIndex, qint64 startMs);
     Q_INVOKABLE void dropExternalUrlsToAudioTrackAt(const QList<QUrl>& urls, int audioTrackIndex, qint64 startMs);
+    int selectedKeyframeClipId() const { return selectedKfClipId_; }
+    qint64 selectedKeyframeRelMs() const { return selectedKfRelMs_; }
     Q_INVOKABLE void unlinkSelectedClip();
+    Q_INVOKABLE void linkSelectedClips();
+    Q_INVOKABLE void toggleLinkSelectedClips();
+    Q_INVOKABLE void selectKeyframe(int clipId, qint64 relMs, int activeGroup = 0);
+    Q_INVOKABLE void clearSelectedKeyframe();
     Q_INVOKABLE void addAudioTrack();
     Q_INVOKABLE void removeAudioTrack(int trackIndex);
     Q_INVOKABLE void toggleAudioTrackMuted(int trackIndex);
@@ -486,6 +494,7 @@ public:
     Q_INVOKABLE void splitAtPlayhead();
     Q_INVOKABLE void splitClipByIdAt(int clipId, qint64 posMs);
     Q_INVOKABLE void setSelectedClipTransform(double scale, double offsetX, double offsetY, double opacity, double volume, bool recordUndo = true);
+    Q_INVOKABLE void setClipVolumeById(int clipId, double volume, bool recordUndo = true);
     Q_INVOKABLE void setSelectedClipFadePcts(double fadeInPct, double fadeOutPct, bool recordUndo = true);
     Q_INVOKABLE int addTextClipAtPlayhead(const QString& initialText = QStringLiteral("Title"));
     Q_INVOKABLE void setSelectedClipText(const QString& textContent, const QString& fontFamily, int fontSize, bool fontBold, const QString& textColor, const QString& outlineColor, int outlineWidth, const QString& bgColor, int textAlign, bool recordUndo = true);
@@ -623,6 +632,7 @@ signals:
     void editToolChanged();
     void mediaBinChanged();
     void selectedClipInfoChanged();
+    void selectedKeyframeChanged();
     void playbackChanged();
     void waveformRevisionChanged();
     void availableFontsChanged();
@@ -652,10 +662,18 @@ private:
         std::vector<cernia::media::LayerEffect> effects;
         cernia::media::LayerStyleSpec style;
         double styleScaleFactor = 1.0;
+        double expandX = 1.0;
+        double expandY = 1.0;
+        double contentAspect = 0.0;
         double previewScale = 1.0;
         double timeSec = -1.0;
         QImage image;
         uint64_t outFrameId = 0;
+        uint64_t mbSrcFrameId = 0;
+        qint64 mbPosMs = -1;
+        double mbScale = 1.0;
+        QImage mbImage;
+        uint64_t mbOutFrameId = 0;
     };
 
     cernia::media::FrameDecoder& ensureClipDecoder(int key);
@@ -735,6 +753,9 @@ private:
     int selectedBinIndex_ = -1;
     std::vector<int> selectedBinIndices_;
     int binSelectionAnchor_ = -1;
+    int selectedKfClipId_ = -1;
+    qint64 selectedKfRelMs_ = -1;
+    int selectedKfGroup_ = 0;
     ThumbnailImageProvider* thumbnailProvider_ = nullptr;
     FilmstripImageProvider* filmstripProvider_ = nullptr;
     int filmstripRevision_ = 0;

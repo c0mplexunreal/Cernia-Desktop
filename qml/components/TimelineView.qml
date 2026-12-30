@@ -181,6 +181,46 @@ Rectangle {
         filmstripDebounce.restart()
     }
 
+    function zoomAroundPlayhead(factor) {
+        const playheadViewX = (root.positionMs / 1000.0) * root.pixelsPerSecond - timelineFlick.contentX
+        if (playheadViewX >= 0 && playheadViewX <= timelineFlick.width) {
+            root.zoomByFactor(factor, playheadViewX)
+        } else {
+            const newPps = clampPps(root.pixelsPerSecond * factor)
+            root.pixelsPerSecond = newPps
+            const maxScroll = Math.max(0, canvasWidth - timelineFlick.width)
+            const centered = (root.positionMs / 1000.0) * newPps - timelineFlick.width * 0.5
+            timelineFlick.contentX = Math.max(0, Math.min(maxScroll, centered))
+            rulerCanvas.requestPaint()
+            filmstripDebounce.restart()
+        }
+    }
+
+    function snapKeyframeRelMs(clipStartMs, clipDurationMs, desiredRelMs) {
+        const clamped = Math.max(0, Math.min(clipDurationMs, desiredRelMs))
+        if (!root.snapEnabled) return { snappedMs: clamped, guideMs: -1 }
+        const thresholdMs = Math.max(25, Math.round((12.0 / Math.max(root.minPps, root.pixelsPerSecond)) * 1000.0))
+        const candidates = [0, clipDurationMs, root.positionMs - clipStartMs]
+        const markers = appController.timelineModel.markers
+        for (let i = 0; i < markers.length; ++i) {
+            candidates.push(markers[i].timeMs - clipStartMs)
+        }
+        let bestDist = thresholdMs + 1
+        let bestMs = clamped
+        let guide = -1
+        for (let i = 0; i < candidates.length; ++i) {
+            const cand = candidates[i]
+            if (cand < 0 || cand > clipDurationMs) continue
+            const d = Math.abs(clamped - cand)
+            if (d <= thresholdMs && d < bestDist) {
+                bestDist = d
+                bestMs = Math.round(cand)
+                guide = clipStartMs + bestMs
+            }
+        }
+        return { snappedMs: bestMs, guideMs: guide }
+    }
+
     function layerAccentColor(isAudio, isNull, isCamera, isText, isShape, sourcePath, maskMode) {
         if (maskMode && maskMode !== "none") return Theme.layerColorMask
         if (isCamera) return Theme.layerColorCamera
@@ -265,7 +305,9 @@ Rectangle {
     function openClipContext(clipId) {
         appController.setActivePane("timeline")
         appController.setPreviewMode("program")
-        appController.timelineModel.setSelectedClipId(clipId)
+        if (!appController.timelineModel.isClipSelected(clipId)) {
+            appController.timelineModel.setSelectedClipId(clipId)
+        }
         clipContextMenu.targetClipId = clipId
         clipContextMenu.popup()
     }
@@ -513,7 +555,7 @@ Rectangle {
                 iconSize: 13
                 variant: "ghost"
                 tooltipText: "Zoom Out Timeline"
-                onClicked: root.zoomByFactor(1.0 / 1.35, timelineFlick.width * 0.5)
+                onClicked: root.zoomAroundPlayhead(1.0 / 1.35)
             }
 
             AppButton {
@@ -523,7 +565,7 @@ Rectangle {
                 iconSize: 13
                 variant: "ghost"
                 tooltipText: "Zoom In Timeline"
-                onClicked: root.zoomByFactor(1.35, timelineFlick.width * 0.5)
+                onClicked: root.zoomAroundPlayhead(1.35)
             }
 
             Rectangle {
@@ -697,7 +739,7 @@ Rectangle {
             onTriggered: appController.groupSelectedLayers(false)
         }
         MenuItem {
-            text: "Group & Mask Selected"
+            text: "Group && Mask Selected"
             visible: appController.timelineModel.selectedClipCount >= 2
             height: visible ? 28 : 0
             onTriggered: appController.groupSelectedLayers(true)
@@ -765,7 +807,13 @@ Rectangle {
             onTriggered: appController.setLayerLocked(clipContextMenu.targetClipId, !clipContextMenu.ctxLocked)
         }
         MenuItem {
-            text: "Unlink"
+            text: "Link (Ctrl+L)"
+            visible: appController.timelineModel.selectedClipCount >= 2 && !clipContextMenu.ctxLinked
+            height: visible ? 28 : 0
+            onTriggered: appController.linkSelectedClips()
+        }
+        MenuItem {
+            text: "Unlink (Ctrl+L)"
             visible: clipContextMenu.ctxLinked
             height: visible ? 28 : 0
             onTriggered: appController.timelineModel.unlinkClip(clipContextMenu.targetClipId)
@@ -835,6 +883,7 @@ Rectangle {
                         Rectangle {
                             id: gutterRow
                             required property int clipId
+                            required property int trackIndex
                             required property string sourcePath
                             required property string fileName
                             required property bool isAudio
@@ -846,12 +895,24 @@ Rectangle {
                             required property string maskMode
                             required property int groupId
                             required property bool groupMask
+                            required property int effectCount
                             required property bool layerVisible
                             required property bool layerLocked
                             required property bool layerMuted
 
                             readonly property int visualRow: Math.max(0, root.layerOrderIds.indexOf(clipId))
                             readonly property color typeAccent: root.layerAccentColor(isAudio, isNull, isCamera, isText, isShape, sourcePath, maskMode)
+                            readonly property bool isImageFile: {
+                                const p = (sourcePath || "").toLowerCase()
+                                return p.endsWith(".png") || p.endsWith(".jpg") || p.endsWith(".jpeg") || p.endsWith(".webp") || p.endsWith(".bmp")
+                            }
+                            readonly property string trackBadge: isAudio
+                                ? ("A" + (trackIndex + 1))
+                                : (isCamera ? "CAM"
+                                    : (isNull ? "NUL"
+                                        : (isText ? "TXT"
+                                            : (isShape ? "SHP"
+                                                : (isImageFile ? "IMG" : ("V" + (trackIndex + 1)))))))
                             readonly property bool rowDimmed: isAudio ? layerMuted : !layerVisible
                             readonly property bool isSelected: appController.timelineModel.selectedClipIds.indexOf(clipId) >= 0
 
@@ -1009,6 +1070,45 @@ Rectangle {
                                         font.pixelSize: 9
                                         font.weight: Font.Bold
                                         color: Theme.warnText
+                                    }
+                                }
+
+                                Rectangle {
+                                    Layout.preferredWidth: trackBadgeLabel.implicitWidth + 6
+                                    Layout.preferredHeight: 15
+                                    radius: 3
+                                    color: Theme.bgRecessed
+                                    border.width: 1
+                                    border.color: gutterRow.rowDimmed ? Theme.borderSubtle : gutterRow.typeAccent
+
+                                    Text {
+                                        id: trackBadgeLabel
+                                        anchors.centerIn: parent
+                                        text: gutterRow.trackBadge
+                                        font.family: Theme.fontMono
+                                        font.pixelSize: 8
+                                        font.weight: Font.Bold
+                                        color: gutterRow.rowDimmed ? Theme.textDisabled : gutterRow.typeAccent
+                                    }
+                                }
+
+                                Rectangle {
+                                    visible: gutterRow.effectCount > 0
+                                    Layout.preferredWidth: fxBadgeLabel.implicitWidth + 6
+                                    Layout.preferredHeight: 15
+                                    radius: 3
+                                    color: Theme.accentSoft
+                                    border.width: 1
+                                    border.color: Theme.borderSubtle
+
+                                    Text {
+                                        id: fxBadgeLabel
+                                        anchors.centerIn: parent
+                                        text: "FX" + gutterRow.effectCount
+                                        font.family: Theme.fontMono
+                                        font.pixelSize: 8
+                                        font.weight: Font.Bold
+                                        color: Theme.accentText
                                     }
                                 }
 
@@ -1174,15 +1274,21 @@ Rectangle {
                     if (root.clipCount === 0 || root.totalDurationMs <= 0) return
                     appController.setActivePane("timeline")
                     appController.setPreviewMode("program")
+                    appController.clearSelectedKeyframe()
                     const timelineX = timelineFlick.contentX + viewX
-                    const ms = Math.max(0, Math.min(root.totalDurationMs, (timelineX / root.pixelsPerSecond) * 1000.0))
-                    appController.seekToMs(Math.round(ms))
+                    const rawMs = Math.max(0, Math.min(root.totalDurationMs, (timelineX / root.pixelsPerSecond) * 1000.0))
+                    const thresholdMs = Math.max(25, Math.round((10.0 / Math.max(root.minPps, root.pixelsPerSecond)) * 1000.0))
+                    const snap = root.snapIfEnabled(Math.round(rawMs), 0, thresholdMs, -1)
+                    root.snapGuideMs = snap.snapped ? snap.guideMs : -1
+                    appController.seekToMs(Math.max(0, Math.min(root.totalDurationMs, snap.snappedMs)))
                 }
 
                 onPressed: (mouse) => scrubAt(mouse.x)
                 onPositionChanged: (mouse) => {
                     if (pressed) scrubAt(mouse.x)
                 }
+                onReleased: root.snapGuideMs = -1
+                onCanceled: root.snapGuideMs = -1
 
                 ToolTip.visible: pressed && root.clipCount > 0
                 ToolTip.text: appController.formatTimecode(root.positionMs)
@@ -1278,8 +1384,9 @@ Rectangle {
                     const dy = event.angleDelta.y
                     const dx = event.angleDelta.x
                     if ((event.modifiers & Qt.ControlModifier) || (event.modifiers & Qt.AltModifier)) {
-                        const localX = event.point.position.x - timelineFlick.contentX
-                        root.zoomByFactor(dy > 0 ? 1.18 : (1.0 / 1.18), Math.max(0, localX))
+                        const localX = Math.max(0, Math.min(timelineFlick.width, event.x - timelineFlick.contentX))
+                        const steps = dy / 120.0
+                        root.zoomByFactor(Math.pow(1.18, steps), localX)
                         event.accepted = true
                     } else if ((event.modifiers & Qt.ShiftModifier) || Math.abs(dx) > Math.abs(dy)) {
                         const delta = Math.abs(dx) > 0 ? -dx : -dy
@@ -1448,6 +1555,11 @@ Rectangle {
                         required property var keyframeEntries
                         required property string maskMode
 
+                        readonly property bool isImageMedia: {
+                            const p = (sourcePath || "").toLowerCase()
+                            return p.endsWith(".png") || p.endsWith(".jpg") || p.endsWith(".jpeg") || p.endsWith(".webp") || p.endsWith(".bmp")
+                        }
+                        readonly property bool hasVolumeControl: !isText && !isShape && !isNull && !isCamera && !isImageMedia && !missing && width >= 36
                         readonly property bool isSelected: appController.timelineModel.selectedClipIds.indexOf(clipId) >= 0
                         readonly property color tAccent: missing
                             ? Theme.warn
@@ -1665,11 +1777,11 @@ Rectangle {
                                 }
 
                                 Text {
-                                    visible: clipBlock.isAudio && Math.abs(clipBlock.volume - 1.0) > 0.005 && clipBlock.width >= 86
+                                    visible: clipBlock.hasVolumeControl && Math.abs(clipBlock.volume - 1.0) > 0.005 && clipBlock.width >= 82
                                     text: Math.round(clipBlock.volume * 100) + "%"
                                     font.family: Theme.fontMono
                                     font.pixelSize: 9
-                                    color: Theme.textSecondary
+                                    color: clipBlock.volume > 1.01 ? Theme.warnText : Theme.textSecondary
                                 }
 
                                 Text {
@@ -1706,6 +1818,63 @@ Rectangle {
                             width: 3
                             color: clipBlock.tAccent
                             z: 3
+                        }
+
+                        Rectangle {
+                            id: volumeGainArea
+                            visible: clipBlock.hasVolumeControl && !clipBlock.layerLocked && root.editTool === "select"
+                            readonly property real topY: (clipBlock.isAudio ? 16 : 18) + 2
+                            readonly property real botY: clipBlock.height - 4
+                            readonly property real spanY: Math.max(8, botY - topY)
+                            readonly property real lineY: botY - (Math.max(0, Math.min(2.0, clipBlock.volume)) / 2.0) * spanY
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.leftMargin: 8
+                            anchors.rightMargin: 8
+                            y: Math.max(topY - 4, Math.min(botY - 4, lineY - 4))
+                            height: 9
+                            color: "transparent"
+                            z: 7
+
+                            Rectangle {
+                                anchors.left: parent.left
+                                anchors.right: parent.right
+                                anchors.verticalCenter: parent.verticalCenter
+                                height: volDrag.containsMouse || volDrag.pressed ? 2 : 1
+                                radius: 1
+                                color: volDrag.containsMouse || volDrag.pressed
+                                    ? (clipBlock.volume > 1.01 ? Theme.warn : Theme.accentText)
+                                    : (Math.abs(clipBlock.volume - 1.0) > 0.01 ? Theme.accentBorder : "#66e4e4e7")
+                                opacity: volDrag.containsMouse || volDrag.pressed || Math.abs(clipBlock.volume - 1.0) > 0.01 ? 0.95 : 0.45
+                            }
+
+                            MouseArea {
+                                id: volDrag
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                preventStealing: true
+                                cursorShape: Qt.SizeVerCursor
+                                onPressed: (mouse) => {
+                                    appController.setActivePane("timeline")
+                                    appController.timelineModel.setSelectedClipId(clipBlock.clipId)
+                                    appController.timelineModel.beginUndoGroup()
+                                    mouse.accepted = true
+                                }
+                                onPositionChanged: (mouse) => {
+                                    if (!pressed) return
+                                    const ptY = volDrag.mapToItem(clipBlock, 0, mouse.y).y
+                                    const norm = Math.max(0.0, Math.min(1.0, (volumeGainArea.botY - ptY) / volumeGainArea.spanY))
+                                    let nextVol = norm * 2.0
+                                    if (Math.abs(nextVol - 1.0) <= 0.04) nextVol = 1.0
+                                    appController.setClipVolumeById(clipBlock.clipId, nextVol, false)
+                                }
+                                onDoubleClicked: appController.setClipVolumeById(clipBlock.clipId, 1.0, true)
+                                onReleased: appController.timelineModel.endUndoGroup()
+                                onCanceled: appController.timelineModel.endUndoGroup()
+
+                                ToolTip.visible: containsMouse || pressed
+                                ToolTip.text: "Volume: " + Math.round(clipBlock.volume * 100) + "% (double-click to reset)"
+                            }
                         }
 
                         Rectangle {
@@ -1753,8 +1922,9 @@ Rectangle {
                                 property bool moved: false
                                 readonly property bool inActiveModule: clipBlock.isSelected && (root.activeTabIndex === 0 ||
                                     (kfEntry.groups && kfEntry.groups.indexOf(root.activeTabIndex) >= 0))
-                                readonly property bool isFocusedKf: inActiveModule &&
-                                    Math.abs((clipBlock.startMs + kfEntry.timeMs) - root.positionMs) <= 20
+                                readonly property bool isFocusedKf: (appController.selectedKeyframeClipId === clipBlock.clipId &&
+                                    Math.abs(appController.selectedKeyframeRelMs - kfEntry.timeMs) <= 15) ||
+                                    (inActiveModule && Math.abs((clipBlock.startMs + kfEntry.timeMs) - root.positionMs) <= 20)
                                 width: 22
                                 height: 22
                                 x: ((kfEntry.timeMs + dragDeltaMs) / 1000.0) * root.pixelsPerSecond - 11
@@ -1815,6 +1985,7 @@ Rectangle {
                                         onPressed: (mouse) => {
                                             appController.setActivePane("timeline")
                                             appController.timelineModel.setSelectedClipId(clipBlock.clipId)
+                                            appController.selectKeyframe(clipBlock.clipId, kfWrap.kfEntry.timeMs, root.activeTabIndex > 0 ? root.activeTabIndex : 0)
                                             pressSceneX = mapToItem(lanesArea, mouse.x, 0).x
                                             kfWrap.dragDeltaMs = 0
                                             kfWrap.moved = false
@@ -1824,7 +1995,10 @@ Rectangle {
                                             const dx = mapToItem(lanesArea, mouse.x, 0).x - pressSceneX
                                             if (Math.abs(dx) < 3) return
                                             kfWrap.moved = true
-                                            kfWrap.dragDeltaMs = (dx / root.pixelsPerSecond) * 1000.0
+                                            const desiredRelMs = kfWrap.kfEntry.timeMs + (dx / root.pixelsPerSecond) * 1000.0
+                                            const snap = root.snapKeyframeRelMs(clipBlock.startMs, clipBlock.durationMs, desiredRelMs)
+                                            kfWrap.dragDeltaMs = snap.snappedMs - kfWrap.kfEntry.timeMs
+                                            root.snapGuideMs = snap.guideMs
                                         }
                                         onClicked: {
                                             if (!kfWrap.moved)
@@ -1832,13 +2006,16 @@ Rectangle {
                                         }
                                         onReleased: {
                                             if (kfWrap.moved) {
-                                                const newRelMs = Math.round(kfWrap.kfEntry.timeMs + kfWrap.dragDeltaMs)
-                                                appController.moveLayerKeyframeTime(clipBlock.clipId, kfWrap.kfEntry.timeMs, Math.max(0, newRelMs))
+                                                const newRelMs = Math.max(0, Math.round(kfWrap.kfEntry.timeMs + kfWrap.dragDeltaMs))
+                                                appController.moveLayerKeyframeTime(clipBlock.clipId, kfWrap.kfEntry.timeMs, newRelMs)
+                                                appController.selectKeyframe(clipBlock.clipId, newRelMs, root.activeTabIndex > 0 ? root.activeTabIndex : 0)
                                             }
                                             kfWrap.dragDeltaMs = 0
+                                            root.snapGuideMs = -1
                                         }
                                         onCanceled: {
                                             kfWrap.dragDeltaMs = 0
+                                            root.snapGuideMs = -1
                                         }
                                     }
                                 }
@@ -1869,6 +2046,7 @@ Rectangle {
                                 }
                                 appController.setActivePane("timeline")
                                 appController.setPreviewMode("program")
+                                appController.clearSelectedKeyframe()
                                 if (root.editTool === "razor") {
                                     const cutMs = Math.round(clipBlock.startMs + (mouse.x / root.pixelsPerSecond) * 1000.0)
                                     root.razorHoverMs = -1
@@ -1907,7 +2085,7 @@ Rectangle {
                                 }
                                 if (clipBlock.isDragging) {
                                     const rawStartMs = Math.max(0, Math.round(((clipBlock.baseX + dx) / root.pixelsPerSecond) * 1000.0))
-                                    const thresholdMs = Math.max(30, Math.round((9.0 / root.pixelsPerSecond) * 1000.0))
+                                    const thresholdMs = Math.max(30, Math.round((14.0 / root.pixelsPerSecond) * 1000.0))
                                     const snap = root.snapIfEnabled(rawStartMs, clipBlock.durationMs, thresholdMs, clipBlock.clipId)
                                     const snappedX = (snap.snappedMs / 1000.0) * root.pixelsPerSecond
                                     clipBlock.dragOffsetX = snappedX - clipBlock.baseX
@@ -1976,7 +2154,7 @@ Rectangle {
                                 if (!pressed) return
                                 const curX = leftTrim.mapToItem(lanesArea, mouse.x, 0).x
                                 const rawStartMs = Math.max(0, Math.round(origStartMs + ((curX - startSceneX) / root.pixelsPerSecond) * 1000.0))
-                                const thresholdMs = Math.max(30, Math.round((8.0 / root.pixelsPerSecond) * 1000.0))
+                                const thresholdMs = Math.max(30, Math.round((12.0 / root.pixelsPerSecond) * 1000.0))
                                 const snap = root.snapIfEnabled(rawStartMs, 0, thresholdMs, clipBlock.clipId)
                                 root.snapGuideMs = snap.snapped ? snap.guideMs : -1
                                 appController.trimLayerLeft(clipBlock.clipId, snap.snappedMs)
@@ -2015,7 +2193,7 @@ Rectangle {
                                 if (!pressed) return
                                 const curX = rightTrim.mapToItem(lanesArea, mouse.x, 0).x
                                 const rawEndMs = Math.max(0, Math.round(origEndMs + ((curX - startSceneX) / root.pixelsPerSecond) * 1000.0))
-                                const thresholdMs = Math.max(30, Math.round((8.0 / root.pixelsPerSecond) * 1000.0))
+                                const thresholdMs = Math.max(30, Math.round((12.0 / root.pixelsPerSecond) * 1000.0))
                                 const snap = root.snapIfEnabled(rawEndMs, 0, thresholdMs, clipBlock.clipId)
                                 root.snapGuideMs = snap.snapped ? snap.guideMs : -1
                                 appController.trimLayerRight(clipBlock.clipId, snap.snappedMs)

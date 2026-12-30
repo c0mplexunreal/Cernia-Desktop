@@ -30,7 +30,6 @@ ColumnLayout {
         leadingTooltip: "0.05x Slowest"
         trailingIcon: "qrc:/qt/qml/Cernia/resources/icons/ic_rabbit.svg"
         trailingTooltip: "4.00x Fastest"
-        keyframeProp: "speed"
         from: 0.05
         to: 4.0
         stepSize: 0.05

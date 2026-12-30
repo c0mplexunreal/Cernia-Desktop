@@ -24,7 +24,12 @@ ApplicationWindow {
     property bool timelineMaximized: false
     property int prevWindowVisibility: Window.Windowed
     property int leftTabIndex: 0
+    property bool leftPanelVisible: true
     property bool inspectorVisible: false
+    property bool timelineVisible: true
+    property bool panelsSwapped: false
+    property bool timelineOnTop: false
+    property var customWorkspaces: []
     property real previewZoom: 1.0
     property int previewZoomStep: 0
     property bool showPreviewGrid: false
@@ -65,6 +70,16 @@ ApplicationWindow {
     }
     onVisibilityChanged: layoutSaveTimer.restart()
     onInspectorVisibleChanged: layoutSaveTimer.restart()
+    onLeftPanelVisibleChanged: layoutSaveTimer.restart()
+    onTimelineVisibleChanged: layoutSaveTimer.restart()
+    onPanelsSwappedChanged: {
+        if (window.layoutRestored) window.applyWorkspaceOrder()
+        layoutSaveTimer.restart()
+    }
+    onTimelineOnTopChanged: {
+        if (window.layoutRestored) window.applyWorkspaceOrder()
+        layoutSaveTimer.restart()
+    }
     onTimelineExpandedChanged: layoutSaveTimer.restart()
     onTimelineMaximizedChanged: layoutSaveTimer.restart()
     onLeftTabIndexChanged: layoutSaveTimer.restart()
@@ -111,8 +126,13 @@ ApplicationWindow {
             windowHeight: window.savedWindowH,
             windowMaximized: window.visibility === Window.Maximized,
             leftPanelWidth: Math.round(window.savedLeftPanelWidth),
+            leftPanelVisible: window.leftPanelVisible,
             inspectorVisible: window.inspectorVisible,
             inspectorWidth: Math.round(window.savedInspectorWidth),
+            timelineVisible: window.timelineVisible,
+            panelsSwapped: window.panelsSwapped,
+            timelineOnTop: window.timelineOnTop,
+            customWorkspaces: JSON.stringify(window.customWorkspaces),
             timelineExpanded: window.timelineExpanded,
             timelineMaximized: window.timelineMaximized,
             timelineHeight: Math.round(window.savedTimelineHeight),
@@ -120,6 +140,106 @@ ApplicationWindow {
             previewQuality: appController.previewQuality
         })
     }
+
+    function moveSplitChildTo(split, targetItem, targetIndex) {
+        if (!split || !targetItem) return
+        for (let i = 0; i < split.count; ++i) {
+            if (split.itemAt(i) === targetItem) {
+                if (i !== targetIndex) split.moveItem(i, targetIndex)
+                return
+            }
+        }
+    }
+
+    function applyWorkspaceOrder() {
+        if (window.panelsSwapped) {
+            window.moveSplitChildTo(topHSplit, inspector, 0)
+            window.moveSplitChildTo(topHSplit, previewColumn, 1)
+            window.moveSplitChildTo(topHSplit, leftPanel, 2)
+        } else {
+            window.moveSplitChildTo(topHSplit, leftPanel, 0)
+            window.moveSplitChildTo(topHSplit, previewColumn, 1)
+            window.moveSplitChildTo(topHSplit, inspector, 2)
+        }
+        if (window.timelineOnTop) {
+            window.moveSplitChildTo(mainVSplit, timelinePane, 0)
+            window.moveSplitChildTo(mainVSplit, topHSplit, 1)
+        } else {
+            window.moveSplitChildTo(mainVSplit, topHSplit, 0)
+            window.moveSplitChildTo(mainVSplit, timelinePane, 1)
+        }
+    }
+
+    function currentWorkspaceSnapshot(presetName) {
+        return {
+            name: presetName,
+            leftPanelVisible: window.leftPanelVisible,
+            leftPanelWidth: Math.round(window.savedLeftPanelWidth),
+            inspectorVisible: window.inspectorVisible,
+            inspectorWidth: Math.round(window.savedInspectorWidth),
+            timelineVisible: window.timelineVisible,
+            timelineExpanded: window.timelineExpanded,
+            timelineMaximized: window.timelineMaximized,
+            timelineHeight: Math.round(window.savedTimelineHeight),
+            panelsSwapped: window.panelsSwapped,
+            timelineOnTop: window.timelineOnTop,
+            leftTabIndex: window.leftTabIndex
+        }
+    }
+
+    function applyWorkspacePreset(preset) {
+        if (!preset) return
+        window.leftPanelVisible = preset.leftPanelVisible !== undefined ? preset.leftPanelVisible : true
+        if (preset.leftPanelWidth !== undefined) {
+            window.savedLeftPanelWidth = preset.leftPanelWidth
+            leftPanel.SplitView.preferredWidth = preset.leftPanelWidth
+        }
+        window.inspectorVisible = preset.inspectorVisible !== undefined ? preset.inspectorVisible : false
+        if (preset.inspectorWidth !== undefined) {
+            window.savedInspectorWidth = preset.inspectorWidth
+            inspector.SplitView.preferredWidth = preset.inspectorWidth
+        }
+        window.timelineVisible = preset.timelineVisible !== undefined ? preset.timelineVisible : true
+        window.timelineExpanded = preset.timelineExpanded !== undefined ? preset.timelineExpanded : true
+        window.timelineMaximized = preset.timelineMaximized !== undefined ? preset.timelineMaximized : false
+        if (preset.timelineHeight !== undefined) {
+            window.savedTimelineHeight = preset.timelineHeight
+        }
+        window.panelsSwapped = preset.panelsSwapped === true
+        window.timelineOnTop = preset.timelineOnTop === true
+        if (preset.leftTabIndex !== undefined) {
+            window.leftTabIndex = Math.max(0, Math.min(7, preset.leftTabIndex))
+        }
+        window.applyWorkspaceOrder()
+        window.applyTimelinePaneHeight()
+        window.saveCurrentWorkspaceLayout()
+    }
+
+    function saveCustomWorkspace(rawName) {
+        const name = (rawName || "").trim()
+        if (name.length === 0) return
+        const next = window.customWorkspaces.filter(p => p.name !== name)
+        next.push(window.currentWorkspaceSnapshot(name))
+        window.customWorkspaces = next
+        window.saveCurrentWorkspaceLayout()
+    }
+
+    function deleteCustomWorkspace(idx) {
+        const next = window.customWorkspaces.slice()
+        if (idx < 0 || idx >= next.length) return
+        next.splice(idx, 1)
+        window.customWorkspaces = next
+        window.saveCurrentWorkspaceLayout()
+    }
+
+    readonly property var builtinWorkspaces: [
+        { name: "Default", leftPanelVisible: true, leftPanelWidth: Theme.leftPanelWidth, inspectorVisible: false, inspectorWidth: Theme.inspectorWidth, timelineVisible: true, timelineExpanded: true, timelineMaximized: false, timelineHeight: Theme.timelineHeight, panelsSwapped: false, timelineOnTop: false },
+        { name: "Editing", leftPanelVisible: true, leftPanelWidth: 420, inspectorVisible: true, inspectorWidth: 260, timelineVisible: true, timelineExpanded: true, timelineMaximized: false, timelineHeight: 340, panelsSwapped: false, timelineOnTop: false },
+        { name: "Motion", leftPanelVisible: true, leftPanelWidth: 400, inspectorVisible: false, inspectorWidth: Theme.inspectorWidth, timelineVisible: true, timelineExpanded: true, timelineMaximized: false, timelineHeight: 280, panelsSwapped: false, timelineOnTop: false, leftTabIndex: 4 },
+        { name: "Preview Focus", leftPanelVisible: false, inspectorVisible: false, timelineVisible: false, panelsSwapped: false, timelineOnTop: false },
+        { name: "Left-Handed", leftPanelVisible: true, leftPanelWidth: 380, inspectorVisible: false, inspectorWidth: Theme.inspectorWidth, timelineVisible: true, timelineExpanded: true, timelineMaximized: false, timelineHeight: 260, panelsSwapped: true, timelineOnTop: false },
+        { name: "Timeline Top", leftPanelVisible: true, leftPanelWidth: 380, inspectorVisible: false, inspectorWidth: Theme.inspectorWidth, timelineVisible: true, timelineExpanded: true, timelineMaximized: false, timelineHeight: 260, panelsSwapped: false, timelineOnTop: true }
+    ]
 
     function toggleTimelineExpanded() {
         window.timelineExpanded = !window.timelineExpanded
@@ -186,14 +306,25 @@ ApplicationWindow {
             window.visibility = lay.windowMaximized ? Window.Maximized : Window.Windowed
             window.savedLeftPanelWidth = lay.leftPanelWidth
             leftPanel.SplitView.preferredWidth = lay.leftPanelWidth
+            window.leftPanelVisible = lay.leftPanelVisible !== undefined ? lay.leftPanelVisible : true
             window.inspectorVisible = lay.inspectorVisible
             window.savedInspectorWidth = lay.inspectorWidth
             inspector.SplitView.preferredWidth = lay.inspectorWidth
+            window.timelineVisible = lay.timelineVisible !== undefined ? lay.timelineVisible : true
+            window.panelsSwapped = lay.panelsSwapped === true
+            window.timelineOnTop = lay.timelineOnTop === true
+            try {
+                const parsed = JSON.parse(lay.customWorkspaces || "[]")
+                if (Array.isArray(parsed)) window.customWorkspaces = parsed
+            } catch (e) {
+                window.customWorkspaces = []
+            }
             window.timelineExpanded = lay.timelineExpanded
             window.timelineMaximized = lay.timelineMaximized
             window.savedTimelineHeight = lay.timelineHeight
             window.leftTabIndex = Math.max(0, Math.min(7, lay.leftTabIndex))
             appController.setPreviewQuality(lay.previewQuality || "full")
+            window.applyWorkspaceOrder()
             window.applyTimelinePaneHeight()
         }
         window.layoutRestored = true
@@ -220,7 +351,7 @@ ApplicationWindow {
     Shortcut { sequence: "Down"; context: Qt.ApplicationShortcut; enabled: window.editorActive && appController.timelineModel.count > 0 && !window.exportDialogOpen; onActivated: appController.jumpToNextClipEdge() }
     Shortcut { sequence: "S"; context: Qt.ApplicationShortcut; enabled: window.editorActive && appController.timelineModel.count > 0 && !window.exportDialogOpen; onActivated: appController.splitAtPlayhead() }
     Shortcut { sequence: "Ctrl+K"; context: Qt.ApplicationShortcut; enabled: window.editorActive && appController.timelineModel.count > 0 && !window.exportDialogOpen; onActivated: appController.splitAtPlayhead() }
-    Shortcut { sequence: "Ctrl+L"; context: Qt.ApplicationShortcut; enabled: window.editorActive && appController.selectedClipLinked && !window.exportDialogOpen; onActivated: appController.unlinkSelectedClip() }
+    Shortcut { sequence: "Ctrl+L"; context: Qt.ApplicationShortcut; enabled: window.editorActive && (appController.selectedClipLinked || appController.timelineModel.selectedClipCount >= 2) && !window.exportDialogOpen; onActivated: appController.toggleLinkSelectedClips() }
     Shortcut { sequence: "Ctrl+Z"; context: Qt.ApplicationShortcut; enabled: window.editorActive && appController.timelineModel.canUndo && !window.exportDialogOpen; onActivated: appController.undo() }
     Shortcut { sequence: "Ctrl+Shift+Z"; context: Qt.ApplicationShortcut; enabled: window.editorActive && appController.timelineModel.canRedo && !window.exportDialogOpen; onActivated: appController.redo() }
     Shortcut { sequence: "Ctrl+Y"; context: Qt.ApplicationShortcut; enabled: window.editorActive && appController.timelineModel.canRedo && !window.exportDialogOpen; onActivated: appController.redo() }
@@ -580,6 +711,225 @@ ApplicationWindow {
                 }
 
                 AppButton {
+                    id: workspaceBtn
+                    implicitHeight: 28
+                    leftPadding: 10
+                    rightPadding: 10
+                    text: "Workspace"
+                    variant: "ghost"
+                    activeTone: workspacePopup.opened ? "accent" : ""
+                    tooltipText: "Customize Workspace Layout"
+                    onClicked: workspacePopup.opened ? workspacePopup.close() : workspacePopup.open()
+
+                    Popup {
+                        id: workspacePopup
+                        x: workspaceBtn.width - width
+                        y: workspaceBtn.height + 6
+                        width: 268
+                        padding: Theme.spaceMd
+                        focus: true
+                        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+
+                        background: Rectangle {
+                            color: Theme.bgPopover
+                            radius: Theme.radiusMd
+                            border.width: 1
+                            border.color: Theme.borderStrong
+                        }
+
+                        contentItem: ColumnLayout {
+                            spacing: Theme.spaceSm
+
+                            Text {
+                                text: "PANELS"
+                                font.family: Theme.fontSans
+                                font.pixelSize: Theme.fontSizeXs
+                                font.weight: Font.DemiBold
+                                font.letterSpacing: 0.6
+                                color: Theme.accentText
+                            }
+
+                            GridLayout {
+                                Layout.fillWidth: true
+                                columns: 2
+                                columnSpacing: 6
+                                rowSpacing: 6
+
+                                AppButton {
+                                    Layout.fillWidth: true
+                                    implicitHeight: 26
+                                    text: (window.leftPanelVisible ? "\u2713 " : "") + "Tools Panel"
+                                    variant: "secondary"
+                                    activeTone: window.leftPanelVisible ? "accent" : ""
+                                    onClicked: window.leftPanelVisible = !window.leftPanelVisible
+                                }
+                                AppButton {
+                                    Layout.fillWidth: true
+                                    implicitHeight: 26
+                                    text: (window.inspectorVisible ? "\u2713 " : "") + "Inspector"
+                                    variant: "secondary"
+                                    activeTone: window.inspectorVisible ? "accent" : ""
+                                    onClicked: window.toggleInspector()
+                                }
+                                AppButton {
+                                    Layout.fillWidth: true
+                                    implicitHeight: 26
+                                    text: (window.timelineVisible ? "\u2713 " : "") + "Timeline"
+                                    variant: "secondary"
+                                    activeTone: window.timelineVisible ? "accent" : ""
+                                    onClicked: window.timelineVisible = !window.timelineVisible
+                                }
+                                AppButton {
+                                    Layout.fillWidth: true
+                                    implicitHeight: 26
+                                    text: (window.showPreviewOverlay ? "\u2713 " : "") + "Overlay"
+                                    variant: "secondary"
+                                    activeTone: window.showPreviewOverlay ? "accent" : ""
+                                    onClicked: window.showPreviewOverlay = !window.showPreviewOverlay
+                                }
+                                AppButton {
+                                    Layout.fillWidth: true
+                                    implicitHeight: 26
+                                    text: window.panelsSwapped ? "Swap: Right" : "Swap: Left"
+                                    variant: "secondary"
+                                    activeTone: window.panelsSwapped ? "accent" : ""
+                                    onClicked: window.panelsSwapped = !window.panelsSwapped
+                                }
+                                AppButton {
+                                    Layout.fillWidth: true
+                                    implicitHeight: 26
+                                    text: window.timelineOnTop ? "Timeline: Top" : "Timeline: Bot"
+                                    variant: "secondary"
+                                    activeTone: window.timelineOnTop ? "accent" : ""
+                                    onClicked: window.timelineOnTop = !window.timelineOnTop
+                                }
+                            }
+
+                            Rectangle {
+                                Layout.fillWidth: true
+                                Layout.preferredHeight: 1
+                                color: Theme.borderSubtle
+                            }
+
+                            Text {
+                                text: "PRESETS"
+                                font.family: Theme.fontSans
+                                font.pixelSize: Theme.fontSizeXs
+                                font.weight: Font.DemiBold
+                                font.letterSpacing: 0.6
+                                color: Theme.accentText
+                            }
+
+                            GridLayout {
+                                Layout.fillWidth: true
+                                columns: 2
+                                columnSpacing: 6
+                                rowSpacing: 6
+
+                                Repeater {
+                                    model: window.builtinWorkspaces
+                                    delegate: AppButton {
+                                        required property var modelData
+                                        Layout.fillWidth: true
+                                        implicitHeight: 26
+                                        text: modelData.name
+                                        variant: "ghost"
+                                        onClicked: {
+                                            window.applyWorkspacePreset(modelData)
+                                            workspacePopup.close()
+                                        }
+                                    }
+                                }
+                            }
+
+                            Repeater {
+                                model: window.customWorkspaces
+                                delegate: RowLayout {
+                                    required property int index
+                                    required property var modelData
+                                    Layout.fillWidth: true
+                                    spacing: 4
+
+                                    AppButton {
+                                        Layout.fillWidth: true
+                                        implicitHeight: 26
+                                        text: modelData.name
+                                        variant: "secondary"
+                                        onClicked: {
+                                            window.applyWorkspacePreset(modelData)
+                                            workspacePopup.close()
+                                        }
+                                    }
+                                    AppButton {
+                                        implicitWidth: 26
+                                        implicitHeight: 26
+                                        text: "\u00D7"
+                                        variant: "ghost"
+                                        activeTone: "danger"
+                                        tooltipText: "Delete Preset"
+                                        onClicked: window.deleteCustomWorkspace(index)
+                                    }
+                                }
+                            }
+
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 6
+
+                                Rectangle {
+                                    Layout.fillWidth: true
+                                    Layout.preferredHeight: 26
+                                    radius: Theme.radiusXs
+                                    color: wsNameInput.activeFocus ? Theme.bgCanvas : Theme.bgRecessed
+                                    border.width: 1
+                                    border.color: wsNameInput.activeFocus ? Theme.accent : Theme.borderSubtle
+
+                                    TextInput {
+                                        id: wsNameInput
+                                        anchors.fill: parent
+                                        anchors.leftMargin: 6
+                                        anchors.rightMargin: 6
+                                        verticalAlignment: Text.AlignVCenter
+                                        color: Theme.textPrimary
+                                        selectionColor: Theme.accentSoft
+                                        font.family: Theme.fontSans
+                                        font.pixelSize: Theme.fontSizeXs
+                                        clip: true
+
+                                        Text {
+                                            visible: wsNameInput.text.length === 0
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            text: "Custom name..."
+                                            font.family: Theme.fontSans
+                                            font.pixelSize: Theme.fontSizeXs
+                                            color: Theme.textDisabled
+                                        }
+
+                                        onAccepted: {
+                                            window.saveCustomWorkspace(wsNameInput.text)
+                                            wsNameInput.text = ""
+                                        }
+                                    }
+                                }
+
+                                AppButton {
+                                    implicitHeight: 26
+                                    leftPadding: 10
+                                    rightPadding: 10
+                                    text: "Save"
+                                    variant: "primary"
+                                    enabled: wsNameInput.text.trim().length > 0
+                                    onClicked: {
+                                        window.saveCustomWorkspace(wsNameInput.text)
+                                        wsNameInput.text = ""
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                AppButton {
                     implicitWidth: 28
                     implicitHeight: 28
                     iconSource: "qrc:/qt/qml/Cernia/resources/icons/ic_settings.svg"
@@ -675,13 +1025,14 @@ ApplicationWindow {
 
                 Rectangle {
                     id: leftPanel
+                    visible: window.leftPanelVisible
                     SplitView.preferredWidth: Theme.leftPanelWidth
-                    SplitView.minimumWidth: 280
-                    SplitView.maximumWidth: Math.min(540, Math.round(topHSplit.width * 0.45))
+                    SplitView.minimumWidth: 160
+                    SplitView.maximumWidth: Math.max(300, Math.round(topHSplit.width * 0.75))
                     color: Theme.bgSurface
                     clip: true
                     onWidthChanged: {
-                        if (window.layoutRestored && appController.appMode === "editor" && width >= 180) window.savedLeftPanelWidth = width
+                        if (window.layoutRestored && appController.appMode === "editor" && window.leftPanelVisible && width >= 160) window.savedLeftPanelWidth = width
                         layoutSaveTimer.restart()
                     }
 
@@ -1465,7 +1816,7 @@ ApplicationWindow {
                 ColumnLayout {
                     id: previewColumn
                     SplitView.fillWidth: true
-                    SplitView.minimumWidth: 280
+                    SplitView.minimumWidth: 160
                     spacing: 0
                     clip: true
 
@@ -1800,11 +2151,11 @@ ApplicationWindow {
                     title: "INSPECTOR"
                     visible: window.inspectorVisible
                     SplitView.preferredWidth: window.savedInspectorWidth
-                    SplitView.minimumWidth: 210
-                    SplitView.maximumWidth: Math.max(260, Math.round(topHSplit.width * 0.5))
+                    SplitView.minimumWidth: 160
+                    SplitView.maximumWidth: Math.max(260, Math.round(topHSplit.width * 0.65))
                     clip: true
                     onWidthChanged: {
-                        if (window.inspectorVisible && width >= 210) window.savedInspectorWidth = width
+                        if (window.inspectorVisible && width >= 160) window.savedInspectorWidth = width
                         layoutSaveTimer.restart()
                     }
 
@@ -1881,10 +2232,11 @@ ApplicationWindow {
 
             ColumnLayout {
                 id: timelinePane
+                visible: window.timelineVisible
                 Layout.fillWidth: true
                 SplitView.preferredHeight: Theme.transportBarHeight + Theme.timelineHeight
                 SplitView.minimumHeight: Theme.transportBarHeight + Theme.timelineCollapsedHeight
-                SplitView.maximumHeight: Math.max(Theme.transportBarHeight + Theme.timelineCollapsedHeight, Math.round(mainVSplit.height * 0.75))
+                SplitView.maximumHeight: Math.max(Theme.transportBarHeight + Theme.timelineCollapsedHeight, Math.round(mainVSplit.height * 0.90))
                 spacing: 0
                 clip: true
                 onHeightChanged: {

@@ -483,10 +483,12 @@ ExportResult runExportJob(
                     const TimelineClip eval = evaluateClipAt(*active, tMs);
                     TimelineClip world = resolveLayerWorldTransform(spec.clips, eval, tMs);
                     if (evalCam) applyCameraTransform(world, *evalCam);
-                    const auto applyEffects = [&eval, &spec, active, tMs, frameStepMs, &world](QImage& image, bool nativeCoords) {
+                    const auto applyEffects = [&eval, &spec, active, tMs, frameStepMs, &world](CompositeLayer& layer, bool nativeCoords) {
                         if (eval.hasActiveEffects()) {
+                            const int preW = layer.image.width();
+                            const int preH = layer.image.height();
                             const double fxTimeSec = std::max(0.0, static_cast<double>(tMs - active->startMs) / 1000.0);
-                            image = cernia::media::applyLayerEffects(image, eval.effects, false, fxTimeSec);
+                            layer.image = cernia::media::applyLayerEffects(layer.image, eval.effects, false, fxTimeSec);
                             for (const auto& ef : eval.effects) {
                                 if (ef.enabled && ef.type == QStringLiteral("motion_blur")) {
                                     const int64_t dt = std::max<int64_t>(8, frameStepMs / 2);
@@ -494,8 +496,8 @@ ExportResult runExportJob(
                                     const int64_t tNext = tMs + dt;
                                     TimelineClip wPrev = resolveLayerWorldTransform(spec.clips, evaluateClipAt(*active, tPrev), tPrev);
                                     TimelineClip wNext = resolveLayerWorldTransform(spec.clips, evaluateClipAt(*active, tNext), tNext);
-                                    const double scaleRatio = (!nativeCoords && image.width() > 0 && spec.sequenceWidth > 0)
-                                        ? static_cast<double>(image.width()) / static_cast<double>(spec.sequenceWidth)
+                                    const double scaleRatio = (!nativeCoords && layer.image.width() > 0 && spec.sequenceWidth > 0)
+                                        ? static_cast<double>(layer.image.width()) / static_cast<double>(spec.sequenceWidth)
                                         : 1.0;
                                     cernia::media::MotionBlurVelocity vel{
                                         (wNext.offsetX - wPrev.offsetX) * scaleRatio,
@@ -503,9 +505,14 @@ ExportResult runExportJob(
                                         wNext.rotationDeg - wPrev.rotationDeg,
                                         (wNext.scale - wPrev.scale) / std::max(0.1, world.scale)
                                     };
-                                    image = cernia::media::applyMotionBlurVelocity(
-                                        image, ef.param1, static_cast<int>(std::lround(ef.param2)), vel);
+                                    layer.image = cernia::media::applyMotionBlurVelocity(
+                                        layer.image, ef.param1, static_cast<int>(std::lround(ef.param2)), vel);
                                 }
+                            }
+                            if (!nativeCoords && !layer.image.isNull() && preW > 0 && preH > 0) {
+                                layer.contentAspect = static_cast<double>(preW) / static_cast<double>(preH);
+                                layer.expandX = static_cast<double>(layer.image.width()) / static_cast<double>(preW);
+                                layer.expandY = static_cast<double>(layer.image.height()) / static_cast<double>(preH);
                             }
                         }
                     };
@@ -537,7 +544,7 @@ ExportResult runExportJob(
                                 cernia::media::textSpecFromClip(eval, spec.sequenceWidth, spec.sequenceHeight));
                             if (!rendered.image.isNull()) {
                                 layer.image = rendered.image;
-                                applyEffects(layer.image, true);
+                                applyEffects(layer, true);
                                 layer.useNativeSize = true;
                                 layer.centerShiftX = rendered.centerShiftX;
                                 layer.centerShiftY = rendered.centerShiftY;
@@ -552,7 +559,7 @@ ExportResult runExportJob(
                                 const auto& frameLayer = framesIt->second[static_cast<size_t>(fIdx)];
                                 if (!frameLayer.image.isNull()) {
                                     layer.image = frameLayer.image;
-                                    applyEffects(layer.image, true);
+                                    applyEffects(layer, true);
                                     layer.useNativeSize = true;
                                     layer.centerShiftX = frameLayer.centerShiftX;
                                     layer.centerShiftY = frameLayer.centerShiftY;
@@ -564,7 +571,7 @@ ExportResult runExportJob(
                         const auto vecIt = spec.vectorLayers.find(active->id);
                         if (vecIt != spec.vectorLayers.end() && !vecIt->second.image.isNull()) {
                             layer.image = vecIt->second.image;
-                            applyEffects(layer.image, true);
+                            applyEffects(layer, true);
                             layer.useNativeSize = true;
                             layer.centerShiftX = vecIt->second.centerShiftX;
                             layer.centerShiftY = vecIt->second.centerShiftY;
@@ -574,7 +581,7 @@ ExportResult runExportJob(
                         const auto textIt = spec.textImages.find(active->id);
                         if (textIt != spec.textImages.end() && !textIt->second.isNull()) {
                             layer.image = textIt->second;
-                            applyEffects(layer.image, true);
+                            applyEffects(layer, true);
                             layers.push_back(std::move(layer));
                         }
                         continue;
@@ -625,7 +632,7 @@ ExportResult runExportJob(
                         layer.scale *= styled.scaleFactor;
                         layer.scaleY *= styled.scaleFactor;
                     }
-                    applyEffects(layer.image, false);
+                    applyEffects(layer, false);
                     layers.push_back(std::move(layer));
                 }
 

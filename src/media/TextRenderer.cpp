@@ -84,60 +84,100 @@ void drawDropShadow(QPainter& painter, const QPainterPath& path, const QImage& s
         for (int x = 0; x < w; ++x) dst[x] = line[x * 4 + 3];
     }
     const int radius = std::clamp(spec.shadowBlur, 0, 32);
+    const int boxCount = 3;
+    std::vector<float> fAlpha(alpha.size());
+    for (size_t i = 0; i < alpha.size(); ++i) fAlpha[i] = static_cast<float>(alpha[i]);
     if (radius > 0) {
-        const int win = radius * 2 + 1;
-        std::vector<uchar> tmp(alpha.size());
-        for (int y = 0; y < h; ++y) {
-            const uchar* row = alpha.data() + static_cast<size_t>(y) * static_cast<size_t>(w);
-            uchar* outRow = tmp.data() + static_cast<size_t>(y) * static_cast<size_t>(w);
-            int sum = 0;
-            for (int k = -radius; k <= radius; ++k) {
-                sum += row[k < 0 ? 0 : (k >= w ? w - 1 : k)];
+        const float passSigma = static_cast<float>(radius) * 0.56f;
+        const float wIdeal = std::sqrt((12.0f * passSigma * passSigma / static_cast<float>(boxCount)) + 1.0f);
+        int wl = static_cast<int>(std::floor(wIdeal));
+        if (wl % 2 == 0) --wl;
+        wl = std::max(1, wl);
+        const int wu = wl + 2;
+        const float mIdeal = (12.0f * passSigma * passSigma
+            - static_cast<float>(boxCount * wl * wl + 4 * boxCount * wl + 3 * boxCount))
+            / static_cast<float>(-4 * wl - 4);
+        const int m = std::clamp(static_cast<int>(std::lround(mIdeal)), 0, boxCount);
+        std::vector<float> tmp(fAlpha.size());
+        for (int pass = 0; pass < boxCount; ++pass) {
+            const int pRad = ((pass < m ? wl : wu) - 1) / 2;
+            if (pRad <= 0) continue;
+            const float invWin = 1.0f / static_cast<float>(pRad * 2 + 1);
+            for (int y = 0; y < h; ++y) {
+                const float* row = fAlpha.data() + static_cast<size_t>(y) * static_cast<size_t>(w);
+                float* outRow = tmp.data() + static_cast<size_t>(y) * static_cast<size_t>(w);
+                float sum = 0.0f;
+                for (int k = -pRad; k <= pRad; ++k) {
+                    sum += row[k < 0 ? 0 : (k >= w ? w - 1 : k)];
+                }
+                for (int x = 0; x < w; ++x) {
+                    outRow[x] = sum * invWin;
+                    const int removeX = x - pRad < 0 ? 0 : (x - pRad >= w ? w - 1 : x - pRad);
+                    const int addX = x + pRad + 1 >= w ? w - 1 : x + pRad + 1;
+                    sum += row[addX] - row[removeX];
+                }
             }
             for (int x = 0; x < w; ++x) {
-                outRow[x] = static_cast<uchar>(sum / win);
-                const int removeX = x - radius < 0 ? 0 : (x - radius >= w ? w - 1 : x - radius);
-                const int addX = x + radius + 1 >= w ? w - 1 : x + radius + 1;
-                sum += row[addX] - row[removeX];
-            }
-        }
-        for (int x = 0; x < w; ++x) {
-            int sum = 0;
-            for (int k = -radius; k <= radius; ++k) {
-                const int yy = k < 0 ? 0 : (k >= h ? h - 1 : k);
-                sum += tmp[static_cast<size_t>(yy) * static_cast<size_t>(w) + static_cast<size_t>(x)];
-            }
-            for (int y = 0; y < h; ++y) {
-                alpha[static_cast<size_t>(y) * static_cast<size_t>(w) + static_cast<size_t>(x)] =
-                    static_cast<uchar>(sum / win);
-                const int removeY = y - radius < 0 ? 0 : (y - radius >= h ? h - 1 : y - radius);
-                const int addY = y + radius + 1 >= h ? h - 1 : y + radius + 1;
-                sum -= tmp[static_cast<size_t>(removeY) * static_cast<size_t>(w) + static_cast<size_t>(x)];
-                sum += tmp[static_cast<size_t>(addY) * static_cast<size_t>(w) + static_cast<size_t>(x)];
+                float sum = 0.0f;
+                for (int k = -pRad; k <= pRad; ++k) {
+                    const int yy = k < 0 ? 0 : (k >= h ? h - 1 : k);
+                    sum += tmp[static_cast<size_t>(yy) * static_cast<size_t>(w) + static_cast<size_t>(x)];
+                }
+                for (int y = 0; y < h; ++y) {
+                    fAlpha[static_cast<size_t>(y) * static_cast<size_t>(w) + static_cast<size_t>(x)] = sum * invWin;
+                    const int removeY = y - pRad < 0 ? 0 : (y - pRad >= h ? h - 1 : y - pRad);
+                    const int addY = y + pRad + 1 >= h ? h - 1 : y + pRad + 1;
+                    sum -= tmp[static_cast<size_t>(removeY) * static_cast<size_t>(w) + static_cast<size_t>(x)];
+                    sum += tmp[static_cast<size_t>(addY) * static_cast<size_t>(w) + static_cast<size_t>(x)];
+                }
             }
         }
     }
     QImage shadow(w, h, QImage::Format_RGBA8888_Premultiplied);
     shadow.fill(Qt::transparent);
-    const int colorAlpha = static_cast<int>(std::lround(
-        shadowColor.alpha() * std::clamp(spec.shadowAlpha, 0.0, 1.0)));
-    const uchar red = static_cast<uchar>(shadowColor.red());
-    const uchar green = static_cast<uchar>(shadowColor.green());
-    const uchar blue = static_cast<uchar>(shadowColor.blue());
+    const float colorAlpha = static_cast<float>(shadowColor.alpha())
+        * static_cast<float>(std::clamp(spec.shadowAlpha, 0.0, 1.0)) / 255.0f;
+    const float rf = static_cast<float>(shadowColor.red()) / 255.0f;
+    const float gf = static_cast<float>(shadowColor.green()) / 255.0f;
+    const float bf = static_cast<float>(shadowColor.blue()) / 255.0f;
     for (int y = 0; y < h; ++y) {
-        const uchar* aLine = alpha.data() + static_cast<size_t>(y) * static_cast<size_t>(w);
+        const float* aLine = fAlpha.data() + static_cast<size_t>(y) * static_cast<size_t>(w);
         uchar* sLine = shadow.scanLine(y);
         for (int x = 0; x < w; ++x) {
-            const int a = (aLine[x] * colorAlpha) / 255;
-            sLine[x * 4 + 0] = static_cast<uchar>((red * a) / 255);
-            sLine[x * 4 + 1] = static_cast<uchar>((green * a) / 255);
-            sLine[x * 4 + 2] = static_cast<uchar>((blue * a) / 255);
+            const float af = aLine[x] * colorAlpha;
+            if (af <= 0.001f) continue;
+            const float ign = std::fmod(52.9829189f * std::fmod(0.06711056f * x + 0.00583715f * y, 1.0f), 1.0f) - 0.5f;
+            const int a = std::clamp(static_cast<int>(std::lround(af + ign * 0.7f)), 0, 255);
+            const float pm = static_cast<float>(a);
+            sLine[x * 4 + 0] = static_cast<uchar>(std::clamp(static_cast<int>(std::lround(rf * pm + ign * 0.35f)), 0, a));
+            sLine[x * 4 + 1] = static_cast<uchar>(std::clamp(static_cast<int>(std::lround(gf * pm + ign * 0.35f)), 0, a));
+            sLine[x * 4 + 2] = static_cast<uchar>(std::clamp(static_cast<int>(std::lround(bf * pm + ign * 0.35f)), 0, a));
             sLine[x * 4 + 3] = static_cast<uchar>(a);
         }
     }
     painter.save();
     painter.drawImage(QPointF(spec.shadowOffsetX, spec.shadowOffsetY), shadow);
     painter.restore();
+}
+
+void applyGradientDither(QImage& image) {
+    const int w = image.width();
+    const int h = image.height();
+    for (int y = 0; y < h; ++y) {
+        uchar* row = image.scanLine(y);
+        for (int x = 0; x < w; ++x) {
+            uchar* p = row + x * 4;
+            const int a = p[3];
+            if (a == 0) continue;
+            const float ign = std::fmod(52.9829189f * std::fmod(0.06711056f * x + 0.00583715f * y, 1.0f), 1.0f) - 0.5f;
+            const float d = ign * 0.85f;
+            const int na = std::clamp(static_cast<int>(std::lround(static_cast<float>(a) + d * (a < 255 ? 0.8f : 0.0f))), 0, 255);
+            p[0] = static_cast<uchar>(std::clamp(static_cast<int>(std::lround(static_cast<float>(p[0]) + d)), 0, na));
+            p[1] = static_cast<uchar>(std::clamp(static_cast<int>(std::lround(static_cast<float>(p[1]) + d)), 0, na));
+            p[2] = static_cast<uchar>(std::clamp(static_cast<int>(std::lround(static_cast<float>(p[2]) + d)), 0, na));
+            p[3] = static_cast<uchar>(na);
+        }
+    }
 }
 
 QBrush makeTextGradient(
@@ -299,6 +339,7 @@ TightLayerRender renderVectorLayerTight(const TextRenderSpec& spec) {
             font->setLetterSpacing(QFont::AbsoluteSpacing, std::clamp(spec.letterSpacing, -20.0, 80.0));
         }
         font->setStyleStrategy(QFont::PreferAntialias);
+        font->setHintingPreference(QFont::PreferNoHinting);
         fm = std::make_unique<QFontMetricsF>(*font);
         lines = spec.textContent.split(QLatin1Char('\n'), Qt::KeepEmptyParts);
         lineHeight = fm->height() * std::clamp(spec.lineHeight, 0.6, 3.0);
@@ -337,7 +378,7 @@ TightLayerRender renderVectorLayerTight(const TextRenderSpec& spec) {
         extraPad = std::max(extraPad, static_cast<double>(std::clamp(spec.borderWidth, 0, 32)) + 2.0);
     }
     const double blurPad = spec.shadowEnabled
-        ? static_cast<double>(std::clamp(spec.shadowBlur, 0, 32)) + 2.0
+        ? static_cast<double>(std::clamp(spec.shadowBlur, 0, 32)) * 2.0 + 4.0
         : 0.0;
     const double padL = strokePad + extraPad + blurPad + std::max(0.0, -spec.shadowOffsetX);
     const double padR = strokePad + extraPad + blurPad + std::max(0.0, spec.shadowOffsetX);
@@ -469,10 +510,13 @@ TightLayerRender renderVectorLayerTight(const TextRenderSpec& spec) {
             painter.fillPath(
                 path,
                 makeTextGradient(spec, path.boundingRect(), spec.textColor, spec.fillColor2));
+            painter.end();
+            applyGradientDither(out.image);
         } else {
             painter.fillPath(path, QColor(spec.textColor));
         }
     }
+    if (!painter.isActive()) painter.begin(&out.image);
     if (spec.borderEnabled && spec.borderWidth > 0) {
         const double bw = static_cast<double>(std::clamp(spec.borderWidth, 0, 32));
         QRectF rect = path.boundingRect();

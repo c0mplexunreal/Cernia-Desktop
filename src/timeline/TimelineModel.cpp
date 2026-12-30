@@ -238,16 +238,16 @@ TimelineClip evaluateClipAt(const TimelineClip& clip, qint64 timelineMs) {
         return cernia::timeline::evaluateColorTrack(it->second, relMs, fallback);
     };
 
-    eval.offsetX = std::clamp(num("offsetX", clip.offsetX), -1920.0, 1920.0);
-    eval.offsetY = std::clamp(num("offsetY", clip.offsetY), -1080.0, 1080.0);
-    eval.rotationDeg = std::clamp(num("rotationDeg", clip.rotationDeg), -36000.0, 36000.0);
-    eval.offsetZ = std::clamp(num("offsetZ", clip.offsetZ), -2000.0, 900.0);
-    eval.skewX = std::clamp(num("skewX", clip.skewX), -75.0, 75.0);
-    eval.skewY = std::clamp(num("skewY", clip.skewY), -75.0, 75.0);
-    eval.scale = std::clamp(num("scaleX", clip.scale), 0.05, 8.0);
-    eval.scaleY = std::clamp(num("scaleY", clip.scaleY), 0.05, 8.0);
-    eval.pivotX = std::clamp(num("pivotX", clip.pivotX), -4096.0, 4096.0);
-    eval.pivotY = std::clamp(num("pivotY", clip.pivotY), -4096.0, 4096.0);
+    eval.offsetX = std::clamp(num("offsetX", clip.offsetX), -1000000.0, 1000000.0);
+    eval.offsetY = std::clamp(num("offsetY", clip.offsetY), -1000000.0, 1000000.0);
+    eval.rotationDeg = std::clamp(num("rotationDeg", clip.rotationDeg), -36000000.0, 36000000.0);
+    eval.offsetZ = std::clamp(num("offsetZ", clip.offsetZ), -1000000.0, 999.0);
+    eval.skewX = std::clamp(num("skewX", clip.skewX), -89.9, 89.9);
+    eval.skewY = std::clamp(num("skewY", clip.skewY), -89.9, 89.9);
+    eval.scale = std::clamp(num("scaleX", clip.scale), 0.0001, 1000.0);
+    eval.scaleY = std::clamp(num("scaleY", clip.scaleY), 0.0001, 1000.0);
+    eval.pivotX = std::clamp(num("pivotX", clip.pivotX), -1000000.0, 1000000.0);
+    eval.pivotY = std::clamp(num("pivotY", clip.pivotY), -1000000.0, 1000000.0);
     eval.opacity = std::clamp(num("opacity", clip.opacity), 0.0, 1.0);
     eval.volume = std::clamp(num("volume", clip.volume), 0.0, 2.0);
     eval.outlineWidth = std::clamp(static_cast<int>(std::lround(num("outlineWidth", clip.outlineWidth))), 0, 32);
@@ -498,6 +498,13 @@ QVariant TimelineModel::data(const QModelIndex& index, int role) const {
     case MaskModeRole: return clip.maskMode;
     case GroupIdRole: return clip.groupId;
     case GroupMaskRole: return clip.groupMask;
+    case EffectCountRole: {
+        int active = 0;
+        for (const auto& ef : clip.effects) {
+            if (ef.enabled) ++active;
+        }
+        return active;
+    }
     case KeyframeEntriesRole: {
         std::map<qint64, std::vector<int>> groupsByTime;
         for (const auto& entry : clip.keyframes) {
@@ -564,6 +571,7 @@ QHash<int, QByteArray> TimelineModel::roleNames() const {
         {MaskModeRole, "maskMode"},
         {GroupIdRole, "groupId"},
         {GroupMaskRole, "groupMask"},
+        {EffectCountRole, "effectCount"},
     };
 }
 
@@ -1554,9 +1562,9 @@ bool TimelineModel::updateClipProperties(
     if (row < 0) return false;
 
     TimelineClip& c = clips_[static_cast<size_t>(row)];
-    const double nScale = std::clamp(scale, 0.1, 4.0);
-    const double nX = std::clamp(offsetX, -1920.0, 1920.0);
-    const double nY = std::clamp(offsetY, -1080.0, 1080.0);
+    const double nScale = std::clamp(scale, 0.0001, 1000.0);
+    const double nX = std::clamp(offsetX, -1000000.0, 1000000.0);
+    const double nY = std::clamp(offsetY, -1000000.0, 1000000.0);
     const double nOp = std::clamp(opacity, 0.0, 1.0);
     const double nVol = std::clamp(volume, 0.0, 2.0);
     const qint64 relMs = std::clamp<qint64>(positionMs_ - c.startMs, 0, c.durationMs);
@@ -1602,6 +1610,38 @@ bool TimelineModel::updateClipProperties(
         }
     }
     emit clipVisualPropsChanged();
+    return true;
+}
+
+bool TimelineModel::updateClipVolume(int clipId, double volume, bool recordUndo) {
+    const int row = indexOfClip(clipId);
+    if (row < 0) return false;
+    TimelineClip& c = clips_[static_cast<size_t>(row)];
+    if (c.layerLocked) return false;
+    const double nVol = std::clamp(volume, 0.0, 2.0);
+    if (std::abs(c.volume - nVol) < 0.0005) return false;
+    if (recordUndo || inUndoGroup_) pushUndoSnapshot(captureSnapshot());
+    c.volume = nVol;
+    const bool keyed = c.hasKeyframes();
+    if (keyed) {
+        const qint64 relMs = std::clamp<qint64>(positionMs_ - c.startMs, 0, c.durationMs);
+        upsertIfAnimated(c, "volume", relMs, nVol);
+    }
+    QList<int> roles{VolumeRole};
+    if (keyed) {
+        roles.push_back(KeyframeTimesRole);
+        roles.push_back(KeyframeEntriesRole);
+    }
+    emit dataChanged(index(row), index(row), roles);
+    if (c.linkGroupId > 0) {
+        const int partnerRow = partnerIndexOfClip(clipId);
+        if (partnerRow >= 0) {
+            clips_[static_cast<size_t>(partnerRow)].volume = nVol;
+            emit dataChanged(index(partnerRow), index(partnerRow), {VolumeRole});
+        }
+    }
+    emit clipVisualPropsChanged();
+    emit timelineChanged();
     return true;
 }
 
@@ -2132,13 +2172,13 @@ bool TimelineModel::updateLayerTransform(
     const int row = indexOfClip(clipId);
     if (row < 0) return false;
     TimelineClip& c = clips_[static_cast<size_t>(row)];
-    const double nScaleX = std::clamp(scaleX, 0.05, 8.0);
-    const double nScaleY = scaleLinked ? nScaleX : std::clamp(scaleY, 0.05, 8.0);
-    const double nOffsetX = std::clamp(offsetX, -1920.0, 1920.0);
-    const double nOffsetY = std::clamp(offsetY, -1080.0, 1080.0);
-    const double nRotation = std::clamp(rotationDeg, -36000.0, 36000.0);
-    const double nPivotX = std::clamp(pivotX, -4096.0, 4096.0);
-    const double nPivotY = std::clamp(pivotY, -4096.0, 4096.0);
+    const double nScaleX = std::clamp(scaleX, 0.0001, 1000.0);
+    const double nScaleY = scaleLinked ? nScaleX : std::clamp(scaleY, 0.0001, 1000.0);
+    const double nOffsetX = std::clamp(offsetX, -1000000.0, 1000000.0);
+    const double nOffsetY = std::clamp(offsetY, -1000000.0, 1000000.0);
+    const double nRotation = std::clamp(rotationDeg, -36000000.0, 36000000.0);
+    const double nPivotX = std::clamp(pivotX, -1000000.0, 1000000.0);
+    const double nPivotY = std::clamp(pivotY, -1000000.0, 1000000.0);
     const double nOpacity = std::clamp(opacity, 0.0, 1.0);
     const QString nBlend = blendMode.trimmed().isEmpty() ? QStringLiteral("normal") : blendMode;
     const qint64 relMs = std::clamp<qint64>(positionMs_ - c.startMs, 0, c.durationMs);
@@ -2191,9 +2231,9 @@ bool TimelineModel::updateLayerExtraTransform(
     const int row = indexOfClip(clipId);
     if (row < 0) return false;
     TimelineClip& c = clips_[static_cast<size_t>(row)];
-    const double nOffsetZ = std::clamp(offsetZ, -2000.0, 900.0);
-    const double nSkewX = std::clamp(skewX, -75.0, 75.0);
-    const double nSkewY = std::clamp(skewY, -75.0, 75.0);
+    const double nOffsetZ = std::clamp(offsetZ, -1000000.0, 999.0);
+    const double nSkewX = std::clamp(skewX, -89.9, 89.9);
+    const double nSkewY = std::clamp(skewY, -89.9, 89.9);
     if (std::abs(c.offsetZ - nOffsetZ) < 1e-6 && std::abs(c.skewX - nSkewX) < 1e-6 &&
         std::abs(c.skewY - nSkewY) < 1e-6) {
         return false;
@@ -2225,18 +2265,8 @@ bool TimelineModel::updateClipSpeed(int clipId, double newSpeed, bool recordUndo
     TimelineClip& c = clips_[static_cast<size_t>(row)];
     if (c.layerLocked) return false;
     const double nSpeed = std::clamp(newSpeed, 0.05, 4.0);
-    const auto speedKfIt = c.keyframes.find("speed");
-    if (speedKfIt != c.keyframes.end() && !speedKfIt->second.empty()) {
-        if (recordUndo || inUndoGroup_) pushUndoSnapshot(captureSnapshot());
-        const qint64 relMs = std::clamp<qint64>(positionMs_ - c.startMs, 0, c.durationMs);
-        cernia::timeline::upsertKeyframe(speedKfIt->second, relMs, nSpeed, {});
-        c.speed = nSpeed;
-        emit dataChanged(index(row), index(row), {KeyframeTimesRole, KeyframeEntriesRole});
-        emit clipVisualPropsChanged();
-        emit timelineChanged();
-        return true;
-    }
-    if (std::abs(c.speed - nSpeed) < 1e-6) return false;
+    const bool hadSpeedKf = c.keyframes.erase("speed") > 0;
+    if (!hadSpeedKf && std::abs(c.speed - nSpeed) < 1e-6) return false;
 
     const int partnerRow = c.linkGroupId > 0 ? partnerIndexOfClip(clipId) : -1;
     const bool applyPartner = partnerRow >= 0 && !clips_[static_cast<size_t>(partnerRow)].layerLocked;
@@ -2244,7 +2274,9 @@ bool TimelineModel::updateClipSpeed(int clipId, double newSpeed, bool recordUndo
     applySpeedToClip(c, nSpeed);
     emit dataChanged(index(row), index(row), {DurationMsRole, FadeInMsRole, FadeOutMsRole, KeyframeTimesRole, KeyframeEntriesRole});
     if (applyPartner) {
-        applySpeedToClip(clips_[static_cast<size_t>(partnerRow)], nSpeed);
+        TimelineClip& partner = clips_[static_cast<size_t>(partnerRow)];
+        partner.keyframes.erase("speed");
+        applySpeedToClip(partner, nSpeed);
         emit dataChanged(index(partnerRow), index(partnerRow), {DurationMsRole, FadeInMsRole, FadeOutMsRole, KeyframeTimesRole, KeyframeEntriesRole});
     }
     recomputeTotalDuration();
@@ -2569,7 +2601,7 @@ int TimelineModel::addLayerEffect(int clipId, const QString& type) {
     pushUndoSnapshot(captureSnapshot());
     const int effectId = c.nextEffectId++;
     c.effects.push_back(cernia::media::makeDefaultLayerEffect(effectId, effectType));
-    emit dataChanged(index(row), index(row), {KeyframeTimesRole, KeyframeEntriesRole});
+    emit dataChanged(index(row), index(row), {KeyframeTimesRole, KeyframeEntriesRole, EffectCountRole});
     emit clipVisualPropsChanged();
     return effectId;
 }
@@ -2586,7 +2618,7 @@ bool TimelineModel::removeLayerEffect(int clipId, int effectId) {
     c.effects.erase(it);
     c.keyframes.erase("fx:" + std::to_string(effectId) + ":p1");
     c.keyframes.erase("fx:" + std::to_string(effectId) + ":p2");
-    emit dataChanged(index(row), index(row), {KeyframeTimesRole, KeyframeEntriesRole});
+    emit dataChanged(index(row), index(row), {KeyframeTimesRole, KeyframeEntriesRole, EffectCountRole});
     emit clipVisualPropsChanged();
     return true;
 }
@@ -2602,7 +2634,7 @@ bool TimelineModel::setLayerEffectEnabled(int clipId, int effectId, bool enabled
     if (it->enabled == enabled) return true;
     pushUndoSnapshot(captureSnapshot());
     it->enabled = enabled;
-    emit dataChanged(index(row), index(row), {KeyframeTimesRole, KeyframeEntriesRole});
+    emit dataChanged(index(row), index(row), {KeyframeTimesRole, KeyframeEntriesRole, EffectCountRole});
     emit clipVisualPropsChanged();
     return true;
 }
@@ -2735,7 +2767,7 @@ bool TimelineModel::replaceLayerEffects(
             }
         }
     }
-    emit dataChanged(index(row), index(row), {KeyframeTimesRole, KeyframeEntriesRole});
+    emit dataChanged(index(row), index(row), {KeyframeTimesRole, KeyframeEntriesRole, EffectCountRole});
     emit clipVisualPropsChanged();
     emit timelineChanged();
     return true;
@@ -2800,8 +2832,8 @@ bool TimelineModel::fillLayerToCanvas(int clipId, int seqWidth, int seqHeight, b
         scaleX = std::max(static_cast<double>(seqWidth) / fitW, static_cast<double>(seqHeight) / fitH);
         scaleY = scaleX;
     }
-    scaleX = std::clamp(scaleX, 0.05, 8.0);
-    scaleY = std::clamp(scaleY, 0.05, 8.0);
+    scaleX = std::clamp(scaleX, 0.0001, 1000.0);
+    scaleY = std::clamp(scaleY, 0.0001, 1000.0);
     if (std::abs(c.scale - scaleX) < 1e-6 && std::abs(c.scaleY - scaleY) < 1e-6 &&
         std::abs(c.offsetX) < 1e-6 && std::abs(c.offsetY) < 1e-6 && std::abs(c.rotationDeg) < 1e-6) {
         return false;
@@ -3196,6 +3228,31 @@ bool TimelineModel::unlinkClip(int clipId) {
     return true;
 }
 
+bool TimelineModel::linkSelectedClips() {
+    if (selectedClipIds_.size() < 2) return false;
+    int sharedGid = -1;
+    bool allSameGroup = true;
+    for (int id : selectedClipIds_) {
+        const TimelineClip* c = clipById(id);
+        if (!c) continue;
+        if (sharedGid < 0) sharedGid = c->linkGroupId;
+        else if (c->linkGroupId != sharedGid) allSameGroup = false;
+    }
+    if (allSameGroup && sharedGid > 0) return false;
+
+    const int gid = nextLinkGroupId_++;
+    pushUndoSnapshot(captureSnapshot());
+    for (int i = 0; i < static_cast<int>(clips_.size()); ++i) {
+        const int cid = clips_[static_cast<size_t>(i)].id;
+        if (std::find(selectedClipIds_.begin(), selectedClipIds_.end(), cid) == selectedClipIds_.end()) continue;
+        clips_[static_cast<size_t>(i)].linkGroupId = gid;
+        emit dataChanged(index(i), index(i), {LinkGroupIdRole});
+    }
+    emit countChanged();
+    emit timelineChanged();
+    return true;
+}
+
 int TimelineModel::logicalClipCount() const {
     int total = 0;
     for (const auto& c : clips_) {
@@ -3577,6 +3634,39 @@ bool TimelineModel::moveKeyframeTime(int clipId, qint64 oldRelMs, qint64 newRelM
     return true;
 }
 
+bool TimelineModel::removeKeyframeAt(int clipId, qint64 relMs, int activeGroup) {
+    const int row = indexOfClip(clipId);
+    if (row < 0) return false;
+    TimelineClip& c = clips_[static_cast<size_t>(row)];
+    bool any = false;
+    for (const auto& entry : c.keyframes) {
+        if (activeGroup > 0 && keyframeGroupForProp(entry.first) != activeGroup) continue;
+        for (const auto& kf : entry.second) {
+            if (std::abs(kf.timeMs - relMs) <= 15) {
+                any = true;
+                break;
+            }
+        }
+        if (any) break;
+    }
+    if (!any) return false;
+    pushUndoSnapshot(captureSnapshot());
+    for (auto it = c.keyframes.begin(); it != c.keyframes.end(); ) {
+        if (activeGroup <= 0 || keyframeGroupForProp(it->first) == activeGroup) {
+            auto& track = it->second;
+            track.erase(std::remove_if(track.begin(), track.end(), [relMs](const auto& kf) {
+                return std::abs(kf.timeMs - relMs) <= 15;
+            }), track.end());
+        }
+        if (it->second.empty()) it = c.keyframes.erase(it);
+        else ++it;
+    }
+    emit dataChanged(index(row), index(row), {KeyframeTimesRole, KeyframeEntriesRole, EffectCountRole});
+    emit clipVisualPropsChanged();
+    emit timelineChanged();
+    return true;
+}
+
 QVariantMap TimelineModel::snapStartMs(
     qint64 desiredStartMs,
     qint64 clipDurationMs,
@@ -3591,6 +3681,9 @@ QVariantMap TimelineModel::snapStartMs(
         return result;
     }
 
+    const TimelineClip* ignoredClip = ignoreClipId >= 0 ? clipById(ignoreClipId) : nullptr;
+    const int ignoredLinkGroup = ignoredClip ? ignoredClip->linkGroupId : 0;
+
     std::vector<qint64> anchors;
     anchors.reserve(clips_.size() * 2 + markers_.size() + 2);
     anchors.push_back(0);
@@ -3598,6 +3691,7 @@ QVariantMap TimelineModel::snapStartMs(
     for (const auto& marker : markers_) anchors.push_back(marker.timeMs);
     for (const auto& c : clips_) {
         if (c.id == ignoreClipId) continue;
+        if (ignoredLinkGroup > 0 && c.linkGroupId == ignoredLinkGroup) continue;
         anchors.push_back(c.startMs);
         anchors.push_back(c.startMs + c.durationMs);
     }

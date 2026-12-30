@@ -581,12 +581,14 @@ bool runExtendedEffectA(QImage& image, const LayerEffect& effect, double scale, 
             }
         });
         fastBoxBlur(bloom, radius);
+        const uchar* gBits = bloom.constBits();
+        const int gBpl = bloom.bytesPerLine();
         uchar* dstBits = image.bits();
         const int dstBpl = image.bytesPerLine();
         parallelForRows(h, [&](int y0, int y1) {
             for (int y = y0; y < y1; ++y) {
                 uchar* dr = dstBits + static_cast<size_t>(y) * dstBpl;
-                const uchar* gr = bBits + static_cast<size_t>(y) * bBpl;
+                const uchar* gr = gBits + static_cast<size_t>(y) * gBpl;
                 for (int x = 0; x < w; ++x) {
                     uchar* dp = dr + x * 4;
                     const uchar* gp = gr + x * 4;

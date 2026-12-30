@@ -41,13 +41,14 @@ ColumnLayout {
         Layout.fillWidth: true
         spacing: Theme.spaceSm
 
-        AppSlider {
+        JogRuler {
             Layout.fillWidth: true
             label: "Pos X"
             keyframeProp: "offsetX"
-            from: -appController.sequenceWidth
-            to: appController.sequenceWidth
-            centeredZero: true
+            minValue: -1000000
+            maxValue: 1000000
+            unitPerPx: 4.0
+            snapStep: 10
             value: appController.selectedClipOffsetX
             defaultValue: 0
             onEditStarted: appController.timelineModel.beginUndoGroup()
@@ -66,13 +67,14 @@ ColumnLayout {
                 commit)
         }
 
-        AppSlider {
+        JogRuler {
             Layout.fillWidth: true
             label: "Pos Y"
             keyframeProp: "offsetY"
-            from: -appController.sequenceHeight
-            to: appController.sequenceHeight
-            centeredZero: true
+            minValue: -1000000
+            maxValue: 1000000
+            unitPerPx: 4.0
+            snapStep: 10
             value: appController.selectedClipOffsetY
             defaultValue: 0
             onEditStarted: appController.timelineModel.beginUndoGroup()
@@ -91,13 +93,14 @@ ColumnLayout {
                 commit)
         }
 
-        AppSlider {
+        JogRuler {
             Layout.fillWidth: true
             label: "Pos Z"
             keyframeProp: "offsetZ"
-            from: -900
-            to: 900
-            centeredZero: true
+            minValue: -1000000
+            maxValue: 999
+            unitPerPx: 5.0
+            snapStep: 50
             value: appController.selectedClipOffsetZ
             defaultValue: 0
             onEditStarted: appController.timelineModel.beginUndoGroup()
@@ -159,6 +162,71 @@ ColumnLayout {
                     true)
             }
         }
+
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: Theme.spaceXs
+
+            AppButton {
+                Layout.fillWidth: true
+                Layout.preferredHeight: 26
+                text: "Center X"
+                variant: "secondary"
+                enabled: Math.abs(appController.selectedClipOffsetX) > 0.1
+                onClicked: appController.setSelectedLayerTransform(
+                    appController.selectedClipScale,
+                    appController.selectedClipScaleY,
+                    appController.selectedClipScaleLinked,
+                    0,
+                    appController.selectedClipOffsetY,
+                    appController.selectedClipRotationDeg,
+                    appController.selectedClipPivotX,
+                    appController.selectedClipPivotY,
+                    appController.selectedClipOpacity,
+                    appController.selectedClipBlendMode,
+                    true)
+            }
+
+            AppButton {
+                Layout.fillWidth: true
+                Layout.preferredHeight: 26
+                text: "Center Y"
+                variant: "secondary"
+                enabled: Math.abs(appController.selectedClipOffsetY) > 0.1
+                onClicked: appController.setSelectedLayerTransform(
+                    appController.selectedClipScale,
+                    appController.selectedClipScaleY,
+                    appController.selectedClipScaleLinked,
+                    appController.selectedClipOffsetX,
+                    0,
+                    appController.selectedClipRotationDeg,
+                    appController.selectedClipPivotX,
+                    appController.selectedClipPivotY,
+                    appController.selectedClipOpacity,
+                    appController.selectedClipBlendMode,
+                    true)
+            }
+
+            AppButton {
+                Layout.fillWidth: true
+                Layout.preferredHeight: 26
+                text: "Center"
+                variant: "secondary"
+                enabled: Math.abs(appController.selectedClipOffsetX) > 0.1 || Math.abs(appController.selectedClipOffsetY) > 0.1
+                onClicked: appController.setSelectedLayerTransform(
+                    appController.selectedClipScale,
+                    appController.selectedClipScaleY,
+                    appController.selectedClipScaleLinked,
+                    0,
+                    0,
+                    appController.selectedClipRotationDeg,
+                    appController.selectedClipPivotX,
+                    appController.selectedClipPivotY,
+                    appController.selectedClipOpacity,
+                    appController.selectedClipBlendMode,
+                    true)
+            }
+        }
     }
 
     ColumnLayout {
@@ -210,12 +278,14 @@ ColumnLayout {
                 true)
         }
 
-        AppSlider {
+        JogRuler {
             Layout.fillWidth: true
             label: "Scale X"
             keyframeProp: "scaleX"
-            from: 0.1
-            to: 4.0
+            minValue: 0.0001
+            maxValue: 1000.0
+            unitPerPx: 0.01
+            snapStep: 0.05
             displayMultiplier: 100
             decimals: 0
             suffix: "%"
@@ -237,13 +307,14 @@ ColumnLayout {
                 commit)
         }
 
-        AppSlider {
+        JogRuler {
             Layout.fillWidth: true
             label: "Scale Y"
             keyframeProp: "scaleY"
-            enabled: !appController.selectedClipScaleLinked
-            from: 0.1
-            to: 4.0
+            minValue: 0.0001
+            maxValue: 1000.0
+            unitPerPx: 0.01
+            snapStep: 0.05
             displayMultiplier: 100
             decimals: 0
             suffix: "%"
@@ -252,7 +323,7 @@ ColumnLayout {
             onEditStarted: appController.timelineModel.beginUndoGroup()
             onEditFinished: appController.timelineModel.endUndoGroup()
             onValueEdited: (v, commit) => appController.setSelectedLayerTransform(
-                appController.selectedClipScale,
+                appController.selectedClipScaleLinked ? v : appController.selectedClipScale,
                 v,
                 appController.selectedClipScaleLinked,
                 appController.selectedClipOffsetX,
@@ -271,13 +342,14 @@ ColumnLayout {
         Layout.fillWidth: true
         spacing: Theme.spaceSm
 
-        AppSlider {
+        JogRuler {
             Layout.fillWidth: true
             label: "Pivot X"
             keyframeProp: "pivotX"
-            from: -500
-            to: 500
-            centeredZero: true
+            minValue: -1000000
+            maxValue: 1000000
+            unitPerPx: 3.0
+            snapStep: 10
             value: appController.selectedClipPivotX
             defaultValue: 0
             onEditStarted: appController.timelineModel.beginUndoGroup()
@@ -296,13 +368,14 @@ ColumnLayout {
                 commit)
         }
 
-        AppSlider {
+        JogRuler {
             Layout.fillWidth: true
             label: "Pivot Y"
             keyframeProp: "pivotY"
-            from: -500
-            to: 500
-            centeredZero: true
+            minValue: -1000000
+            maxValue: 1000000
+            unitPerPx: 3.0
+            snapStep: 10
             value: appController.selectedClipPivotY
             defaultValue: 0
             onEditStarted: appController.timelineModel.beginUndoGroup()
@@ -344,13 +417,14 @@ ColumnLayout {
         Layout.fillWidth: true
         spacing: Theme.spaceSm
 
-        AppSlider {
+        JogRuler {
             Layout.fillWidth: true
             label: "Skew X"
             keyframeProp: "skewX"
-            from: -75
-            to: 75
-            centeredZero: true
+            minValue: -89.9
+            maxValue: 89.9
+            unitPerPx: 0.35
+            snapStep: 5
             decimals: 1
             suffix: "\u00B0"
             value: appController.selectedClipSkewX
@@ -364,13 +438,14 @@ ColumnLayout {
                 commit)
         }
 
-        AppSlider {
+        JogRuler {
             Layout.fillWidth: true
             label: "Skew Y"
             keyframeProp: "skewY"
-            from: -75
-            to: 75
-            centeredZero: true
+            minValue: -89.9
+            maxValue: 89.9
+            unitPerPx: 0.35
+            snapStep: 5
             decimals: 1
             suffix: "\u00B0"
             value: appController.selectedClipSkewY

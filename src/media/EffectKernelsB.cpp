@@ -223,30 +223,55 @@ void addPrism(std::vector<Tri3D>& out, const std::vector<std::pair<double, doubl
 
 void applyAffineTransform(QImage& img, double offX, double offY, double scX, double scY, double angleDeg) {
     const int w = img.width(), h = img.height();
-    QImage out(w, h, QImage::Format_RGBA8888);
+    const double cx = (w - 1) * 0.5, cy = (h - 1) * 0.5;
+    const double hw = std::max(1.0, w * 0.5), hh = std::max(1.0, h * 0.5);
+    const double safeSx = std::max(0.05, scX);
+    const double safeSy = std::max(0.05, scY);
+    const double fRad = qDegreesToRadians(angleDeg);
+    const double fca = std::cos(fRad), fsa = std::sin(fRad);
+    double maxAbsX = hw;
+    double maxAbsY = hh;
+    const double kCorners[4][2] = { {-hw, -hh}, {hw, -hh}, {-hw, hh}, {hw, hh} };
+    for (const auto& c : kCorners) {
+        const double sx = c[0] * safeSx;
+        const double sy = c[1] * safeSy;
+        const double rx = sx * fca - sy * fsa + offX;
+        const double ry = sx * fsa + sy * fca + offY;
+        maxAbsX = std::max(maxAbsX, std::abs(rx));
+        maxAbsY = std::max(maxAbsY, std::abs(ry));
+    }
+    const int outW = std::clamp(static_cast<int>(std::ceil(maxAbsX * 2.0)) + 4, w, 3840);
+    const int outH = std::clamp(static_cast<int>(std::ceil(maxAbsY * 2.0)) + 4, h, 3840);
+    const double outCx = (outW - 1) * 0.5, outCy = (outH - 1) * 0.5;
+    QImage out(outW, outH, QImage::Format_RGBA8888);
     out.fill(Qt::transparent);
     const uchar* srcBits = img.constBits();
     const int srcBpl = img.bytesPerLine();
     uchar* dstBits = out.bits();
     const int dstBpl = out.bytesPerLine();
-    const double cx = (w - 1) * 0.5, cy = (h - 1) * 0.5;
-    const double rad = -qDegreesToRadians(angleDeg);
+    const double rad = -fRad;
     const double ca = std::cos(rad), sa = std::sin(rad);
-    const double invSx = 1.0 / std::max(0.05, scX);
-    const double invSy = 1.0 / std::max(0.05, scY);
-    parallelForRows(h, [&](int y0, int y1) {
+    const double invSx = 1.0 / safeSx;
+    const double invSy = 1.0 / safeSy;
+    parallelForRows(outH, [&](int y0, int y1) {
         for (int y = y0; y < y1; ++y) {
             uchar* dstRow = dstBits + static_cast<size_t>(y) * dstBpl;
-            for (int x = 0; x < w; ++x) {
-                const double dx = x - cx - offX;
-                const double dy = y - cy - offY;
+            for (int x = 0; x < outW; ++x) {
+                const double dx = x - outCx - offX;
+                const double dy = y - outCy - offY;
                 const double sx = cx + (dx * ca - dy * sa) * invSx;
                 const double sy = cy + (dx * sa + dy * ca) * invSy;
-                if (sx < 0 || sx >= w - 1 || sy < 0 || sy >= h - 1) continue;
+                if (sx < -1.0 || sy < -1.0 || sx > w || sy > h) continue;
+                const double ex = std::min({ sx + 1.0, static_cast<double>(w) - sx, 1.0 });
+                const double ey = std::min({ sy + 1.0, static_cast<double>(h) - sy, 1.0 });
+                const double edgeAa = std::clamp(std::min(ex, ey), 0.0, 1.0);
                 uchar sp[4];
                 sampleBilinearRgba(srcBits, w, h, srcBpl, sx, sy, sp);
                 uchar* dp = dstRow + x * 4;
-                dp[0] = sp[0]; dp[1] = sp[1]; dp[2] = sp[2]; dp[3] = sp[3];
+                dp[0] = sp[0];
+                dp[1] = sp[1];
+                dp[2] = sp[2];
+                dp[3] = clampU8(sp[3] * edgeAa);
             }
         }
     });
@@ -1343,34 +1368,59 @@ bool runExtendedEffectB(QImage& image, const LayerEffect& effect, double scale, 
         const double persp = std::clamp(effect.param3, 0.0, 1.0);
         const double ca = std::cos(axis), sa = std::sin(axis);
         const double cosF = std::cos(ang), sinF = std::sin(ang);
-        QImage out(w, h, QImage::Format_RGBA8888);
+        const double sgn = (cosF >= 0.0) ? 1.0 : -1.0;
+        const double hw = std::max(1.0, w * 0.5);
+        const double hh = std::max(1.0, h * 0.5);
+        double maxAbsX = hw;
+        double maxAbsY = hh;
+        const double kCorners[4][2] = { {-1.0, -1.0}, {1.0, -1.0}, {-1.0, 1.0}, {1.0, 1.0} };
+        for (const auto& c : kCorners) {
+            const double su = c[0];
+            const double sv = c[1];
+            const double denomU = std::max(0.2, 1.0 - su * sgn * sinF * persp * 0.45);
+            const double u = std::clamp((su * sgn * std::abs(cosF)) / denomU, -3.5, 3.5);
+            const double v = sv * std::max(0.35, 1.0 - u * sinF * persp * 0.35);
+            const double px = (u * ca - v * sa) * hw;
+            const double py = (u * sa + v * ca) * hh;
+            maxAbsX = std::max(maxAbsX, std::abs(px));
+            maxAbsY = std::max(maxAbsY, std::abs(py));
+        }
+        const bool expanded = (maxAbsX > hw + 0.5) || (maxAbsY > hh + 0.5);
+        const int outW = expanded ? std::clamp(static_cast<int>(std::ceil(maxAbsX * 2.0)) + 8, w, 3840) : w;
+        const int outH = expanded ? std::clamp(static_cast<int>(std::ceil(maxAbsY * 2.0)) + 8, h, 3840) : h;
+        const double outCx = (outW - 1) * 0.5;
+        const double outCy = (outH - 1) * 0.5;
+        QImage out(outW, outH, QImage::Format_RGBA8888);
         out.fill(Qt::transparent);
         const uchar* srcBits = image.constBits();
         const int srcBpl = image.bytesPerLine();
         uchar* dstBits = out.bits();
         const int dstBpl = out.bytesPerLine();
         const double shade = 0.45 + 0.55 * std::abs(cosF);
-        parallelForRows(h, [&](int y0, int y1) {
+        parallelForRows(outH, [&](int y0, int y1) {
             for (int y = y0; y < y1; ++y) {
                 uchar* dstRow = dstBits + static_cast<size_t>(y) * dstBpl;
-                for (int x = 0; x < w; ++x) {
-                    const double dx = (x - cx) / std::max(1.0, w * 0.5);
-                    const double dy = (y - cy) / std::max(1.0, h * 0.5);
+                for (int x = 0; x < outW; ++x) {
+                    const double dx = (x - outCx) / hw;
+                    const double dy = (y - outCy) / hh;
                     const double u = dx * ca + dy * sa;
                     const double v = -dx * sa + dy * ca;
                     const double denom = std::max(0.15, std::abs(cosF) + u * sinF * persp * 0.45);
                     const double su = u / (cosF >= 0 ? denom : -denom);
                     const double sv = v / std::max(0.35, 1.0 - u * sinF * persp * 0.35);
-                    const double sx = cx + (su * ca - sv * sa) * (w * 0.5);
-                    const double sy = cy + (su * sa + sv * ca) * (h * 0.5);
-                    if (sx < 0 || sx >= w - 1 || sy < 0 || sy >= h - 1) continue;
+                    const double sx = cx + su * hw;
+                    const double sy = cy + sv * hh;
+                    if (sx < -1.0 || sy < -1.0 || sx > w || sy > h) continue;
+                    const double ex = std::min({ sx + 1.0, static_cast<double>(w) - sx, 1.0 });
+                    const double ey = std::min({ sy + 1.0, static_cast<double>(h) - sy, 1.0 });
+                    const double edgeAa = std::clamp(std::min(ex, ey), 0.0, 1.0);
                     uchar sp[4];
                     sampleBilinearRgba(srcBits, w, h, srcBpl, sx, sy, sp);
                     uchar* dp = dstRow + x * 4;
                     dp[0] = clampU8(sp[0] * shade);
                     dp[1] = clampU8(sp[1] * shade);
                     dp[2] = clampU8(sp[2] * shade);
-                    dp[3] = sp[3];
+                    dp[3] = clampU8(sp[3] * edgeAa);
                 }
             }
         });
@@ -1378,11 +1428,17 @@ bool runExtendedEffectB(QImage& image, const LayerEffect& effect, double scale, 
         return true;
     }
     if (t == QStringLiteral("raster_extrude")) {
-        const int depth = std::clamp(static_cast<int>(std::lround(effect.param1 * scale)), 2, 36);
+        const int depth = std::clamp(static_cast<int>(std::lround(effect.param1 * scale)), 1, 120);
         const double rad = qDegreesToRadians(effect.param2);
         const double shadeAmt = std::clamp(effect.param3, 0.0, 1.0);
         const double dx = std::cos(rad), dy = std::sin(rad);
-        QImage out(w, h, QImage::Format_RGBA8888);
+        const int padX = std::abs(static_cast<int>(std::ceil(dx * depth))) + 2;
+        const int padY = std::abs(static_cast<int>(std::ceil(dy * depth))) + 2;
+        const int outW = std::min(3840, w + padX * 2);
+        const int outH = std::min(3840, h + padY * 2);
+        const int shiftX = (outW - w) / 2;
+        const int shiftY = (outH - h) / 2;
+        QImage out(outW, outH, QImage::Format_RGBA8888);
         out.fill(Qt::transparent);
         const uchar* srcBits = image.constBits();
         const int srcBpl = image.bytesPerLine();
@@ -1393,13 +1449,13 @@ bool runExtendedEffectB(QImage& image, const LayerEffect& effect, double scale, 
             const int ox = static_cast<int>(std::lround(dx * s));
             const int oy = static_cast<int>(std::lround(dy * s));
             for (int y = 0; y < h; ++y) {
-                const int ty = y + oy;
-                if (ty < 0 || ty >= h) continue;
+                const int ty = y + shiftY + oy;
+                if (ty < 0 || ty >= outH) continue;
                 const uchar* sr = srcBits + static_cast<size_t>(y) * srcBpl;
                 uchar* dr = dstBits + static_cast<size_t>(ty) * dstBpl;
                 for (int x = 0; x < w; ++x) {
-                    const int tx = x + ox;
-                    if (tx < 0 || tx >= w) continue;
+                    const int tx = x + shiftX + ox;
+                    if (tx < 0 || tx >= outW) continue;
                     const uchar* sp = sr + x * 4;
                     if (sp[3] < 40) continue;
                     uchar* dp = dr + tx * 4;

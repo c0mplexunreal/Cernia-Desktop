@@ -64,8 +64,8 @@ powershell -ExecutionPolicy Bypass -File .\scripts\package_release.ps1
 ```
 
 Outputs in `dist/`:
-- `Cernia-Desktop-v1.0.0-beta-Setup-x64.exe` (Windows installer via Inno Setup 6, per-user by default with Start Menu/Desktop shortcuts, `.cernia` file association and uninstaller)
-- `Cernia-Desktop-v1.0.0-beta-win64.zip` (portable archive, unzip and run `cernia.exe`)
+- `Cernia-Desktop-v1.1.0-beta-Setup-x64.exe` (Windows installer via Inno Setup 6, per-user by default with Start Menu/Desktop shortcuts, `.cernia` file association and uninstaller)
+- `Cernia-Desktop-v1.1.0-beta-win64.zip` (portable archive, unzip and run `cernia.exe`)
 
 ## Keyboard Shortcuts
 

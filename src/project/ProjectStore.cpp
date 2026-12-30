@@ -411,7 +411,7 @@ bool deserializeDocument(const QByteArray& bytes, const QString& projectDir, Pro
         c.sourceDurationMs = std::max<qint64>(c.outMs, static_cast<qint64>(cObj.value(QStringLiteral("sourceDurationMs")).toDouble(static_cast<double>(c.outMs))));
         const double ar = cObj.value(QStringLiteral("aspectRatio")).toDouble(16.0 / 9.0);
         c.aspectRatio = (std::isfinite(ar) && ar > 0.05) ? ar : (16.0 / 9.0);
-        c.scale = std::clamp(cObj.value(QStringLiteral("scale")).toDouble(1.0), 0.1, 3.0);
+        c.scale = std::clamp(cObj.value(QStringLiteral("scale")).toDouble(1.0), 0.0001, 1000.0);
         c.offsetX = cObj.value(QStringLiteral("offsetX")).toDouble(0.0);
         c.offsetY = cObj.value(QStringLiteral("offsetY")).toDouble(0.0);
         c.opacity = std::clamp(cObj.value(QStringLiteral("opacity")).toDouble(1.0), 0.0, 1.0);
@@ -441,15 +441,15 @@ bool deserializeDocument(const QByteArray& bytes, const QString& projectDir, Pro
         c.trimEnd = std::clamp(cObj.value(QStringLiteral("trimEnd")).toDouble(1.0), 0.0, 1.0);
         c.trimOffset = std::clamp(cObj.value(QStringLiteral("trimOffset")).toDouble(0.0), -360.0, 360.0);
         c.scaleY = cObj.contains(QStringLiteral("scaleY"))
-            ? std::clamp(cObj.value(QStringLiteral("scaleY")).toDouble(c.scale), 0.05, 8.0)
+            ? std::clamp(cObj.value(QStringLiteral("scaleY")).toDouble(c.scale), 0.0001, 1000.0)
             : c.scale;
         c.scaleLinked = cObj.value(QStringLiteral("scaleLinked")).toBool(true);
-        c.rotationDeg = std::clamp(cObj.value(QStringLiteral("rotationDeg")).toDouble(0.0), -36000.0, 36000.0);
-        c.pivotX = std::clamp(cObj.value(QStringLiteral("pivotX")).toDouble(0.0), -4096.0, 4096.0);
-        c.pivotY = std::clamp(cObj.value(QStringLiteral("pivotY")).toDouble(0.0), -4096.0, 4096.0);
-        c.offsetZ = std::clamp(cObj.value(QStringLiteral("offsetZ")).toDouble(0.0), -2000.0, 900.0);
-        c.skewX = std::clamp(cObj.value(QStringLiteral("skewX")).toDouble(0.0), -75.0, 75.0);
-        c.skewY = std::clamp(cObj.value(QStringLiteral("skewY")).toDouble(0.0), -75.0, 75.0);
+        c.rotationDeg = std::clamp(cObj.value(QStringLiteral("rotationDeg")).toDouble(0.0), -36000000.0, 36000000.0);
+        c.pivotX = std::clamp(cObj.value(QStringLiteral("pivotX")).toDouble(0.0), -1000000.0, 1000000.0);
+        c.pivotY = std::clamp(cObj.value(QStringLiteral("pivotY")).toDouble(0.0), -1000000.0, 1000000.0);
+        c.offsetZ = std::clamp(cObj.value(QStringLiteral("offsetZ")).toDouble(0.0), -1000000.0, 999.0);
+        c.skewX = std::clamp(cObj.value(QStringLiteral("skewX")).toDouble(0.0), -89.9, 89.9);
+        c.skewY = std::clamp(cObj.value(QStringLiteral("skewY")).toDouble(0.0), -89.9, 89.9);
         c.speed = std::clamp(cObj.value(QStringLiteral("speed")).toDouble(1.0), 0.05, 4.0);
         c.flipH = cObj.value(QStringLiteral("flipH")).toBool(false);
         c.flipV = cObj.value(QStringLiteral("flipV")).toBool(false);

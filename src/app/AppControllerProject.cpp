@@ -616,17 +616,27 @@ QVariantMap AppController::loadWorkspaceLayout() const {
     out.insert(QStringLiteral("leftPanelWidth"),
         legacyLayout
             ? 380
-            : std::clamp(settings.value(QStringLiteral("leftPanelWidth"), 380).toInt(), 180, 640));
+            : std::clamp(settings.value(QStringLiteral("leftPanelWidth"), 380).toInt(), 160, 3000));
+    out.insert(QStringLiteral("leftPanelVisible"),
+        settings.value(QStringLiteral("leftPanelVisible"), true).toBool());
+    out.insert(QStringLiteral("panelsSwapped"),
+        settings.value(QStringLiteral("panelsSwapped"), false).toBool());
+    out.insert(QStringLiteral("timelineOnTop"),
+        settings.value(QStringLiteral("timelineOnTop"), false).toBool());
+    out.insert(QStringLiteral("timelineVisible"),
+        settings.value(QStringLiteral("timelineVisible"), true).toBool());
+    out.insert(QStringLiteral("customWorkspaces"),
+        settings.value(QStringLiteral("customWorkspaces"), QStringLiteral("[]")).toString());
     out.insert(QStringLiteral("inspectorVisible"),
         legacyLayout ? false : settings.value(QStringLiteral("inspectorVisible"), false).toBool());
     out.insert(QStringLiteral("inspectorWidth"),
-        std::clamp(settings.value(QStringLiteral("inspectorWidth"), 256).toInt(), 200, 640));
+        std::clamp(settings.value(QStringLiteral("inspectorWidth"), 256).toInt(), 160, 3000));
     out.insert(QStringLiteral("timelineExpanded"),
         settings.value(QStringLiteral("timelineExpanded"), true).toBool());
     out.insert(QStringLiteral("timelineMaximized"),
         settings.value(QStringLiteral("timelineMaximized"), false).toBool());
     out.insert(QStringLiteral("timelineHeight"),
-        std::clamp(settings.value(QStringLiteral("timelineHeight"), 236).toInt(), 100, 1000));
+        std::clamp(settings.value(QStringLiteral("timelineHeight"), 236).toInt(), 80, 3000));
     out.insert(QStringLiteral("leftTabIndex"),
         std::clamp(settings.value(QStringLiteral("leftTabIndex"), 0).toInt(), 0, 7));
     QString previewQuality = settings.value(QStringLiteral("previewQuality"), QStringLiteral("full")).toString();
@@ -654,17 +664,27 @@ void AppController::saveWorkspaceLayout(const QVariantMap& layout) {
     settings.setValue(QStringLiteral("windowMaximized"),
         layout.value(QStringLiteral("windowMaximized"), false).toBool());
     settings.setValue(QStringLiteral("leftPanelWidth"),
-        std::clamp(layout.value(QStringLiteral("leftPanelWidth"), 380).toInt(), 180, 640));
+        std::clamp(layout.value(QStringLiteral("leftPanelWidth"), 380).toInt(), 160, 3000));
+    settings.setValue(QStringLiteral("leftPanelVisible"),
+        layout.value(QStringLiteral("leftPanelVisible"), true).toBool());
+    settings.setValue(QStringLiteral("panelsSwapped"),
+        layout.value(QStringLiteral("panelsSwapped"), false).toBool());
+    settings.setValue(QStringLiteral("timelineOnTop"),
+        layout.value(QStringLiteral("timelineOnTop"), false).toBool());
+    settings.setValue(QStringLiteral("timelineVisible"),
+        layout.value(QStringLiteral("timelineVisible"), true).toBool());
+    settings.setValue(QStringLiteral("customWorkspaces"),
+        layout.value(QStringLiteral("customWorkspaces"), QStringLiteral("[]")).toString());
     settings.setValue(QStringLiteral("inspectorVisible"),
         layout.value(QStringLiteral("inspectorVisible"), false).toBool());
     settings.setValue(QStringLiteral("inspectorWidth"),
-        std::clamp(layout.value(QStringLiteral("inspectorWidth"), 256).toInt(), 200, 640));
+        std::clamp(layout.value(QStringLiteral("inspectorWidth"), 256).toInt(), 160, 3000));
     settings.setValue(QStringLiteral("timelineExpanded"),
         layout.value(QStringLiteral("timelineExpanded"), true).toBool());
     settings.setValue(QStringLiteral("timelineMaximized"),
         layout.value(QStringLiteral("timelineMaximized"), false).toBool());
     settings.setValue(QStringLiteral("timelineHeight"),
-        std::clamp(layout.value(QStringLiteral("timelineHeight"), 236).toInt(), 100, 1000));
+        std::clamp(layout.value(QStringLiteral("timelineHeight"), 236).toInt(), 80, 3000));
     settings.setValue(QStringLiteral("leftTabIndex"),
         std::clamp(layout.value(QStringLiteral("leftTabIndex"), 0).toInt(), 0, 7));
     QString previewQuality = layout.value(QStringLiteral("previewQuality"), previewQuality_).toString();
@@ -764,8 +784,15 @@ bool AppController::exportCurrentFramePng(const QUrl& targetFileUrl) {
             }
         }
         if (eval.hasActiveEffects()) {
+            const int preW = layer.image.width();
+            const int preH = layer.image.height();
             const double fxTimeSec = std::max(0.0, static_cast<double>(posMs - clip->startMs) / 1000.0);
             layer.image = cernia::media::applyLayerEffects(layer.image, eval.effects, false, fxTimeSec);
+            if (!layer.useNativeSize && !layer.image.isNull() && preW > 0 && preH > 0) {
+                layer.contentAspect = static_cast<double>(preW) / static_cast<double>(preH);
+                layer.expandX = static_cast<double>(layer.image.width()) / static_cast<double>(preW);
+                layer.expandY = static_cast<double>(layer.image.height()) / static_cast<double>(preH);
+            }
         }
         layers.push_back(std::move(layer));
     }
@@ -865,7 +892,7 @@ void AppController::checkForUpdates(bool userInitiated) {
     emit updateStatusChanged();
 
     QNetworkRequest req(QUrl(QStringLiteral("https://api.github.com/repos/c0mplexunreal/Cernia-Desktop/releases?per_page=5")));
-    req.setRawHeader("User-Agent", "Cernia-Desktop/1.0.0-beta");
+    req.setRawHeader("User-Agent", "Cernia-Desktop/1.1.0-beta");
     req.setRawHeader("Accept", "application/vnd.github+json");
     req.setTransferTimeout(4500);
 

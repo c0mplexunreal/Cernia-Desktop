@@ -3,8 +3,8 @@
 IDI_ICON1 ICON "icons/cernia.ico"
 
 VS_VERSION_INFO VERSIONINFO
- FILEVERSION 1,0,0,0
- PRODUCTVERSION 1,0,0,0
+ FILEVERSION 1,1,0,0
+ PRODUCTVERSION 1,1,0,0
  FILEFLAGSMASK 0x3fL
 #ifdef _DEBUG
  FILEFLAGS VS_FF_DEBUG
@@ -21,12 +21,12 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "c0mplexunreal"
             VALUE "FileDescription", "Cernia"
-            VALUE "FileVersion", "1.0.0.0"
+            VALUE "FileVersion", "1.1.0.0"
             VALUE "InternalName", "cernia"
             VALUE "LegalCopyright", "Copyright (c) 2026 c0mplexunreal"
             VALUE "OriginalFilename", "cernia.exe"
             VALUE "ProductName", "Cernia Desktop"
-            VALUE "ProductVersion", "1.0.0-beta"
+            VALUE "ProductVersion", "1.1.0-beta"
         END
     END
     BLOCK "VarFileInfo"

@@ -1,7 +1,7 @@
 param(
     [string]$BuildDir = "out\build\x64-release",
     [string]$OutDir = "dist",
-    [string]$Version = "1.0.0-beta",
+    [string]$Version = "1.1.0-beta",
     [switch]$SkipInstaller
 )
 

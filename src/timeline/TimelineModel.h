@@ -251,6 +251,7 @@ public:
         MaskModeRole,
         GroupIdRole,
         GroupMaskRole,
+        EffectCountRole
     };
 
     explicit TimelineModel(QObject* parent = nullptr);
@@ -450,6 +451,7 @@ public:
         bool recordUndo = true);
     QVariantList orderedLayerIds() const;
     Q_INVOKABLE bool unlinkClip(int clipId);
+    Q_INVOKABLE bool linkSelectedClips();
     Q_INVOKABLE int selectedLinkGroupId() const;
     Q_INVOKABLE bool moveClip(int clipId, int targetTrackIndex, qint64 targetStartMs);
     Q_INVOKABLE bool trimClipLeft(int clipId, qint64 newStartMs, qint64 minClipMs = 40);
@@ -465,6 +467,7 @@ public:
         double opacity,
         double volume,
         bool recordUndo = true);
+    Q_INVOKABLE bool updateClipVolume(int clipId, double volume, bool recordUndo = true);
     Q_INVOKABLE bool updateClipFades(int clipId, qint64 fadeInMs, qint64 fadeOutMs, bool recordUndo = true);
     Q_INVOKABLE bool updateClipText(
         int clipId,
@@ -550,6 +553,7 @@ public:
         double p2,
         bool reversed);
     Q_INVOKABLE bool moveKeyframeTime(int clipId, qint64 oldRelMs, qint64 newRelMs);
+    Q_INVOKABLE bool removeKeyframeAt(int clipId, qint64 relMs, int activeGroup = 0);
 
     Q_INVOKABLE void beginUndoGroup();
     Q_INVOKABLE void endUndoGroup();

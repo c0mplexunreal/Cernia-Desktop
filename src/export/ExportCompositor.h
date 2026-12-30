@@ -28,6 +28,9 @@ struct CompositeLayer {
     bool useNativeSize = false;
     double centerShiftX = 0.0;
     double centerShiftY = 0.0;
+    double expandX = 1.0;
+    double expandY = 1.0;
+    double contentAspect = 0.0;
     QString blendMode = QStringLiteral("normal");
     QString maskMode = QStringLiteral("none");
     int groupId = 0;

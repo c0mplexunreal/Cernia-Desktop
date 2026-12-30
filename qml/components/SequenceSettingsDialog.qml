@@ -157,9 +157,9 @@ Popup {
         }
         customBgError = false
 
-        const parsedW = parseInt(widthInput.text, 10)
-        const parsedH = parseInt(heightInput.text, 10)
-        const parsedF = parseFloat(fpsInput.text)
+        const parsedW = root.draftAspect === "custom" ? parseInt(widthInput.text, 10) : root.draftWidth
+        const parsedH = root.draftAspect === "custom" ? parseInt(heightInput.text, 10) : root.draftHeight
+        const parsedF = root.showMoreFps ? parseFloat(fpsInput.text) : root.draftFps
         const finalW = Math.max(128, Math.min(7680, Math.round((isNaN(parsedW) ? draftWidth : parsedW) / 2) * 2))
         const finalH = Math.max(128, Math.min(4320, Math.round((isNaN(parsedH) ? draftHeight : parsedH) / 2) * 2))
         const finalF = Math.max(1.0, Math.min(240.0, isNaN(parsedF) ? draftFps : parsedF))

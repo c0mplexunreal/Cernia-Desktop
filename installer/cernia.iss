@@ -1,8 +1,8 @@
 #ifndef AppVersion
-  #define AppVersion "1.0.0-beta"
+  #define AppVersion "1.1.0-beta"
 #endif
 #ifndef StageDir
-  #define StageDir "..\dist\Cernia-Desktop-v1.0.0-beta-win64"
+  #define StageDir "..\dist\Cernia-Desktop-v1.1.0-beta-win64"
 #endif
 
 [Setup]

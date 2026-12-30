@@ -254,6 +254,9 @@ AppController::AppController(QObject* parent)
     });
 
     connect(&timelineModel_, &TimelineModel::selectedClipIdChanged, this, [this]() {
+        if (selectedKfClipId_ >= 0 && selectedKfClipId_ != timelineModel_.selectedClipId()) {
+            clearSelectedKeyframe();
+        }
         emit selectedClipInfoChanged();
     });
     connect(&timelineModel_, &TimelineModel::positionMsChanged, this, [this]() {
@@ -427,8 +430,14 @@ void AppController::setSequencePreset(const QString& preset) {
     if (preset == QStringLiteral("9:16")) {
         w = 1080;
         h = 1920;
+    } else if (preset == QStringLiteral("4:5")) {
+        w = 1080;
+        h = 1350;
     } else if (preset == QStringLiteral("1:1")) {
         w = 1080;
+        h = 1080;
+    } else if (preset == QStringLiteral("4:3")) {
+        w = 1440;
         h = 1080;
     }
     setSequenceSettings(w, h, sequenceFps_);
@@ -448,6 +457,7 @@ bool AppController::setSequenceSettings(int width, int height, double fps, const
                        sequenceBackground_ == nextBg);
     if (same) return false;
 
+    const bool sizeChanged = (sequenceWidth_ != clampedW || sequenceHeight_ != clampedH);
     const bool fpsChanged = std::abs(sequenceFps_ - clampedFps) >= 0.0005;
     sequenceWidth_ = clampedW;
     sequenceHeight_ = clampedH;
@@ -455,11 +465,18 @@ bool AppController::setSequenceSettings(int width, int height, double fps, const
     sequenceBackground_ = nextBg;
     sequenceFpsAutoSet_ = true;
 
-    if (clampedW == 1920 && clampedH == 1080) sequencePreset_ = QStringLiteral("16:9");
-    else if (clampedW == 1080 && clampedH == 1920) sequencePreset_ = QStringLiteral("9:16");
-    else if (clampedW == 1080 && clampedH == 1080) sequencePreset_ = QStringLiteral("1:1");
+    const double ratio = static_cast<double>(clampedW) / static_cast<double>(std::max(1, clampedH));
+    if (std::abs(ratio - (16.0 / 9.0)) < 0.02) sequencePreset_ = QStringLiteral("16:9");
+    else if (std::abs(ratio - (9.0 / 16.0)) < 0.02) sequencePreset_ = QStringLiteral("9:16");
+    else if (std::abs(ratio - (4.0 / 5.0)) < 0.02) sequencePreset_ = QStringLiteral("4:5");
+    else if (std::abs(ratio - 1.0) < 0.02) sequencePreset_ = QStringLiteral("1:1");
+    else if (std::abs(ratio - (4.0 / 3.0)) < 0.02) sequencePreset_ = QStringLiteral("4:3");
     else sequencePreset_ = QStringLiteral("Custom");
 
+    if (sizeChanged) {
+        cachedTextFrames_.clear();
+        cachedEffectFrames_.clear();
+    }
     if (previewItem_) previewItem_->setSequenceSize(sequenceWidth_, sequenceHeight_);
 
     if (fpsChanged && timelineModel_.count() > 0) {
@@ -474,8 +491,12 @@ bool AppController::setSequenceSettings(int width, int height, double fps, const
     emit sequenceChanged();
     emit playbackChanged();
     emit selectedClipInfoChanged();
-    if (fpsChanged && previewMode_ == QStringLiteral("program") && !isPlaying_) {
-        refreshScrubPreview();
+    if (previewMode_ == QStringLiteral("program")) {
+        if (isPlaying_) {
+            if (fpsChanged) resyncLivePlayback();
+        } else {
+            refreshScrubPreview();
+        }
     }
     return true;
 }
@@ -683,6 +704,18 @@ void AppController::deleteActiveSelection() {
     if (activePane_ == QStringLiteral("mediaBin") && (!selectedBinIndices_.empty() || selectedBinIndex_ >= 0)) {
         removeSelectedBinItems();
         return;
+    }
+    if (activePane_ == QStringLiteral("timeline") &&
+        selectedKfClipId_ >= 0 && selectedKfRelMs_ >= 0 &&
+        selectedKfClipId_ == timelineModel_.selectedClipId()) {
+        const int cid = selectedKfClipId_;
+        const qint64 relMs = selectedKfRelMs_;
+        const int grp = selectedKfGroup_;
+        if (timelineModel_.removeKeyframeAt(cid, relMs, grp)) {
+            clearSelectedKeyframe();
+            return;
+        }
+        clearSelectedKeyframe();
     }
     if (activePane_ == QStringLiteral("timeline") && timelineModel_.selectedClipId() >= 0) {
         removeSelectedClip();
@@ -1258,6 +1291,51 @@ void AppController::dropExternalUrlsToAudioTrackAt(const QList<QUrl>& urls, int 
 void AppController::unlinkSelectedClip() {
     const int id = timelineModel_.selectedClipId();
     if (id >= 0) timelineModel_.unlinkClip(id);
+}
+
+void AppController::linkSelectedClips() {
+    timelineModel_.linkSelectedClips();
+}
+
+void AppController::toggleLinkSelectedClips() {
+    if (timelineModel_.selectedClipCount() >= 2) {
+        if (!timelineModel_.linkSelectedClips()) {
+            unlinkSelectedClip();
+        }
+        return;
+    }
+    unlinkSelectedClip();
+}
+
+void AppController::selectKeyframe(int clipId, qint64 relMs, int activeGroup) {
+    if (selectedKfClipId_ == clipId && selectedKfRelMs_ == relMs && selectedKfGroup_ == activeGroup) return;
+    selectedKfClipId_ = clipId;
+    selectedKfRelMs_ = relMs;
+    selectedKfGroup_ = activeGroup;
+    emit selectedKeyframeChanged();
+}
+
+void AppController::setClipVolumeById(int clipId, double volume, bool recordUndo) {
+    if (clipId < 0) return;
+    const double nVol = std::clamp(volume, 0.0, 2.0);
+    audioMixer_.setClipVolume(clipId, static_cast<float>(nVol));
+    if (const auto* clip = timelineModel_.clipById(clipId); clip && clip->linkGroupId > 0) {
+        const int gid = clip->linkGroupId;
+        for (const auto& other : timelineModel_.allClips()) {
+            if (other.id != clipId && other.linkGroupId == gid) {
+                audioMixer_.setClipVolume(other.id, static_cast<float>(nVol));
+            }
+        }
+    }
+    timelineModel_.updateClipVolume(clipId, nVol, recordUndo);
+}
+
+void AppController::clearSelectedKeyframe() {
+    if (selectedKfClipId_ < 0 && selectedKfRelMs_ < 0 && selectedKfGroup_ == 0) return;
+    selectedKfClipId_ = -1;
+    selectedKfRelMs_ = -1;
+    selectedKfGroup_ = 0;
+    emit selectedKeyframeChanged();
 }
 
 void AppController::addAudioTrack() {
@@ -1868,7 +1946,7 @@ void AppController::pushProgramLayersToPreview() {
             layer.centerShiftX = cached.centerShiftX;
             layer.centerShiftY = cached.centerShiftY;
             if (eval.hasActiveEffects()) {
-                const double effectScale = layer.useNativeSize ? 1.0 : previewScale();
+                const double effectScale = std::max(0.25, previewScale());
                 const bool timeDriven = cernia::media::hasTimeDrivenEffects(eval.effects);
                 const double fxTimeSec = timeDriven ? std::max(0.0, static_cast<double>(posMs - clip->startMs) / 1000.0) : 0.0;
                 CachedEffectFrame& fx = cachedEffectFrames_[entry.clipId];
@@ -1878,32 +1956,63 @@ void AppController::pushProgramLayersToPreview() {
                     fx.effects = eval.effects;
                     fx.previewScale = effectScale;
                     fx.timeSec = fxTimeSec;
-                    fx.image = cernia::media::applyLayerEffectsScaled(layer.image, eval.effects, effectScale, fxTimeSec);
+                    QImage processed = cernia::media::applyLayerEffectsScaled(layer.image, eval.effects, effectScale, fxTimeSec);
+                    if (effectScale < 0.99 && !processed.isNull()) {
+                        const int scaledInW = std::max(16, static_cast<int>(std::lround(layer.image.width() * effectScale)));
+                        const int scaledInH = std::max(16, static_cast<int>(std::lround(layer.image.height() * effectScale)));
+                        const int restoreW = (processed.width() == scaledInW)
+                            ? layer.image.width()
+                            : std::max(1, static_cast<int>(std::lround(processed.width() / effectScale)));
+                        const int restoreH = (processed.height() == scaledInH)
+                            ? layer.image.height()
+                            : std::max(1, static_cast<int>(std::lround(processed.height() / effectScale)));
+                        processed = processed.scaled(restoreW, restoreH, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+                    }
+                    fx.image = std::move(processed);
                     fx.outFrameId = sharedFrameId_->fetch_add(1);
+                    fx.mbSrcFrameId = 0;
                 }
                 layer.image = fx.image;
                 layer.frameId = fx.outFrameId;
             }
             for (const auto& ef : eval.effects) {
                 if (ef.enabled && ef.type == QStringLiteral("motion_blur")) {
-                    const qint64 dt = std::max<qint64>(8, static_cast<qint64>(std::llround(frameDurationMs() * 0.5)));
-                    const qint64 tPrev = std::max<qint64>(0, posMs - dt);
-                    const qint64 tNext = posMs + dt;
-                    TimelineClip wPrev = resolveLayerWorldTransform(timelineModel_.allClips(), evaluateClipAt(*clip, tPrev), tPrev);
-                    TimelineClip wNext = resolveLayerWorldTransform(timelineModel_.allClips(), evaluateClipAt(*clip, tNext), tNext);
-                    if (const auto camPrev = timelineModel_.activeCameraAtPosition(tPrev)) applyCameraTransform(wPrev, evaluateClipAt(*camPrev, tPrev));
-                    if (const auto camNext = timelineModel_.activeCameraAtPosition(tNext)) applyCameraTransform(wNext, evaluateClipAt(*camNext, tNext));
-                    cernia::media::MotionBlurVelocity vel{
-                        wNext.offsetX - wPrev.offsetX,
-                        wNext.offsetY - wPrev.offsetY,
-                        wNext.rotationDeg - wPrev.rotationDeg,
-                        (wNext.scale - wPrev.scale) / std::max(0.1, world.scale)
-                    };
-                    QImage blurred = cernia::media::applyMotionBlurVelocity(
-                        layer.image, ef.param1, static_cast<int>(std::lround(ef.param2)), vel);
-                    if (blurred.cacheKey() != layer.image.cacheKey()) {
-                        layer.image = std::move(blurred);
-                        layer.frameId = sharedFrameId_->fetch_add(1);
+                    CachedEffectFrame& fx = cachedEffectFrames_[entry.clipId];
+                    const double mbScale = std::max(0.25, previewScale());
+                    if (fx.mbSrcFrameId != layer.frameId || fx.mbPosMs != posMs || std::abs(fx.mbScale - mbScale) > 1e-4) {
+                        const qint64 dt = std::max<qint64>(8, static_cast<qint64>(std::llround(frameDurationMs() * 0.5)));
+                        const qint64 tPrev = std::max<qint64>(0, posMs - dt);
+                        const qint64 tNext = posMs + dt;
+                        TimelineClip wPrev = resolveLayerWorldTransform(timelineModel_.allClips(), evaluateClipAt(*clip, tPrev), tPrev);
+                        TimelineClip wNext = resolveLayerWorldTransform(timelineModel_.allClips(), evaluateClipAt(*clip, tNext), tNext);
+                        if (const auto camPrev = timelineModel_.activeCameraAtPosition(tPrev)) applyCameraTransform(wPrev, evaluateClipAt(*camPrev, tPrev));
+                        if (const auto camNext = timelineModel_.activeCameraAtPosition(tNext)) applyCameraTransform(wNext, evaluateClipAt(*camNext, tNext));
+                        cernia::media::MotionBlurVelocity vel{
+                            wNext.offsetX - wPrev.offsetX,
+                            wNext.offsetY - wPrev.offsetY,
+                            wNext.rotationDeg - wPrev.rotationDeg,
+                            (wNext.scale - wPrev.scale) / std::max(0.1, world.scale)
+                        };
+                        QImage blurred = cernia::media::applyMotionBlurVelocity(
+                            layer.image, ef.param1, static_cast<int>(std::lround(ef.param2)), vel);
+                        fx.mbSrcFrameId = layer.frameId;
+                        fx.mbPosMs = posMs;
+                        fx.mbScale = mbScale;
+                        if (blurred.cacheKey() != layer.image.cacheKey()) {
+                            fx.mbImage = std::move(blurred);
+                            fx.mbOutFrameId = sharedFrameId_->fetch_add(1);
+                        } else {
+                            fx.mbImage = QImage();
+                            fx.mbOutFrameId = 0;
+                        }
+                    }
+                    if (!fx.mbImage.isNull() && fx.mbOutFrameId != 0) {
+                        if (layer.image.width() > 0 && layer.image.height() > 0 && !layer.useNativeSize) {
+                            layer.expandX *= static_cast<double>(fx.mbImage.width()) / static_cast<double>(layer.image.width());
+                            layer.expandY *= static_cast<double>(fx.mbImage.height()) / static_cast<double>(layer.image.height());
+                        }
+                        layer.image = fx.mbImage;
+                        layer.frameId = fx.mbOutFrameId;
                     }
                 }
             }
@@ -1932,45 +2041,81 @@ void AppController::pushProgramLayersToPreview() {
                     fx.timeSec = fxTimeSec;
                     QImage img = layer.image;
                     fx.styleScaleFactor = 1.0;
+                    fx.expandX = 1.0;
+                    fx.expandY = 1.0;
+                    fx.contentAspect = 0.0;
                     if (needStyle) {
                         auto styled = cernia::media::applyRasterLayerStyle(img, style);
                         img = std::move(styled.image);
                         fx.styleScaleFactor = styled.scaleFactor;
                     }
                     if (needFx) {
+                        const int preW = (effectScale > 0.0 && effectScale < 0.99)
+                            ? std::max(16, static_cast<int>(std::lround(img.width() * effectScale)))
+                            : img.width();
+                        const int preH = (effectScale > 0.0 && effectScale < 0.99)
+                            ? std::max(16, static_cast<int>(std::lround(img.height() * effectScale)))
+                            : img.height();
                         img = cernia::media::applyLayerEffectsScaled(img, eval.effects, effectScale, fxTimeSec);
+                        if (!img.isNull() && preW > 0 && preH > 0) {
+                            fx.contentAspect = static_cast<double>(preW) / static_cast<double>(preH);
+                            fx.expandX = static_cast<double>(img.width()) / static_cast<double>(preW);
+                            fx.expandY = static_cast<double>(img.height()) / static_cast<double>(preH);
+                        }
                     }
                     fx.image = std::move(img);
                     fx.outFrameId = sharedFrameId_->fetch_add(1);
+                    fx.mbSrcFrameId = 0;
                 }
                 layer.image = fx.image;
                 layer.frameId = fx.outFrameId;
                 layer.scale *= fx.styleScaleFactor;
                 layer.scaleY *= fx.styleScaleFactor;
+                layer.expandX = fx.expandX;
+                layer.expandY = fx.expandY;
+                layer.contentAspect = fx.contentAspect;
             }
             for (const auto& ef : eval.effects) {
                 if (ef.enabled && ef.type == QStringLiteral("motion_blur")) {
-                    const qint64 dt = std::max<qint64>(8, static_cast<qint64>(std::llround(frameDurationMs() * 0.5)));
-                    const qint64 tPrev = std::max<qint64>(0, posMs - dt);
-                    const qint64 tNext = posMs + dt;
-                    TimelineClip wPrev = resolveLayerWorldTransform(timelineModel_.allClips(), evaluateClipAt(*clip, tPrev), tPrev);
-                    TimelineClip wNext = resolveLayerWorldTransform(timelineModel_.allClips(), evaluateClipAt(*clip, tNext), tNext);
-                    if (const auto camPrev = timelineModel_.activeCameraAtPosition(tPrev)) applyCameraTransform(wPrev, evaluateClipAt(*camPrev, tPrev));
-                    if (const auto camNext = timelineModel_.activeCameraAtPosition(tNext)) applyCameraTransform(wNext, evaluateClipAt(*camNext, tNext));
-                    const double scaleRatio = layer.image.width() > 0 && sequenceWidth_ > 0
-                        ? static_cast<double>(layer.image.width()) / static_cast<double>(sequenceWidth_)
-                        : 1.0;
-                    cernia::media::MotionBlurVelocity vel{
-                        (wNext.offsetX - wPrev.offsetX) * scaleRatio,
-                        (wNext.offsetY - wPrev.offsetY) * scaleRatio,
-                        wNext.rotationDeg - wPrev.rotationDeg,
-                        (wNext.scale - wPrev.scale) / std::max(0.1, world.scale)
-                    };
-                    QImage blurred = cernia::media::applyMotionBlurVelocity(
-                        layer.image, ef.param1, static_cast<int>(std::lround(ef.param2)), vel);
-                    if (blurred.cacheKey() != layer.image.cacheKey()) {
-                        layer.image = std::move(blurred);
-                        layer.frameId = sharedFrameId_->fetch_add(1);
+                    CachedEffectFrame& fx = cachedEffectFrames_[entry.clipId];
+                    const double mbScale = std::max(0.25, previewScale());
+                    if (fx.mbSrcFrameId != layer.frameId || fx.mbPosMs != posMs || std::abs(fx.mbScale - mbScale) > 1e-4) {
+                        const qint64 dt = std::max<qint64>(8, static_cast<qint64>(std::llround(frameDurationMs() * 0.5)));
+                        const qint64 tPrev = std::max<qint64>(0, posMs - dt);
+                        const qint64 tNext = posMs + dt;
+                        TimelineClip wPrev = resolveLayerWorldTransform(timelineModel_.allClips(), evaluateClipAt(*clip, tPrev), tPrev);
+                        TimelineClip wNext = resolveLayerWorldTransform(timelineModel_.allClips(), evaluateClipAt(*clip, tNext), tNext);
+                        if (const auto camPrev = timelineModel_.activeCameraAtPosition(tPrev)) applyCameraTransform(wPrev, evaluateClipAt(*camPrev, tPrev));
+                        if (const auto camNext = timelineModel_.activeCameraAtPosition(tNext)) applyCameraTransform(wNext, evaluateClipAt(*camNext, tNext));
+                        const double scaleRatio = layer.image.width() > 0 && sequenceWidth_ > 0
+                            ? static_cast<double>(layer.image.width()) / static_cast<double>(sequenceWidth_)
+                            : 1.0;
+                        cernia::media::MotionBlurVelocity vel{
+                            (wNext.offsetX - wPrev.offsetX) * scaleRatio,
+                            (wNext.offsetY - wPrev.offsetY) * scaleRatio,
+                            wNext.rotationDeg - wPrev.rotationDeg,
+                            (wNext.scale - wPrev.scale) / std::max(0.1, world.scale)
+                        };
+                        QImage blurred = cernia::media::applyMotionBlurVelocity(
+                            layer.image, ef.param1, static_cast<int>(std::lround(ef.param2)), vel);
+                        fx.mbSrcFrameId = layer.frameId;
+                        fx.mbPosMs = posMs;
+                        fx.mbScale = mbScale;
+                        if (blurred.cacheKey() != layer.image.cacheKey()) {
+                            fx.mbImage = std::move(blurred);
+                            fx.mbOutFrameId = sharedFrameId_->fetch_add(1);
+                        } else {
+                            fx.mbImage = QImage();
+                            fx.mbOutFrameId = 0;
+                        }
+                    }
+                    if (!fx.mbImage.isNull() && fx.mbOutFrameId != 0) {
+                        if (layer.image.width() > 0 && layer.image.height() > 0 && !layer.useNativeSize) {
+                            layer.expandX *= static_cast<double>(fx.mbImage.width()) / static_cast<double>(layer.image.width());
+                            layer.expandY *= static_cast<double>(fx.mbImage.height()) / static_cast<double>(layer.image.height());
+                        }
+                        layer.image = fx.mbImage;
+                        layer.frameId = fx.mbOutFrameId;
                     }
                 }
             }
@@ -1997,6 +2142,9 @@ void AppController::pushProgramLayersToPreview() {
             composite.useNativeSize = layer.useNativeSize;
             composite.centerShiftX = layer.centerShiftX;
             composite.centerShiftY = layer.centerShiftY;
+            composite.expandX = layer.expandX;
+            composite.expandY = layer.expandY;
+            composite.contentAspect = layer.contentAspect;
             composite.blendMode = entry.blendMode;
             composite.maskMode = eval.maskMode;
             composite.groupId = eval.groupId;

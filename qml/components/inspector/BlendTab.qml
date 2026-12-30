@@ -19,7 +19,8 @@ ColumnLayout {
         return blendListModel.get(0)
     }
 
-    function applyBlendMode(modeValue) {
+    function applyBlendMode(modeValue, recordUndo) {
+        const commit = recordUndo === undefined ? true : recordUndo
         appController.setSelectedLayerTransform(
             appController.selectedClipScale,
             appController.selectedClipScaleY,
@@ -31,7 +32,7 @@ ColumnLayout {
             appController.selectedClipPivotY,
             appController.selectedClipOpacity,
             modeValue,
-            true)
+            commit)
     }
 
     ListModel {
@@ -96,7 +97,7 @@ ColumnLayout {
     Rectangle {
         id: blendSelector
         Layout.fillWidth: true
-        Layout.preferredHeight: 38
+        Layout.preferredHeight: 44
         radius: Theme.radiusSm
         color: blendTriggerMouse.containsMouse || blendPopup.opened ? Theme.bgSurfaceHover : Theme.bgRecessed
         border.width: 1
@@ -113,15 +114,15 @@ ColumnLayout {
             spacing: 8
 
             Image {
-                Layout.preferredWidth: 36
-                Layout.preferredHeight: 22
+                Layout.preferredWidth: 48
+                Layout.preferredHeight: 28
                 source: "image://fxpreview/blend/" + (blendSelector.activeEntry ? blendSelector.activeEntry.value : "normal")
                 cache: true
                 smooth: true
                 mipmap: true
                 fillMode: Image.Stretch
-                sourceSize.width: 72
-                sourceSize.height: 44
+                sourceSize.width: 96
+                sourceSize.height: 56
             }
 
             Text {
@@ -176,12 +177,26 @@ ColumnLayout {
 
         Popup {
             id: blendPopup
+            property string origBlendMode: ""
+            property bool committed: false
             x: 0
             y: blendSelector.height + 4
-            width: blendSelector.width
-            height: 332
-            padding: 5
+            width: Math.max(blendSelector.width, 286)
+            height: 416
+            padding: 6
+            focus: true
             closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+
+            onOpened: {
+                committed = false
+                origBlendMode = appController.selectedClipBlendMode || "normal"
+            }
+            onClosed: {
+                if (!committed && origBlendMode.length > 0 && appController.selectedClipBlendMode !== origBlendMode) {
+                    blendTab.applyBlendMode(origBlendMode, false)
+                }
+                origBlendMode = ""
+            }
 
             enter: Transition {
                 NumberAnimation { property: "opacity"; from: 0.0; to: 1.0; duration: Theme.animFast; easing.type: Theme.animEase }
@@ -242,7 +257,7 @@ ColumnLayout {
                     required property string group
                     readonly property bool isSelected: appController.selectedClipBlendMode === value
                     width: blendListView.width - 6
-                    height: 34
+                    height: 44
                     radius: Theme.radiusXs
                     color: isSelected
                         ? Theme.accentSoft
@@ -254,18 +269,18 @@ ColumnLayout {
                         anchors.fill: parent
                         anchors.leftMargin: 6
                         anchors.rightMargin: 8
-                        spacing: 8
+                        spacing: 10
 
                         Image {
-                            Layout.preferredWidth: 42
-                            Layout.preferredHeight: 26
+                            Layout.preferredWidth: 64
+                            Layout.preferredHeight: 36
                             source: "image://fxpreview/blend/" + blendRow.value
                             cache: true
                             smooth: true
                             mipmap: true
                             fillMode: Image.Stretch
-                            sourceSize.width: 72
-                            sourceSize.height: 44
+                            sourceSize.width: 128
+                            sourceSize.height: 72
                         }
 
                         Text {
@@ -284,8 +299,12 @@ ColumnLayout {
                         anchors.fill: parent
                         hoverEnabled: true
                         cursorShape: Qt.PointingHandCursor
+                        onEntered: {
+                            if (blendPopup.opened) blendTab.applyBlendMode(blendRow.value, false)
+                        }
                         onClicked: {
-                            blendTab.applyBlendMode(blendRow.value)
+                            blendPopup.committed = true
+                            blendTab.applyBlendMode(blendRow.value, true)
                             blendPopup.close()
                         }
                     }

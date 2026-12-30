@@ -16,6 +16,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <utility>
 
 namespace cernia::media {
@@ -78,10 +79,40 @@ void blurVertical(const QImage& src, QImage& dst, int radius) {
 }
 
 void gaussianBlur(QImage& image, int radius) {
-    QImage temp(image.size(), QImage::Format_RGBA8888);
-    for (int pass = 0; pass < 2; ++pass) {
-        blurHorizontal(image, temp, radius);
-        blurVertical(temp, image, radius);
+    if (radius <= 0 || image.isNull()) return;
+    QImage premul = image.convertToFormat(QImage::Format_RGBA8888_Premultiplied);
+    QImage temp(premul.size(), QImage::Format_RGBA8888_Premultiplied);
+    const int boxCount = 3;
+    const double sigma = std::max(1.0, static_cast<double>(radius) * 0.55);
+    const double wIdeal = std::sqrt((12.0 * sigma * sigma / boxCount) + 1.0);
+    int wl = static_cast<int>(std::floor(wIdeal));
+    if (wl % 2 == 0) --wl;
+    wl = std::max(1, wl);
+    const int wu = wl + 2;
+    const double mIdeal = (12.0 * sigma * sigma
+        - static_cast<double>(boxCount * wl * wl + 4 * boxCount * wl + 3 * boxCount))
+        / static_cast<double>(-4 * wl - 4);
+    const int m = std::clamp(static_cast<int>(std::lround(mIdeal)), 0, boxCount);
+    for (int pass = 0; pass < boxCount; ++pass) {
+        const int pRad = ((pass < m ? wl : wu) - 1) / 2;
+        if (pRad <= 0) continue;
+        blurHorizontal(premul, temp, pRad);
+        blurVertical(temp, premul, pRad);
+    }
+    const QImage unpremul = premul.convertToFormat(image.format());
+    const int w = image.width();
+    const int h = image.height();
+    const size_t rowBytes = static_cast<size_t>(w) * 4;
+    if (unpremul.size() == image.size() && image.depth() == 32) {
+        uchar* dstBits = image.bits();
+        const int dstBpl = image.bytesPerLine();
+        const uchar* srcBits = unpremul.constBits();
+        const int srcBpl = unpremul.bytesPerLine();
+        for (int y = 0; y < h; ++y) {
+            std::memcpy(dstBits + static_cast<size_t>(y) * dstBpl, srcBits + static_cast<size_t>(y) * srcBpl, rowBytes);
+        }
+    } else {
+        image = unpremul;
     }
 }
 
@@ -468,18 +499,37 @@ void noiseGrain(QImage& image, double amount, bool monochrome) {
 void perspectiveTilt(QImage& image, double tiltX, double tiltY) {
     const int width = image.width();
     const int height = image.height();
-    QImage out(image.size(), image.format());
+    double maxAbsU = 1.0;
+    double maxAbsV = 1.0;
+    const double kCorners[4][2] = { {-1.0, -1.0}, {1.0, -1.0}, {-1.0, 1.0}, {1.0, 1.0} };
+    for (const auto& c : kCorners) {
+        const double su = c[0];
+        const double sv = c[1];
+        const double det = 1.0 - su * sv * tiltX * tiltY;
+        if (std::abs(det) > 0.15) {
+            const double u = std::clamp(su * (1.0 + sv * tiltX) / det, -3.5, 3.5);
+            const double v = std::clamp(sv * (1.0 + su * tiltY) / det, -3.5, 3.5);
+            maxAbsU = std::max(maxAbsU, std::abs(u));
+            maxAbsV = std::max(maxAbsV, std::abs(v));
+        }
+    }
+    const bool expanded = (maxAbsU > 1.005) || (maxAbsV > 1.005);
+    const int outW = expanded ? std::clamp(static_cast<int>(std::ceil(maxAbsU * width)) + 6, width, 3840) : width;
+    const int outH = expanded ? std::clamp(static_cast<int>(std::ceil(maxAbsV * height)) + 6, height, 3840) : height;
+    const double outCx = outW * 0.5;
+    const double outCy = outH * 0.5;
+    QImage out(outW, outH, image.format());
     out.fill(Qt::transparent);
     const uchar* srcBits = image.constBits();
     const int srcBpl = image.bytesPerLine();
     uchar* outBits = out.bits();
     const int outBpl = out.bytesPerLine();
-    parallelForRows(height, [&](int y0, int y1) {
+    parallelForRows(outH, [&](int y0, int y1) {
         for (int y = y0; y < y1; ++y) {
-            const double v = (y + 0.5) / height * 2.0 - 1.0;
+            const double v = ((y + 0.5) - outCy) / std::max(1.0, height * 0.5);
             uchar* dst = outBits + static_cast<size_t>(y) * outBpl;
-            for (int x = 0; x < width; ++x) {
-                const double u = (x + 0.5) / width * 2.0 - 1.0;
+            for (int x = 0; x < outW; ++x) {
+                const double u = ((x + 0.5) - outCx) / std::max(1.0, width * 0.5);
                 const double denomX = 1.0 + tiltX * v;
                 const double denomY = 1.0 + tiltY * u;
                 if (std::abs(denomX) < 0.15 || std::abs(denomY) < 0.15) continue;
@@ -817,24 +867,35 @@ void swingMotion(QImage& image, double freqHz, double angle1Deg, double angle2De
     const int h = image.height();
     const double cx = (w - 1) * 0.5;
     const double cy = (h - 1) * 0.5;
-    QImage out(w, h, QImage::Format_RGBA8888);
+    const int outW = std::clamp(static_cast<int>(std::ceil(std::abs(w * cosA) + std::abs(h * sinA))) + 4, w, 3840);
+    const int outH = std::clamp(static_cast<int>(std::ceil(std::abs(w * sinA) + std::abs(h * cosA))) + 4, h, 3840);
+    const double outCx = (outW - 1) * 0.5;
+    const double outCy = (outH - 1) * 0.5;
+    QImage out(outW, outH, QImage::Format_RGBA8888);
     out.fill(Qt::transparent);
     const uchar* srcBits = image.constBits();
     const int srcBpl = image.bytesPerLine();
     uchar* outBits = out.bits();
     const int outBpl = out.bytesPerLine();
-    parallelForRows(h, [&](int y0, int y1) {
+    parallelForRows(outH, [&](int y0, int y1) {
         for (int y = y0; y < y1; ++y) {
-            const double ry = y - cy;
+            const double ry = y - outCy;
             uchar* dstRow = outBits + static_cast<size_t>(y) * outBpl;
-            for (int x = 0; x < w; ++x) {
-                const double rx = x - cx;
-                const int sx = static_cast<int>(std::lround(cx + rx * cosA - ry * sinA));
-                const int sy = static_cast<int>(std::lround(cy + rx * sinA + ry * cosA));
-                if (sx < 0 || sx >= w || sy < 0 || sy >= h) continue;
-                const uchar* sp = srcBits + static_cast<size_t>(sy) * srcBpl + sx * 4;
+            for (int x = 0; x < outW; ++x) {
+                const double rx = x - outCx;
+                const double sx = cx + rx * cosA - ry * sinA;
+                const double sy = cy + rx * sinA + ry * cosA;
+                if (sx < -1.0 || sy < -1.0 || sx > w || sy > h) continue;
+                const double ex = std::min({ sx + 1.0, static_cast<double>(w) - sx, 1.0 });
+                const double ey = std::min({ sy + 1.0, static_cast<double>(h) - sy, 1.0 });
+                const double edgeAa = std::clamp(std::min(ex, ey), 0.0, 1.0);
+                uchar sp[4];
+                detail::sampleBilinearRgba(srcBits, w, h, srcBpl, sx, sy, sp);
                 uchar* dp = dstRow + x * 4;
-                dp[0] = sp[0]; dp[1] = sp[1]; dp[2] = sp[2]; dp[3] = sp[3];
+                dp[0] = sp[0];
+                dp[1] = sp[1];
+                dp[2] = sp[2];
+                dp[3] = static_cast<uchar>(std::clamp(static_cast<int>(std::lround(sp[3] * edgeAa)), 0, 255));
             }
         }
     });
@@ -1039,59 +1100,59 @@ void colorizeTint(QImage& image, double strength, bool preserveLuma, const QStri
 
 void runSingleEffectCpu(QImage& image, const LayerEffect& effect, double scale, double timeSec) {
     if (effect.type == QStringLiteral("gaussian_blur")) {
-        const int radius = std::clamp(static_cast<int>(std::lround(effect.param1 * scale)), 0, 40);
+        const int radius = std::clamp(static_cast<int>(std::lround(effect.param1 * scale)), 0, 120);
         if (radius > 0) gaussianBlur(image, radius);
     } else if (effect.type == QStringLiteral("brightness_contrast")) {
-        const double brightness = std::clamp(effect.param1, -1.0, 1.0);
-        const double contrast = std::clamp(effect.param2, -1.0, 1.0);
+        const double brightness = std::clamp(effect.param1, -4.0, 4.0);
+        const double contrast = std::clamp(effect.param2, -4.0, 4.0);
         brightnessContrast(image, brightness, contrast);
     } else if (effect.type == QStringLiteral("hue_saturation")) {
-        const double hueDeg = std::clamp(effect.param1, -180.0, 180.0);
-        const double satDelta = std::clamp(effect.param2, -1.0, 1.0);
+        const double hueDeg = std::clamp(effect.param1, -36000000.0, 36000000.0);
+        const double satDelta = std::clamp(effect.param2, -4.0, 4.0);
         hueSaturation(image, hueDeg, satDelta);
     } else if (effect.type == QStringLiteral("vignette")) {
-        const double size = std::clamp(effect.param1, 0.1, 1.0);
-        const double strength = std::clamp(effect.param2, 0.0, 1.0);
+        const double size = std::clamp(effect.param1, 0.01, 4.0);
+        const double strength = std::clamp(effect.param2, 0.0, 4.0);
         vignette(image, size, strength);
     } else if (effect.type == QStringLiteral("tiles")) {
-        const double crop = std::clamp(effect.param1, 1.0, 4.0);
+        const double crop = std::clamp(effect.param1, 0.1, 16.0);
         tiles(image, crop, effect.param2 >= 0.5);
     } else if (effect.type == QStringLiteral("exposure_gamma")) {
-        exposureGamma(image, std::clamp(effect.param1, -2.0, 2.0), std::clamp(effect.param2, 0.2, 3.0));
+        exposureGamma(image, std::clamp(effect.param1, -8.0, 8.0), std::clamp(effect.param2, 0.05, 10.0));
     } else if (effect.type == QStringLiteral("invert_color")) {
         invertColor(image, std::clamp(effect.param1, 0.0, 1.0), effect.param2 >= 0.5);
     } else if (effect.type == QStringLiteral("edge_glow")) {
-        edgeGlow(image, std::clamp(effect.param1, 0.0, 2.0), std::clamp(effect.param2, 0.0, 1.0));
+        edgeGlow(image, std::clamp(effect.param1, 0.0, 10.0), std::clamp(effect.param2, 0.0, 4.0));
     } else if (effect.type == QStringLiteral("directional_blur")) {
-        directionalBlur(image, std::clamp(effect.param1, 0.0, 40.0), effect.param2, scale);
+        directionalBlur(image, std::clamp(effect.param1, 0.0, 200.0), effect.param2, scale);
     } else if (effect.type == QStringLiteral("wave_warp")) {
-        waveWarp(image, std::clamp(effect.param1, 0.0, 60.0), std::clamp(effect.param2, 1.0, 20.0), scale);
+        waveWarp(image, std::clamp(effect.param1, 0.0, 400.0), std::clamp(effect.param2, 0.1, 100.0), scale);
     } else if (effect.type == QStringLiteral("pinch_bulge")) {
-        pinchBulge(image, std::clamp(effect.param1, -1.0, 1.0), std::clamp(effect.param2, 0.1, 1.0));
+        pinchBulge(image, std::clamp(effect.param1, -4.0, 4.0), std::clamp(effect.param2, 0.05, 4.0));
     } else if (effect.type == QStringLiteral("noise_grain")) {
-        noiseGrain(image, std::clamp(effect.param1, 0.0, 1.0), effect.param2 >= 0.5);
+        noiseGrain(image, std::clamp(effect.param1, 0.0, 2.0), effect.param2 >= 0.5);
     } else if (effect.type == QStringLiteral("perspective_tilt")) {
-        perspectiveTilt(image, std::clamp(effect.param1, -1.0, 1.0), std::clamp(effect.param2, -1.0, 1.0));
+        perspectiveTilt(image, std::clamp(effect.param1, -4.0, 4.0), std::clamp(effect.param2, -4.0, 4.0));
     } else if (effect.type == QStringLiteral("oscillate_shift")) {
-        oscillateShift(image, std::clamp(effect.param1, -200.0, 200.0), std::clamp(effect.param2, -200.0, 200.0), scale);
+        oscillateShift(image, std::clamp(effect.param1, -100000.0, 100000.0), std::clamp(effect.param2, -100000.0, 100000.0), scale);
     } else if (effect.type == QStringLiteral("mirror_repeat")) {
         mirrorRepeat(image, effect.param1 >= 0.5, effect.param2 >= 0.5);
     } else if (effect.type == QStringLiteral("chroma_key")) {
-        chromaKey(image, effect.param1, std::clamp(effect.param2, 0.05, 0.6));
+        chromaKey(image, effect.param1, std::clamp(effect.param2, 0.01, 1.0));
     } else if (effect.type == QStringLiteral("alpha_fade")) {
         alphaFade(image, std::clamp(effect.param1, 0.0, 1.0), std::clamp(effect.param2, 0.0, 1.0));
     } else if (effect.type == QStringLiteral("outline_highlight")) {
-        outlineHighlight(image, std::clamp(effect.param1, 0.0, 1.0), std::clamp(effect.param2, 1.0, 10.0), scale);
+        outlineHighlight(image, std::clamp(effect.param1, 0.0, 1.0), std::clamp(effect.param2, 1.0, 60.0), scale);
     } else if (effect.type == QStringLiteral("pixelate")) {
-        pixelate(image, std::clamp(effect.param1, 2.0, 64.0), std::clamp(effect.param2, 0.0, 1.0), scale);
+        pixelate(image, std::clamp(effect.param1, 2.0, 512.0), std::clamp(effect.param2, 0.0, 1.0), scale);
     } else if (effect.type == QStringLiteral("rgb_split")) {
-        rgbSplit(image, std::clamp(effect.param1, 0.0, 40.0), effect.param2, scale);
+        rgbSplit(image, std::clamp(effect.param1, 0.0, 400.0), effect.param2, scale);
     } else if (effect.type == QStringLiteral("posterize")) {
         posterize(image, effect.param1, std::clamp(effect.param2, 0.0, 1.0));
     } else if (effect.type == QStringLiteral("oscillate")) {
-        oscillateMotion(image, effect.param1, std::clamp(effect.param2, 0.1, 10.0), std::clamp(effect.param3, 0.0, 200.0), effect.param4, scale, timeSec);
+        oscillateMotion(image, effect.param1, std::clamp(effect.param2, 0.01, 60.0), std::clamp(effect.param3, 0.0, 10000.0), effect.param4, scale, timeSec);
     } else if (effect.type == QStringLiteral("swing")) {
-        swingMotion(image, std::clamp(effect.param1, 0.1, 10.0), std::clamp(effect.param2, -90.0, 90.0), std::clamp(effect.param3, -90.0, 90.0), effect.param4, timeSec);
+        swingMotion(image, std::clamp(effect.param1, 0.01, 60.0), std::clamp(effect.param2, -36000000.0, 36000000.0), std::clamp(effect.param3, -36000000.0, 36000000.0), effect.param4, timeSec);
     } else if (effect.type == QStringLiteral("zoom_blur")) {
         zoomBlur(image, effect.param1, effect.param2, effect.param3, static_cast<int>(std::lround(effect.param4)));
     } else if (effect.type == QStringLiteral("glow")) {

@@ -195,9 +195,11 @@ QSGNode* VideoPreviewItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData
                 slot.lastSize.width() * mapX,
                 slot.lastSize.height() * mapY);
         } else {
-            const double aspect = static_cast<double>(slot.lastSize.width()) / static_cast<double>(slot.lastSize.height());
-            const double targetW = std::min(width(), height() * aspect);
-            const double targetH = std::min(height(), width() / aspect);
+            const double aspect = layer.contentAspect > 0.01
+                ? layer.contentAspect
+                : (static_cast<double>(slot.lastSize.width()) / static_cast<double>(slot.lastSize.height()));
+            const double targetW = std::min(width(), height() * aspect) * std::max(0.01, layer.expandX);
+            const double targetH = std::min(height(), width() / aspect) * std::max(0.01, layer.expandY);
             const double x = (width() - targetW) * 0.5;
             const double y = (height() - targetH) * 0.5;
             rect = QRectF(x, y, targetW, targetH);
@@ -214,9 +216,9 @@ QSGNode* VideoPreviewItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData
         if (std::abs(layer.rotationDeg) > 1e-4) {
             mat.rotate(static_cast<float>(layer.rotationDeg), 0.0f, 0.0f, 1.0f);
         }
-        const double zScale = 1000.0 / std::clamp(1000.0 - layer.offsetZ, 80.0, 4000.0);
-        const float sx = static_cast<float>(std::clamp(layer.scale, 0.05, 8.0) * zScale);
-        const float sy = static_cast<float>(std::clamp(layer.scaleY, 0.05, 8.0) * zScale);
+        const double zScale = 1000.0 / std::clamp(1000.0 - layer.offsetZ, 1.0, 1001000.0);
+        const float sx = static_cast<float>(std::clamp(layer.scale, 0.0001, 1000.0) * zScale);
+        const float sy = static_cast<float>(std::clamp(layer.scaleY, 0.0001, 1000.0) * zScale);
         mat.scale((layer.flipH ? -1.0f : 1.0f) * sx, (layer.flipV ? -1.0f : 1.0f) * sy, 1.0f);
         if (std::abs(layer.skewX) > 1e-4 || std::abs(layer.skewY) > 1e-4) {
             QMatrix4x4 sh;

@@ -2240,7 +2240,7 @@ void testPhase11DEffectsCatalog() {
         assert(std::abs(effect.param1 - meta.param1.defaultVal) < 1e-9);
         assert(std::abs(effect.param2 - (meta.hasParam2 ? meta.param2.defaultVal : 0.0)) < 1e-9);
         const QImage out = cernia::media::applyLayerEffects(source, { effect });
-        assert(!out.isNull() && out.size() == QSize(64, 64));
+        assert(!out.isNull() && out.width() >= 64 && out.height() >= 64 && out.width() <= 3840 && out.height() <= 3840);
     }
     const auto renderType = [&](const QString& type) {
         const cernia::media::LayerEffect effect = cernia::media::makeDefaultLayerEffect(1, type);
@@ -2255,8 +2255,25 @@ void testPhase11DEffectsCatalog() {
              QStringLiteral("wave_warp"),
              QStringLiteral("perspective_tilt") }) {
         const QImage out = renderType(type);
-        assert(!out.isNull() && out.size() == QSize(64, 64));
-        assert(diffCount(source, out) > 0);
+        assert(!out.isNull() && out.width() >= 64 && out.height() >= 64);
+        assert(out.size() != source.size() || diffCount(source, out) > 0);
+    }
+    {
+        cernia::media::LayerEffect flipFx = cernia::media::makeDefaultLayerEffect(1, QStringLiteral("flip_layer"));
+        flipFx.param1 = 150.0;
+        flipFx.param2 = 25.0;
+        flipFx.param3 = 0.6;
+        const QImage flipOut = cernia::media::applyLayerEffects(source, { flipFx });
+        assert(!flipOut.isNull() && (flipOut.width() > 64 || flipOut.height() > 64));
+        for (int x = 0; x < flipOut.width(); ++x) {
+            assert(flipOut.constScanLine(0)[x * 4 + 3] == 0);
+            assert(flipOut.constScanLine(flipOut.height() - 1)[x * 4 + 3] == 0);
+        }
+        for (int y = 0; y < flipOut.height(); ++y) {
+            const uchar* row = flipOut.constScanLine(y);
+            assert(row[3] == 0);
+            assert(row[(flipOut.width() - 1) * 4 + 3] == 0);
+        }
     }
 
     const QString tempRoot = QDir::tempPath() + QStringLiteral("/cernia_phase11d_") +
@@ -2805,12 +2822,33 @@ void testPhase16BEffectsAndSpeedRamp() {
 
     assert(model.toggleKeyframe(sid, QStringLiteral("speed"), 0));
     assert(model.updateClipSpeed(sid, 0.5, true));
-    model.setPositionMs(2000);
     assert(model.updateClipSpeed(sid, 2.5, true));
     const TimelineClip* speedClip = model.clipById(sid);
     assert(speedClip != nullptr);
-    const qint64 integratedEnd = integrateClipSourceMs(*speedClip, 2000);
-    assert(std::abs(integratedEnd - 3000) <= 50);
+    assert(speedClip->keyframes.find("speed") == speedClip->keyframes.end());
+    assert(std::abs(speedClip->speed - 2.5) < 1e-4);
+
+    assert(model.toggleKeyframe(sid, QStringLiteral("opacity"), 500));
+    assert(model.hasKeyframeAt(sid, QStringLiteral("opacity"), 500));
+    assert(model.removeKeyframeAt(sid, 500, 0));
+    assert(!model.hasKeyframeAt(sid, QStringLiteral("opacity"), 500));
+    assert(model.clipById(sid) != nullptr);
+
+    const int sid2 = model.addShapeClipAt(QStringLiteral("ellipse"), 0, 2000, 16.0 / 9.0);
+    assert(model.moveClip(sid, 0, 5000));
+    assert(model.moveClip(sid2, 0, 5000));
+    model.selectClipsByIds({ sid, sid2 });
+    assert(model.linkSelectedClips());
+    const int gid = model.clipById(sid)->linkGroupId;
+    assert(gid > 0 && model.clipById(sid2)->linkGroupId == gid);
+    const QVariantMap partnerSnap = model.snapStartMs(5010, 2000, 50, sid);
+    assert(!partnerSnap.value(QStringLiteral("snapped")).toBool());
+    assert(model.unlinkClip(sid));
+    assert(model.clipById(sid)->linkGroupId == 0 && model.clipById(sid2)->linkGroupId == 0);
+    assert(model.updateClipVolume(sid, 1.65, true));
+    assert(std::abs(model.clipById(sid)->volume - 1.65) < 1e-4);
+    assert(model.data(model.index(0), TimelineModel::EffectCountRole).toInt() == 1);
+    assert(model.removeClipById(sid2));
 
     {
         using namespace cernia::project;
@@ -2822,12 +2860,16 @@ void testPhase16BEffectsAndSpeedRamp() {
         QString err;
         assert(store.createProject(QStringLiteral("Phase 16B"), 1920, 1080, 30.0, doc, projPath, err));
         doc.clips = model.allClips();
+        doc.clips[0].scale = 0.05;
+        doc.clips[0].scaleY = 0.05;
         assert(saveProjectDocument(doc, projPath, err));
         ProjectDocument loaded;
         assert(loadProjectDocument(projPath, loaded, err));
         assert(loaded.clips.size() == 1 && loaded.clips[0].effects.size() == 1);
         assert(std::abs(loaded.clips[0].effects[0].param3 - 0.3) < 1e-4);
         assert(loaded.clips[0].effects[0].colorParam == QStringLiteral("#ff00aa"));
+        assert(std::abs(loaded.clips[0].scale - 0.05) < 1e-4);
+        assert(std::abs(loaded.clips[0].scaleY - 0.05) < 1e-4);
         QDir(tempRoot).removeRecursively();
     }
 
