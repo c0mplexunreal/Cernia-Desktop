@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(CerniaWindows VERSION 1.1.0 LANGUAGES CXX)
+project(CerniaWindows VERSION 1.2.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -123,6 +123,8 @@ qt_add_qml_module(cernia
         qml/components/HardwareCheckDialog.qml
         qml/components/ShortcutsDialog.qml
         qml/components/MediaToolsDialog.qml
+        qml/components/LayerInfoDialog.qml
+        qml/components/MediaBinPanel.qml
         qml/components/ExportDialog.qml
         qml/components/ProjectHubView.qml
         qml/components/StatusBadge.qml
@@ -133,6 +135,7 @@ qt_add_qml_module(cernia
         qml/components/ZoomScrollBar.qml
         qml/components/TimelineView.qml
         qml/components/PreviewTransformOverlay.qml
+        qml/components/VectorDrawOverlay.qml
         qml/components/ColorPickerPopover.qml
         qml/components/EasingCurvePopover.qml
         qml/components/RotationDial.qml
@@ -145,6 +148,9 @@ qt_add_qml_module(cernia
         qml/components/inspector/EditTab.qml
         qml/components/inspector/EffectsTab.qml
         qml/components/inspector/SpeedTab.qml
+        qml/components/inspector/ShapesTab.qml
+        qml/components/inspector/TextTab.qml
+        qml/components/inspector/RigTab.qml
     RESOURCES
         qml/theme/qmldir
         resources/icons/cernia_logo.svg
@@ -232,6 +238,22 @@ qt_add_qml_module(cernia
         resources/icons/ic_stroke_round.svg
         resources/icons/ic_stroke_offset.svg
         resources/icons/ic_shadow.svg
+        resources/icons/ic_grid.svg
+        resources/icons/ic_list.svg
+        resources/icons/ic_folder.svg
+        resources/icons/ic_info.svg
+        resources/icons/ic_rig.svg
+        resources/icons/ic_track_fwd.svg
+        resources/icons/ic_track_bwd.svg
+        resources/icons/ic_ripple.svg
+        resources/icons/ic_rolling.svg
+        resources/icons/ic_rate_stretch.svg
+        resources/icons/ic_slip.svg
+        resources/icons/ic_pen.svg
+        resources/icons/ic_brush.svg
+        resources/icons/ic_hand.svg
+        resources/icons/ic_zoom.svg
+        resources/icons/ic_popout.svg
         resources/icons/fx_cat_color_light.svg
         resources/icons/fx_cat_drawing_edge.svg
         resources/icons/fx_cat_blur.svg

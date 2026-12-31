@@ -59,6 +59,9 @@ struct TimelineClip {
     double shapeWidth = 360.0;
     double shapeHeight = 360.0;
     double cornerRadius = 32.0;
+    int polygonSides = 6;
+    QString vectorPathData;
+    bool vectorClosed = true;
     double trimStart = 0.0;
     double trimEnd = 1.0;
     double trimOffset = 0.0;
@@ -85,6 +88,10 @@ struct TimelineClip {
     QString fillGradientType = QStringLiteral("linear");
     double fillGradientAngle = 90.0;
     QString strokeStyle = QStringLiteral("square");
+    QString strokeCap = QStringLiteral("square");
+    QString strokeJoin = QStringLiteral("miter");
+    QString strokeStartMarker = QStringLiteral("none");
+    QString strokeEndMarker = QStringLiteral("none");
     bool borderEnabled = false;
     QString borderColor = QStringLiteral("#ffffff");
     int borderWidth = 4;
@@ -342,6 +349,19 @@ public:
         qint64 desiredStartMs,
         qint64 durationMs = 4000,
         double aspectRatio = 16.0 / 9.0);
+    Q_INVOKABLE int addVectorClipAt(
+        const QString& shapeType,
+        const QString& pathData,
+        bool closed,
+        double offsetX,
+        double offsetY,
+        const QString& fillMode,
+        const QString& fillColor,
+        const QString& strokeColor,
+        int strokeWidth,
+        qint64 desiredStartMs,
+        qint64 durationMs = 4000,
+        double aspectRatio = 16.0 / 9.0);
     Q_INVOKABLE int addNullLayerAt(qint64 startMs, qint64 durationMs = 4000);
     Q_INVOKABLE int addCameraLayerAt(qint64 startMs, qint64 durationMs = 4000);
     Q_INVOKABLE bool setLayerParent(int clipId, int parentClipId);
@@ -402,6 +422,17 @@ public:
         int width,
         const QString& style,
         bool recordUndo = true);
+    Q_INVOKABLE bool updateLayerStrokeStyleEx(
+        int clipId,
+        const QString& cap,
+        const QString& join,
+        const QString& startMarker,
+        const QString& endMarker,
+        bool recordUndo = true);
+    Q_INVOKABLE bool moveSelectedLayersBy(
+        double dx,
+        double dy,
+        bool recordUndo = true);
     Q_INVOKABLE bool updateLayerBorder(
         int clipId,
         bool enabled,
@@ -430,6 +461,15 @@ public:
         double width,
         double height,
         double cornerRadius,
+        bool recordUndo = true);
+    Q_INVOKABLE bool updateLayerPolygonSides(
+        int clipId,
+        int sides,
+        bool recordUndo = true);
+    Q_INVOKABLE bool updateLayerVectorPath(
+        int clipId,
+        const QString& pathData,
+        bool closed,
         bool recordUndo = true);
     Q_INVOKABLE bool updateLayerTrimPath(
         int clipId,
@@ -465,6 +505,11 @@ public:
     Q_INVOKABLE bool moveClip(int clipId, int targetTrackIndex, qint64 targetStartMs);
     Q_INVOKABLE bool trimClipLeft(int clipId, qint64 newStartMs, qint64 minClipMs = 40);
     Q_INVOKABLE bool trimClipRight(int clipId, qint64 newEndMs, qint64 minClipMs = 40);
+    Q_INVOKABLE bool rippleTrimClipRight(int clipId, qint64 newEndMs, qint64 minClipMs = 40);
+    Q_INVOKABLE bool rollingEditClipEdge(int clipId, bool isRightEdge, qint64 newEdgeMs, qint64 minClipMs = 40);
+    Q_INVOKABLE bool rateStretchClipRight(int clipId, qint64 newEndMs, qint64 minClipMs = 80);
+    Q_INVOKABLE bool slipClip(int clipId, qint64 deltaMs);
+    Q_INVOKABLE int selectClipsFrom(int clipId, bool forward, bool sameTrackOnly = false);
     Q_INVOKABLE bool splitClipAt(qint64 posMs, qint64 minClipMs = 40);
     Q_INVOKABLE bool splitClipByIdAt(int clipId, qint64 posMs, qint64 minClipMs = 40);
     Q_INVOKABLE bool splitAndDeleteLeft(int clipId, qint64 posMs, bool ripple = false, qint64 minClipMs = 40);

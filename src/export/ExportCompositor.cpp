@@ -32,15 +32,23 @@ enum class BlendOp {
     Screen,
     Overlay,
     Darken,
+    DarkerColor,
     Lighten,
+    LighterColor,
     Add,
     Difference,
     SoftLight,
     HardLight,
+    SoftOverlay,
+    VividLight,
+    LinearLight,
+    PinLight,
     ColorDodge,
     ColorBurn,
+    LinearBurn,
     Exclusion,
     Subtract,
+    Divide,
     Hue,
     Saturation,
     Color,
@@ -53,15 +61,23 @@ BlendOp blendOpFor(const QString& mode) {
     if (m == QStringLiteral("screen")) return BlendOp::Screen;
     if (m == QStringLiteral("overlay")) return BlendOp::Overlay;
     if (m == QStringLiteral("darken")) return BlendOp::Darken;
+    if (m == QStringLiteral("darker_color")) return BlendOp::DarkerColor;
     if (m == QStringLiteral("lighten")) return BlendOp::Lighten;
+    if (m == QStringLiteral("lighter_color")) return BlendOp::LighterColor;
     if (m == QStringLiteral("add")) return BlendOp::Add;
     if (m == QStringLiteral("difference")) return BlendOp::Difference;
     if (m == QStringLiteral("soft_light")) return BlendOp::SoftLight;
     if (m == QStringLiteral("hard_light")) return BlendOp::HardLight;
+    if (m == QStringLiteral("soft_overlay")) return BlendOp::SoftOverlay;
+    if (m == QStringLiteral("vivid_light")) return BlendOp::VividLight;
+    if (m == QStringLiteral("linear_light")) return BlendOp::LinearLight;
+    if (m == QStringLiteral("pin_light")) return BlendOp::PinLight;
     if (m == QStringLiteral("color_dodge")) return BlendOp::ColorDodge;
     if (m == QStringLiteral("color_burn")) return BlendOp::ColorBurn;
+    if (m == QStringLiteral("linear_burn")) return BlendOp::LinearBurn;
     if (m == QStringLiteral("exclusion")) return BlendOp::Exclusion;
     if (m == QStringLiteral("subtract")) return BlendOp::Subtract;
+    if (m == QStringLiteral("divide")) return BlendOp::Divide;
     if (m == QStringLiteral("hue")) return BlendOp::Hue;
     if (m == QStringLiteral("saturation")) return BlendOp::Saturation;
     if (m == QStringLiteral("color")) return BlendOp::Color;
@@ -135,8 +151,23 @@ double blendChannel(BlendOp op, double cb, double cs) {
     case BlendOp::SoftLight:
         if (cs <= 0.5) return cb - (1.0 - 2.0 * cs) * cb * (1.0 - cb);
         return cb + (2.0 * cs - 1.0) * (std::sqrt(std::max(0.0, cb)) - cb);
+    case BlendOp::SoftOverlay:
+        return (1.0 - 2.0 * cs) * cb * cb + 2.0 * cs * cb;
     case BlendOp::HardLight:
         return cs < 0.5 ? 2.0 * cb * cs : 1.0 - 2.0 * (1.0 - cb) * (1.0 - cs);
+    case BlendOp::VividLight:
+        if (cs <= 0.5) {
+            if (cb >= 1.0) return 1.0;
+            if (cs <= 0.0) return 0.0;
+            return 1.0 - std::min(1.0, (1.0 - cb) / std::max(1e-6, 2.0 * cs));
+        }
+        if (cb <= 0.0) return 0.0;
+        if (cs >= 1.0) return 1.0;
+        return std::min(1.0, cb / std::max(1e-6, 2.0 * (1.0 - cs)));
+    case BlendOp::LinearLight:
+        return std::clamp(cb + 2.0 * cs - 1.0, 0.0, 1.0);
+    case BlendOp::PinLight:
+        return cs <= 0.5 ? std::min(cb, 2.0 * cs) : std::max(cb, 2.0 * cs - 1.0);
     case BlendOp::ColorDodge:
         if (cb <= 0.0) return 0.0;
         if (cs >= 1.0) return 1.0;
@@ -145,10 +176,15 @@ double blendChannel(BlendOp op, double cb, double cs) {
         if (cb >= 1.0) return 1.0;
         if (cs <= 0.0) return 0.0;
         return 1.0 - std::min(1.0, (1.0 - cb) / std::max(1e-6, cs));
+    case BlendOp::LinearBurn:
+        return std::max(0.0, cb + cs - 1.0);
     case BlendOp::Exclusion:
         return cb + cs - 2.0 * cb * cs;
     case BlendOp::Subtract:
         return std::max(0.0, cb - cs);
+    case BlendOp::Divide:
+        if (cs <= 1e-6) return cb <= 1e-6 ? 0.0 : 1.0;
+        return std::min(1.0, cb / cs);
     default:
         return cs;
     }
@@ -165,7 +201,8 @@ void blendImageOver(QImage& dst, const QImage& src, BlendOp op, double opacity) 
     const uchar* srcBits = src.constBits();
     const int srcBpl = src.bytesPerLine();
     const bool nonSep = (op == BlendOp::Hue || op == BlendOp::Saturation ||
-                         op == BlendOp::Color || op == BlendOp::Luminosity);
+                         op == BlendOp::Color || op == BlendOp::Luminosity ||
+                         op == BlendOp::DarkerColor || op == BlendOp::LighterColor);
     cernia::media::parallelForRows(height, [&](int y0, int y1) {
         for (int y = y0; y < y1; ++y) {
             uchar* dstRow = dstBits + static_cast<size_t>(y) * dstBpl;
@@ -183,7 +220,17 @@ void blendImageOver(QImage& dst, const QImage& src, BlendOp op, double opacity) 
                     const double sg = sp[1] / 255.0;
                     const double sb = sp[2] / 255.0;
                     double rr = br, rg = bg, rb = bb;
-                    if (op == BlendOp::Hue) {
+                    if (op == BlendOp::DarkerColor) {
+                        const bool takeSrc = lumOf(sr, sg, sb) < lumOf(br, bg, bb);
+                        rr = takeSrc ? sr : br;
+                        rg = takeSrc ? sg : bg;
+                        rb = takeSrc ? sb : bb;
+                    } else if (op == BlendOp::LighterColor) {
+                        const bool takeSrc = lumOf(sr, sg, sb) > lumOf(br, bg, bb);
+                        rr = takeSrc ? sr : br;
+                        rg = takeSrc ? sg : bg;
+                        rb = takeSrc ? sb : bb;
+                    } else if (op == BlendOp::Hue) {
                         rr = sr; rg = sg; rb = sb;
                         setSat(rr, rg, rb, satOf(br, bg, bb));
                         setLum(rr, rg, rb, lumOf(br, bg, bb));

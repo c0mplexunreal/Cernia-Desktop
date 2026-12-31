@@ -1,7 +1,9 @@
 param(
     [string]$BuildDir = "out\build\x64-release",
     [string]$OutDir = "dist",
-    [string]$Version = "1.1.0-beta",
+    [string]$Version = "1.2.0-tester",
+    [string]$FfmpegBinDir = "",
+    [string]$YtDlpPath = "",
     [switch]$SkipInstaller
 )
 
@@ -86,6 +88,75 @@ foreach ($doc in @("LICENSE", "README.md")) {
     $src = Join-Path $RepoRoot $doc
     if (Test-Path $src) { Copy-Item $src $StageDir }
 }
+
+$FfmpegCandidates = @()
+if ($FfmpegBinDir) { $FfmpegCandidates += $FfmpegBinDir }
+$cacheFile = Join-Path $AbsBuild "CMakeCache.txt"
+if (Test-Path $cacheFile) {
+    $ffLine = Select-String -Path $cacheFile -Pattern "^FFMPEG_INCLUDE_DIR:PATH=(.+)/include$" | Select-Object -First 1
+    if ($ffLine) { $FfmpegCandidates += (Join-Path ($ffLine.Matches[0].Groups[1].Value -replace "/", "\") "bin") }
+}
+if ($env:FFMPEG_ROOT) { $FfmpegCandidates += (Join-Path $env:FFMPEG_ROOT "bin") }
+$FfmpegCandidates += "D:\Dev\ffmpeg-dev\bin"
+
+$ResolvedFfmpegBin = $FfmpegCandidates | Where-Object { $_ -and (Test-Path (Join-Path $_ "ffmpeg.exe")) } | Select-Object -First 1
+if ($ResolvedFfmpegBin) {
+    $bundledTools = @()
+    foreach ($tool in @("ffmpeg.exe", "ffprobe.exe")) {
+        $srcTool = Join-Path $ResolvedFfmpegBin $tool
+        if (Test-Path $srcTool) {
+            Copy-Item $srcTool $StageDir -Force
+            $bundledTools += $tool
+        }
+    }
+    Write-Host "Bundled FFmpeg CLI tools from ${ResolvedFfmpegBin}: $($bundledTools -join ', ')"
+} else {
+    Write-Warning "ffmpeg.exe not found in FFMPEG_ROOT/bin; Media Tools Compress/Convert will require PATH ffmpeg."
+}
+
+$YtDlpCandidates = @()
+if ($YtDlpPath) { $YtDlpCandidates += $YtDlpPath }
+$YtDlpCandidates += (Join-Path $RepoRoot "out\tools\yt-dlp.exe")
+$ResolvedYtDlp = $YtDlpCandidates | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
+if ($ResolvedYtDlp) {
+    Copy-Item $ResolvedYtDlp (Join-Path $StageDir "yt-dlp.exe") -Force
+    Write-Host "Bundled standalone yt-dlp.exe from $ResolvedYtDlp"
+} else {
+    Write-Warning "Standalone yt-dlp.exe not found; Media Tools Download will show 'yt-dlp missing'."
+}
+
+$RequiredFiles = @(
+    "cernia.exe",
+    "d3dcompiler_47.dll",
+    "dxcompiler.dll",
+    "dxil.dll",
+    "Qt6Core.dll",
+    "Qt6Gui.dll",
+    "Qt6Quick.dll",
+    "Qt6Network.dll",
+    "Qt6Svg.dll",
+    "vcruntime140.dll",
+    "vcruntime140_1.dll",
+    "msvcp140.dll",
+    "msvcp140_1.dll",
+    "msvcp140_2.dll",
+    "platforms\qwindows.dll",
+    "tls\qschannelbackend.dll",
+    "iconengines\qsvgicon.dll",
+    "imageformats\qjpeg.dll",
+    "imageformats\qsvg.dll"
+)
+$missing = @()
+foreach ($rel in $RequiredFiles) {
+    if (-not (Test-Path (Join-Path $StageDir $rel))) { $missing += $rel }
+}
+foreach ($pat in @("avcodec-*.dll", "avformat-*.dll", "avutil-*.dll", "swscale-*.dll", "swresample-*.dll")) {
+    if (-not (Get-ChildItem -Path $StageDir -Filter $pat -ErrorAction SilentlyContinue)) { $missing += $pat }
+}
+if ($missing.Count -gt 0) {
+    throw "Staging incomplete! Missing required runtime files: $($missing -join ', ')"
+}
+Write-Host "Verified all required runtime files in $StageDir"
 
 Compress-Archive -Path $StageDir -DestinationPath $ZipPath -CompressionLevel Optimal
 $zipSizeMb = [Math]::Round((Get-Item $ZipPath).Length / 1MB, 2)

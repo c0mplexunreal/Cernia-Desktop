@@ -77,6 +77,7 @@ ColumnLayout {
             ComboBox {
                 id: fontCombo
                 Layout.fillWidth: true
+                Layout.minimumWidth: 80
                 implicitHeight: 26
                 model: appController.availableFonts
 
@@ -198,10 +199,12 @@ ColumnLayout {
             }
 
             AppButton {
+                implicitWidth: 26
                 implicitHeight: 26
-                leftPadding: 6
-                rightPadding: 6
-                text: "+TTF"
+                leftPadding: 0
+                rightPadding: 0
+                iconSource: "qrc:/qt/qml/Cernia/resources/icons/ic_plus.svg"
+                iconSize: 12
                 variant: "secondary"
                 tooltipText: "Import Custom Font (.ttf / .otf)"
                 onClicked: importFontRequested()
@@ -304,42 +307,86 @@ ColumnLayout {
     }
 
     ColumnLayout {
+        id: shapeSection
         visible: appController.selectedClipIsShape
         Layout.fillWidth: true
         spacing: Theme.spaceSm
 
+        readonly property bool isCustomVector: appController.selectedClipShapeType === "vectorPath" || appController.selectedClipShapeType === "freehand"
+
+        function shapeLabel(t) {
+            const labels = {
+                rect: "Rectangle",
+                roundedRect: "Rounded Rect",
+                ellipse: "Ellipse",
+                triangle: "Triangle",
+                diamond: "Diamond",
+                pentagon: "Pentagon",
+                hexagon: "Hexagon",
+                octagon: "Octagon",
+                polygon: "Polygon",
+                star: "Star",
+                arrow: "Arrow",
+                plus: "Plus",
+                heart: "Heart",
+                ring: "Ring",
+                pie: "Pie",
+                speechBubble: "Speech Bubble",
+                line: "Line",
+                vectorPath: "Vector Path",
+                freehand: "Freehand"
+            }
+            return labels[t] || t
+        }
+
         RowLayout {
             Layout.fillWidth: true
-            spacing: Theme.spaceXs
+            Text {
+                text: "SHAPE"
+                font.family: Theme.fontSans
+                font.pixelSize: 10
+                font.weight: Font.DemiBold
+                font.letterSpacing: 0.6
+                color: Theme.textMuted
+            }
+            Item { Layout.fillWidth: true }
+            Text {
+                text: shapeSection.shapeLabel(appController.selectedClipShapeType)
+                font.family: Theme.fontSans
+                font.pixelSize: Theme.fontSizeXs
+                font.weight: Font.DemiBold
+                color: Theme.textPrimary
+            }
+        }
 
-            Repeater {
-                model: [
-                    { label: "Rectangle", value: "rect", icon: "qrc:/qt/qml/Cernia/resources/icons/ic_shape_rect.svg" },
-                    { label: "Rounded Rectangle", value: "roundedRect", icon: "qrc:/qt/qml/Cernia/resources/icons/ic_shape_rounded.svg" },
-                    { label: "Circle / Ellipse", value: "ellipse", icon: "qrc:/qt/qml/Cernia/resources/icons/ic_shape_circle.svg" },
-                    { label: "Triangle", value: "triangle", icon: "qrc:/qt/qml/Cernia/resources/icons/ic_shape_triangle.svg" },
-                    { label: "Star", value: "star", icon: "qrc:/qt/qml/Cernia/resources/icons/ic_shape_star.svg" }
-                ]
+        RowLayout {
+            visible: shapeSection.isCustomVector
+            Layout.fillWidth: true
+            spacing: 6
 
-                AppButton {
-                    required property var modelData
-                    Layout.fillWidth: true
-                    Layout.preferredHeight: 28
-                    iconSource: modelData.icon
-                    iconSize: 15
-                    tooltipText: modelData.label
-                    activeTone: appController.selectedClipShapeType === modelData.value ? "accent" : ""
-                    onClicked: appController.setSelectedLayerShape(
-                        modelData.value,
-                        appController.selectedClipShapeWidth,
-                        appController.selectedClipShapeHeight,
-                        appController.selectedClipCornerRadius,
-                        true)
-                }
+            AppButton {
+                Layout.fillWidth: true
+                iconSource: "qrc:/qt/qml/Cernia/resources/icons/ic_pen.svg"
+                iconSize: 13
+                text: appController.previewDrawMode === "editPoints" ? "Done Editing" : "Edit Points"
+                activeTone: appController.previewDrawMode === "editPoints" ? "accent" : ""
+                onClicked: appController.setPreviewDrawMode(
+                    appController.previewDrawMode === "editPoints" ? "" : "editPoints")
+            }
+
+            AppButton {
+                text: appController.selectedClipVectorClosed ? "Closed" : "Open"
+                variant: "secondary"
+                activeTone: appController.selectedClipVectorClosed ? "accent" : ""
+                onClicked: appController.setSelectedLayerVectorPath(
+                    appController.selectedClipVectorPathData,
+                    !appController.selectedClipVectorClosed,
+                    true)
             }
         }
 
         AppSlider {
+            visible: !shapeSection.isCustomVector
             Layout.fillWidth: true
             label: "Width"
             keyframeProp: "shapeWidth"
@@ -361,6 +408,7 @@ ColumnLayout {
         }
 
         AppSlider {
+            visible: !shapeSection.isCustomVector
             Layout.fillWidth: true
             label: "Height"
             keyframeProp: "shapeHeight"
@@ -382,7 +430,7 @@ ColumnLayout {
         }
 
         AppSlider {
-            visible: appController.selectedClipShapeType === "roundedRect"
+            visible: appController.selectedClipShapeType === "roundedRect" || appController.selectedClipShapeType === "speechBubble"
             Layout.fillWidth: true
             label: "Corner"
             keyframeProp: "cornerRadius"
@@ -401,6 +449,22 @@ ColumnLayout {
                 appController.selectedClipShapeHeight,
                 Math.round(v),
                 commit)
+        }
+
+        AppSlider {
+            visible: appController.selectedClipShapeType === "polygon"
+            Layout.fillWidth: true
+            label: "Sides"
+            from: 3
+            to: 24
+            stepSize: 1
+            decimals: 0
+            suffix: ""
+            value: appController.selectedClipPolygonSides
+            defaultValue: 6
+            onEditStarted: appController.timelineModel.beginUndoGroup()
+            onEditFinished: appController.timelineModel.endUndoGroup()
+            onValueEdited: (v, commit) => appController.setSelectedLayerPolygonSides(Math.round(v), commit)
         }
 
         Rectangle {

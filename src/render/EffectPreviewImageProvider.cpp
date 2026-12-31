@@ -22,8 +22,8 @@ constexpr int kOutW = 260;
 constexpr int kOutH = 160;
 constexpr int kRenderW = 520;
 constexpr int kRenderH = 320;
-constexpr int kBlendOutW = 72;
-constexpr int kBlendOutH = 44;
+constexpr int kBlendOutW = 128;
+constexpr int kBlendOutH = 128;
 
 QImage roundCornersWithRim(const QImage& src, qreal radiusPx, bool drawRim = true) {
     const int w = src.width();
@@ -339,22 +339,93 @@ QImage EffectPreviewImageProvider::renderPreviewForBlendMode(const QString& blen
     const int rw = kBlendOutW * 2;
     const int rh = kBlendOutH * 2;
 
+    if (blendMode == QStringLiteral("mask_preview") || blendMode == QStringLiteral("exclude_preview")) {
+        const bool exclude = (blendMode == QStringLiteral("exclude_preview"));
+        QImage out(rw, rh, QImage::Format_RGBA8888);
+        QPainter p(&out);
+        p.setRenderHint(QPainter::Antialiasing, true);
+        const int cell = 24;
+        for (int y = 0; y < rh; y += cell) {
+            for (int x = 0; x < rw; x += cell) {
+                p.fillRect(x, y, cell, cell, (((x / cell) + (y / cell)) & 1) == 0 ? QColor(72, 78, 92) : QColor(44, 48, 58));
+            }
+        }
+        QLinearGradient scene(0, 0, rw, rh);
+        scene.setColorAt(0.0, QColor(37, 99, 235));
+        scene.setColorAt(0.48, QColor(14, 165, 233));
+        scene.setColorAt(1.0, QColor(249, 115, 22));
+        const qreal circleR = rw * 0.36;
+        QPainterPath clipPath;
+        if (exclude) {
+            clipPath.setFillRule(Qt::OddEvenFill);
+            clipPath.addRect(QRectF(0, 0, rw, rh));
+            clipPath.addEllipse(QPointF(rw * 0.5, rh * 0.5), circleR, circleR);
+        } else {
+            clipPath.addEllipse(QPointF(rw * 0.5, rh * 0.5), circleR, circleR);
+        }
+        p.setClipPath(clipPath);
+        p.fillRect(0, 0, rw, rh, scene);
+        QRadialGradient sun(rw * 0.66, rh * 0.32, rw * 0.36);
+        sun.setColorAt(0.0, QColor(254, 240, 138));
+        sun.setColorAt(0.55, QColor(251, 146, 60, 135));
+        sun.setColorAt(1.0, QColor(251, 146, 60, 0));
+        p.fillRect(0, 0, rw, rh, sun);
+        p.setPen(Qt::NoPen);
+        p.setBrush(QColor(15, 23, 42, 165));
+        QPainterPath ridge;
+        ridge.moveTo(0, rh);
+        ridge.lineTo(0, rh * 0.72);
+        ridge.lineTo(rw * 0.30, rh * 0.52);
+        ridge.lineTo(rw * 0.56, rh * 0.70);
+        ridge.lineTo(rw * 0.80, rh * 0.48);
+        ridge.lineTo(rw, rh * 0.66);
+        ridge.lineTo(rw, rh);
+        ridge.closeSubpath();
+        p.drawPath(ridge);
+        p.setClipping(false);
+        p.setPen(QPen(QColor(255, 255, 255, 195), 3.0));
+        p.setBrush(Qt::NoBrush);
+        p.drawEllipse(QPointF(rw * 0.5, rh * 0.5), circleR, circleR);
+        p.end();
+        const QImage down = out.scaled(kBlendOutW, kBlendOutH, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+        const QImage finalImg = roundCornersWithRim(down, 20.0, true);
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            cache_.emplace(cacheKey, finalImg);
+        }
+        return finalImg;
+    }
+
     QImage bottom(rw, rh, QImage::Format_RGBA8888);
     {
         QPainter p(&bottom);
         p.setRenderHint(QPainter::Antialiasing, true);
         QLinearGradient bg(0, 0, rw, rh);
-        bg.setColorAt(0.0, QColor(30, 58, 138));
-        bg.setColorAt(0.55, QColor(14, 116, 144));
+        bg.setColorAt(0.0, QColor(24, 36, 86));
+        bg.setColorAt(0.45, QColor(30, 64, 175));
+        bg.setColorAt(0.78, QColor(13, 148, 136));
         bg.setColorAt(1.0, QColor(16, 185, 129));
         p.fillRect(0, 0, rw, rh, bg);
-        QRadialGradient leftOrb(rw * 0.34, rh * 0.5, rh * 0.44);
-        leftOrb.setColorAt(0.0, QColor(224, 242, 254));
-        leftOrb.setColorAt(0.55, QColor(99, 102, 241));
-        leftOrb.setColorAt(1.0, QColor(30, 27, 75, 0));
+        QRadialGradient skyGlow(rw * 0.25, rh * 0.22, rw * 0.65);
+        skyGlow.setColorAt(0.0, QColor(186, 230, 253, 215));
+        skyGlow.setColorAt(0.55, QColor(56, 189, 248, 65));
+        skyGlow.setColorAt(1.0, QColor(14, 116, 144, 0));
+        p.fillRect(0, 0, rw, rh, skyGlow);
         p.setPen(Qt::NoPen);
-        p.setBrush(leftOrb);
-        p.drawEllipse(QPointF(rw * 0.34, rh * 0.5), rh * 0.42, rh * 0.42);
+        p.setBrush(QColor(12, 18, 38, 185));
+        QPainterPath hill1;
+        hill1.moveTo(0, rh);
+        hill1.lineTo(0, rh * 0.66);
+        hill1.lineTo(rw * 0.28, rh * 0.44);
+        hill1.lineTo(rw * 0.56, rh * 0.68);
+        hill1.lineTo(rw * 0.82, rh * 0.40);
+        hill1.lineTo(rw, rh * 0.60);
+        hill1.lineTo(rw, rh);
+        hill1.closeSubpath();
+        p.drawPath(hill1);
+        p.setBrush(QColor(226, 232, 240, 210));
+        p.drawRect(QRectF(rw * 0.14, rh * 0.72, rw * 0.14, rh * 0.28));
+        p.drawRect(QRectF(rw * 0.72, rh * 0.68, rw * 0.16, rh * 0.32));
     }
 
     QImage top(rw, rh, QImage::Format_RGBA8888);
@@ -362,13 +433,13 @@ QImage EffectPreviewImageProvider::renderPreviewForBlendMode(const QString& blen
     {
         QPainter p(&top);
         p.setRenderHint(QPainter::Antialiasing, true);
-        QRadialGradient rightOrb(rw * 0.62, rh * 0.5, rh * 0.44);
-        rightOrb.setColorAt(0.0, QColor(254, 240, 138));
-        rightOrb.setColorAt(0.45, QColor(251, 146, 60));
-        rightOrb.setColorAt(1.0, QColor(225, 29, 72));
+        QLinearGradient disc(rw * 0.18, rh * 0.16, rw * 0.82, rh * 0.84);
+        disc.setColorAt(0.0, QColor(254, 240, 138));
+        disc.setColorAt(0.45, QColor(251, 113, 133));
+        disc.setColorAt(1.0, QColor(192, 38, 211));
         p.setPen(Qt::NoPen);
-        p.setBrush(rightOrb);
-        p.drawEllipse(QPointF(rw * 0.62, rh * 0.5), rh * 0.38, rh * 0.38);
+        p.setBrush(disc);
+        p.drawEllipse(QPointF(rw * 0.5, rh * 0.48), rw * 0.35, rw * 0.35);
     }
 
     cernia::exporter::ExportCompositor comp(rw, rh, rw, rh, QStringLiteral("#0d0f16"));
@@ -388,7 +459,7 @@ QImage EffectPreviewImageProvider::renderPreviewForBlendMode(const QString& blen
 
     const QImage composed = comp.composeFrame({ l0, l1 }).copy();
     const QImage down = composed.scaled(kBlendOutW, kBlendOutH, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
-    const QImage finalImg = roundCornersWithRim(down, 4.0, true);
+    const QImage finalImg = roundCornersWithRim(down, 20.0, true);
 
     {
         std::lock_guard<std::mutex> lock(mutex_);

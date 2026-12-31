@@ -25,9 +25,16 @@ ApplicationWindow {
     property bool timelineMaximized: false
     property int prevWindowVisibility: Window.Windowed
     property int leftTabIndex: 0
+    property int rightTabIndex: 2
+    property int activeKeyframeGroup: 0
     property bool leftPanelVisible: true
-    property bool inspectorVisible: false
+    property bool inspectorVisible: true
     property bool timelineVisible: true
+    property bool leftPanelFloating: false
+    property bool inspectorFloating: false
+    property bool timelineFloating: false
+    property string dockDragKind: ""
+    property string dockDropTarget: ""
     property bool panelsSwapped: false
     property bool timelineOnTop: false
     property var customWorkspaces: []
@@ -36,7 +43,7 @@ ApplicationWindow {
     property bool showPreviewGrid: false
     property bool showPreviewOverlay: true
     property real savedLeftPanelWidth: Theme.leftPanelWidth
-    property real savedInspectorWidth: Theme.inspectorWidth
+    property real savedInspectorWidth: 380
     property bool layoutRestored: false
     property real savedTimelineHeight: Theme.timelineHeight
     property int savedWindowX: 100
@@ -49,8 +56,39 @@ ApplicationWindow {
     readonly property bool exportDialogOpen: exportDialog.opened
 
     onClosing: {
+        window.leftPanelFloating = false
+        window.inspectorFloating = false
+        window.timelineFloating = false
         window.saveCurrentWorkspaceLayout()
         appController.flushBeforeExit()
+    }
+
+    onLeftPanelFloatingChanged: {
+        leftPanelContent.parent = window.leftPanelFloating ? leftFloatHost : leftPanel
+        if (window.leftPanelFloating) {
+            leftFloatWin.show()
+            leftFloatWin.raise()
+        } else {
+            leftFloatWin.hide()
+        }
+    }
+    onInspectorFloatingChanged: {
+        inspectorContent.parent = window.inspectorFloating ? rightFloatHost : inspector
+        if (window.inspectorFloating) {
+            rightFloatWin.show()
+            rightFloatWin.raise()
+        } else {
+            rightFloatWin.hide()
+        }
+    }
+    onTimelineFloatingChanged: {
+        timelineContent.parent = window.timelineFloating ? timelineFloatHost : timelinePane
+        if (window.timelineFloating) {
+            timelineFloatWin.show()
+            timelineFloatWin.raise()
+        } else {
+            timelineFloatWin.hide()
+        }
     }
 
     onXChanged: {
@@ -84,6 +122,7 @@ ApplicationWindow {
     onTimelineExpandedChanged: layoutSaveTimer.restart()
     onTimelineMaximizedChanged: layoutSaveTimer.restart()
     onLeftTabIndexChanged: layoutSaveTimer.restart()
+    onRightTabIndexChanged: layoutSaveTimer.restart()
 
     Timer {
         id: layoutSaveTimer
@@ -93,11 +132,17 @@ ApplicationWindow {
 
     readonly property var leftTabs: [
         { id: "media", shortLabel: "Media", label: "Media Bin", icon: "qrc:/qt/qml/Cernia/resources/icons/ic_media.svg" },
+        { id: "shapes", shortLabel: "Shapes", label: "Shapes Library", icon: "qrc:/qt/qml/Cernia/resources/icons/ic_shape.svg" },
+        { id: "text", shortLabel: "Text", label: "Text & Fonts", icon: "qrc:/qt/qml/Cernia/resources/icons/ic_text.svg" },
+        { id: "rig", shortLabel: "Rig", label: "Null & Camera", icon: "qrc:/qt/qml/Cernia/resources/icons/ic_rig.svg" },
         { id: "fill", shortLabel: "Fill", label: "Color & Fill", icon: "qrc:/qt/qml/Cernia/resources/icons/ic_fill.svg" },
+        { id: "move", shortLabel: "Move", label: "Move & Transform", icon: "qrc:/qt/qml/Cernia/resources/icons/ic_move.svg" }
+    ]
+
+    readonly property var rightTabs: [
         { id: "border", shortLabel: "Border", label: "Border & Shadow", icon: "qrc:/qt/qml/Cernia/resources/icons/ic_border.svg" },
         { id: "blend", shortLabel: "Blend", label: "Blending & Opacity", icon: "qrc:/qt/qml/Cernia/resources/icons/ic_blend.svg" },
-        { id: "move", shortLabel: "Move", label: "Move & Transform", icon: "qrc:/qt/qml/Cernia/resources/icons/ic_move.svg" },
-        { id: "edit", shortLabel: "Edit", label: "Edit Shape / Text", icon: "qrc:/qt/qml/Cernia/resources/icons/ic_shape.svg" },
+        { id: "edit", shortLabel: "Edit", label: "Edit Shape / Text", icon: "qrc:/qt/qml/Cernia/resources/icons/ic_edit.svg" },
         { id: "effects", shortLabel: "FX", label: "Effects", icon: "qrc:/qt/qml/Cernia/resources/icons/ic_fx.svg" },
         { id: "speed", shortLabel: "Speed", label: "Speed (0.05x - 4.00x)", icon: "qrc:/qt/qml/Cernia/resources/icons/ic_speed.svg" }
     ]
@@ -105,6 +150,18 @@ ApplicationWindow {
     function syncActivePaneForLeftTab(idx) {
         if (idx === 0) appController.setActivePane("mediaBin")
         else appController.setActivePane("timeline")
+        if (idx === 4) window.activeKeyframeGroup = 1
+        else if (idx === 5) window.activeKeyframeGroup = 4
+        else window.activeKeyframeGroup = 0
+    }
+
+    function syncKeyframeGroupForRightTab(idx) {
+        if (idx === 0) window.activeKeyframeGroup = 2
+        else if (idx === 1) window.activeKeyframeGroup = 3
+        else if (idx === 2) window.activeKeyframeGroup = 5
+        else if (idx === 3) window.activeKeyframeGroup = 6
+        else if (idx === 4) window.activeKeyframeGroup = 7
+        else window.activeKeyframeGroup = 0
     }
 
     function applyTimelinePaneHeight() {
@@ -138,6 +195,7 @@ ApplicationWindow {
             timelineMaximized: window.timelineMaximized,
             timelineHeight: Math.round(window.savedTimelineHeight),
             leftTabIndex: window.leftTabIndex,
+            rightTabIndex: window.rightTabIndex,
             previewQuality: appController.previewQuality
         })
     }
@@ -184,7 +242,8 @@ ApplicationWindow {
             timelineHeight: Math.round(window.savedTimelineHeight),
             panelsSwapped: window.panelsSwapped,
             timelineOnTop: window.timelineOnTop,
-            leftTabIndex: window.leftTabIndex
+            leftTabIndex: window.leftTabIndex,
+            rightTabIndex: window.rightTabIndex
         }
     }
 
@@ -195,7 +254,7 @@ ApplicationWindow {
             window.savedLeftPanelWidth = preset.leftPanelWidth
             leftPanel.SplitView.preferredWidth = preset.leftPanelWidth
         }
-        window.inspectorVisible = preset.inspectorVisible !== undefined ? preset.inspectorVisible : false
+        window.inspectorVisible = preset.inspectorVisible !== undefined ? preset.inspectorVisible : true
         if (preset.inspectorWidth !== undefined) {
             window.savedInspectorWidth = preset.inspectorWidth
             inspector.SplitView.preferredWidth = preset.inspectorWidth
@@ -209,7 +268,10 @@ ApplicationWindow {
         window.panelsSwapped = preset.panelsSwapped === true
         window.timelineOnTop = preset.timelineOnTop === true
         if (preset.leftTabIndex !== undefined) {
-            window.leftTabIndex = Math.max(0, Math.min(7, preset.leftTabIndex))
+            window.leftTabIndex = Math.max(0, Math.min(5, preset.leftTabIndex))
+        }
+        if (preset.rightTabIndex !== undefined) {
+            window.rightTabIndex = Math.max(0, Math.min(4, preset.rightTabIndex))
         }
         window.applyWorkspaceOrder()
         window.applyTimelinePaneHeight()
@@ -234,12 +296,12 @@ ApplicationWindow {
     }
 
     readonly property var builtinWorkspaces: [
-        { name: "Default", leftPanelVisible: true, leftPanelWidth: Theme.leftPanelWidth, inspectorVisible: false, inspectorWidth: Theme.inspectorWidth, timelineVisible: true, timelineExpanded: true, timelineMaximized: false, timelineHeight: Theme.timelineHeight, panelsSwapped: false, timelineOnTop: false },
-        { name: "Editing", leftPanelVisible: true, leftPanelWidth: 420, inspectorVisible: true, inspectorWidth: 260, timelineVisible: true, timelineExpanded: true, timelineMaximized: false, timelineHeight: 340, panelsSwapped: false, timelineOnTop: false },
-        { name: "Motion", leftPanelVisible: true, leftPanelWidth: 400, inspectorVisible: false, inspectorWidth: Theme.inspectorWidth, timelineVisible: true, timelineExpanded: true, timelineMaximized: false, timelineHeight: 280, panelsSwapped: false, timelineOnTop: false, leftTabIndex: 4 },
+        { name: "Default", leftPanelVisible: true, leftPanelWidth: Theme.leftPanelWidth, inspectorVisible: true, inspectorWidth: 380, timelineVisible: true, timelineExpanded: true, timelineMaximized: false, timelineHeight: Theme.timelineHeight, panelsSwapped: false, timelineOnTop: false, leftTabIndex: 0, rightTabIndex: 2 },
+        { name: "Editing", leftPanelVisible: true, leftPanelWidth: 390, inspectorVisible: true, inspectorWidth: 380, timelineVisible: true, timelineExpanded: true, timelineMaximized: false, timelineHeight: 340, panelsSwapped: false, timelineOnTop: false, leftTabIndex: 0, rightTabIndex: 3 },
+        { name: "Motion", leftPanelVisible: true, leftPanelWidth: 380, inspectorVisible: true, inspectorWidth: 380, timelineVisible: true, timelineExpanded: true, timelineMaximized: false, timelineHeight: 280, panelsSwapped: false, timelineOnTop: false, leftTabIndex: 5, rightTabIndex: 3 },
         { name: "Preview Focus", leftPanelVisible: false, inspectorVisible: false, timelineVisible: false, panelsSwapped: false, timelineOnTop: false },
-        { name: "Left-Handed", leftPanelVisible: true, leftPanelWidth: 380, inspectorVisible: false, inspectorWidth: Theme.inspectorWidth, timelineVisible: true, timelineExpanded: true, timelineMaximized: false, timelineHeight: 260, panelsSwapped: true, timelineOnTop: false },
-        { name: "Timeline Top", leftPanelVisible: true, leftPanelWidth: 380, inspectorVisible: false, inspectorWidth: Theme.inspectorWidth, timelineVisible: true, timelineExpanded: true, timelineMaximized: false, timelineHeight: 260, panelsSwapped: false, timelineOnTop: true }
+        { name: "Left-Handed", leftPanelVisible: true, leftPanelWidth: 380, inspectorVisible: true, inspectorWidth: 380, timelineVisible: true, timelineExpanded: true, timelineMaximized: false, timelineHeight: 260, panelsSwapped: true, timelineOnTop: false },
+        { name: "Timeline Top", leftPanelVisible: true, leftPanelWidth: 380, inspectorVisible: true, inspectorWidth: 380, timelineVisible: true, timelineExpanded: true, timelineMaximized: false, timelineHeight: 260, panelsSwapped: false, timelineOnTop: true }
     ]
 
     function toggleTimelineExpanded() {
@@ -323,7 +385,8 @@ ApplicationWindow {
             window.timelineExpanded = lay.timelineExpanded
             window.timelineMaximized = lay.timelineMaximized
             window.savedTimelineHeight = lay.timelineHeight
-            window.leftTabIndex = Math.max(0, Math.min(7, lay.leftTabIndex))
+            window.leftTabIndex = Math.max(0, Math.min(5, lay.leftTabIndex))
+            window.rightTabIndex = Math.max(0, Math.min(4, lay.rightTabIndex !== undefined ? lay.rightTabIndex : 2))
             appController.setPreviewQuality(lay.previewQuality || "full")
             window.applyWorkspaceOrder()
             window.applyTimelinePaneHeight()
@@ -372,9 +435,20 @@ ApplicationWindow {
     Shortcut { sequence: "Ctrl+E"; context: Qt.ApplicationShortcut; enabled: window.editorActive && !window.exportDialogOpen; onActivated: exportDialog.openFromEditor() }
     Shortcut { sequence: "Ctrl+Shift+P"; context: Qt.ApplicationShortcut; enabled: window.editorActive && !window.exportDialogOpen; onActivated: saveFramePngDialog.open() }
     Shortcut { sequence: "Space"; context: Qt.ApplicationShortcut; enabled: window.editorActive && appController.canPlay && !window.exportDialogOpen; onActivated: appController.togglePlayPause() }
+    Shortcut { sequence: "Escape"; context: Qt.ApplicationShortcut; enabled: appController.previewDrawMode !== ""; onActivated: vectorDrawOverlay.cancelAction() }
+    Shortcut { sequence: "Return"; context: Qt.ApplicationShortcut; enabled: appController.previewDrawMode === "vector"; onActivated: vectorDrawOverlay.finishAction() }
     Shortcut { sequence: "V"; context: Qt.ApplicationShortcut; enabled: window.editorActive && !window.exportDialogOpen; onActivated: appController.setEditTool("select") }
+    Shortcut { sequence: "A"; context: Qt.ApplicationShortcut; enabled: window.editorActive && !window.exportDialogOpen; onActivated: appController.setEditTool("track_select_fwd") }
+    Shortcut { sequence: "Shift+A"; context: Qt.ApplicationShortcut; enabled: window.editorActive && !window.exportDialogOpen; onActivated: appController.setEditTool("track_select_bwd") }
+    Shortcut { sequence: "E"; context: Qt.ApplicationShortcut; enabled: window.editorActive && !window.exportDialogOpen; onActivated: appController.setEditTool("ripple_edit") }
+    Shortcut { sequence: "Shift+R"; context: Qt.ApplicationShortcut; enabled: window.editorActive && !window.exportDialogOpen; onActivated: appController.setEditTool("rolling_edit") }
+    Shortcut { sequence: "R"; context: Qt.ApplicationShortcut; enabled: window.editorActive && !window.exportDialogOpen; onActivated: appController.setEditTool("rate_stretch") }
+    Shortcut { sequence: "Y"; context: Qt.ApplicationShortcut; enabled: window.editorActive && !window.exportDialogOpen; onActivated: appController.setEditTool("slip") }
     Shortcut { sequence: "C"; context: Qt.ApplicationShortcut; enabled: window.editorActive && !window.exportDialogOpen; onActivated: appController.setEditTool("razor") }
-    Shortcut { sequence: "T"; context: Qt.ApplicationShortcut; enabled: window.editorActive && !window.exportDialogOpen; onActivated: { if (appController.addTextClipAtPlayhead() > 0) window.leftTabIndex = 5 } }
+    Shortcut { sequence: "P"; context: Qt.ApplicationShortcut; enabled: window.editorActive && !window.exportDialogOpen; onActivated: appController.setEditTool("pen") }
+    Shortcut { sequence: "H"; context: Qt.ApplicationShortcut; enabled: window.editorActive && !window.exportDialogOpen; onActivated: appController.setEditTool("hand") }
+    Shortcut { sequence: "Z"; context: Qt.ApplicationShortcut; enabled: window.editorActive && !window.exportDialogOpen; onActivated: appController.setEditTool("zoom") }
+    Shortcut { sequence: "T"; context: Qt.ApplicationShortcut; enabled: window.editorActive && !window.exportDialogOpen; onActivated: { if (appController.addTextClipAtPlayhead() > 0) { window.leftTabIndex = 2; window.rightTabIndex = 2; window.inspectorVisible = true } } }
     Shortcut { sequence: "J"; context: Qt.ApplicationShortcut; enabled: window.editorActive && appController.canPlay && !window.exportDialogOpen; onActivated: appController.shuttleReverse() }
     Shortcut { sequence: "K"; context: Qt.ApplicationShortcut; enabled: window.editorActive && appController.canPlay && !window.exportDialogOpen; onActivated: appController.shuttlePause() }
     Shortcut { sequence: "L"; context: Qt.ApplicationShortcut; enabled: window.editorActive && appController.canPlay && !window.exportDialogOpen; onActivated: appController.shuttleForward() }
@@ -584,6 +658,204 @@ ApplicationWindow {
                 appController.relinkMediaItem(window.relinkTargetIndex, selectedFile)
                 window.relinkTargetIndex = -1
             }
+        }
+    }
+
+    LayerInfoDialog {
+        id: layerInfoDialog
+    }
+
+    Window {
+        id: leftFloatWin
+        title: "Tools - Cernia"
+        width: 400
+        height: 680
+        minimumWidth: 260
+        minimumHeight: 360
+        color: Theme.bgSurface
+        onClosing: (close) => {
+            close.accepted = false
+            window.leftPanelFloating = false
+        }
+        ColumnLayout {
+            anchors.fill: parent
+            spacing: 0
+            Rectangle {
+                Layout.fillWidth: true
+                Layout.preferredHeight: 28
+                color: Theme.bgTopBar
+                RowLayout {
+                    anchors.fill: parent
+                    anchors.leftMargin: 8
+                    anchors.rightMargin: 6
+                    Text {
+                        Layout.fillWidth: true
+                        text: "TOOLS"
+                        font.family: Theme.fontSans
+                        font.pixelSize: 10
+                        font.weight: Font.DemiBold
+                        font.letterSpacing: 0.6
+                        color: Theme.textMuted
+                    }
+                    AppButton {
+                        implicitHeight: 22
+                        leftPadding: 8
+                        rightPadding: 8
+                        text: "Re-dock"
+                        variant: "secondary"
+                        onClicked: window.leftPanelFloating = false
+                    }
+                }
+                Rectangle { anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom; height: 1; color: Theme.borderSubtle }
+            }
+            Item { id: leftFloatHost; Layout.fillWidth: true; Layout.fillHeight: true; clip: true }
+        }
+    }
+
+    Window {
+        id: rightFloatWin
+        title: "Properties - Cernia"
+        width: 400
+        height: 680
+        minimumWidth: 260
+        minimumHeight: 360
+        color: Theme.bgSurface
+        onClosing: (close) => {
+            close.accepted = false
+            window.inspectorFloating = false
+        }
+        ColumnLayout {
+            anchors.fill: parent
+            spacing: 0
+            Rectangle {
+                Layout.fillWidth: true
+                Layout.preferredHeight: 28
+                color: Theme.bgTopBar
+                RowLayout {
+                    anchors.fill: parent
+                    anchors.leftMargin: 8
+                    anchors.rightMargin: 6
+                    Text {
+                        Layout.fillWidth: true
+                        text: "PROPERTIES"
+                        font.family: Theme.fontSans
+                        font.pixelSize: 10
+                        font.weight: Font.DemiBold
+                        font.letterSpacing: 0.6
+                        color: Theme.textMuted
+                    }
+                    AppButton {
+                        implicitHeight: 22
+                        leftPadding: 8
+                        rightPadding: 8
+                        text: "Re-dock"
+                        variant: "secondary"
+                        onClicked: window.inspectorFloating = false
+                    }
+                }
+                Rectangle { anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom; height: 1; color: Theme.borderSubtle }
+            }
+            Item { id: rightFloatHost; Layout.fillWidth: true; Layout.fillHeight: true; clip: true }
+        }
+    }
+
+    Window {
+        id: timelineFloatWin
+        title: "Timeline - Cernia"
+        width: 1120
+        height: 360
+        minimumWidth: 640
+        minimumHeight: 220
+        color: Theme.bgSurface
+        onClosing: (close) => {
+            close.accepted = false
+            window.timelineFloating = false
+        }
+        ColumnLayout {
+            anchors.fill: parent
+            spacing: 0
+            Rectangle {
+                Layout.fillWidth: true
+                Layout.preferredHeight: 28
+                color: Theme.bgTopBar
+                RowLayout {
+                    anchors.fill: parent
+                    anchors.leftMargin: 8
+                    anchors.rightMargin: 6
+                    Text {
+                        Layout.fillWidth: true
+                        text: "TIMELINE"
+                        font.family: Theme.fontSans
+                        font.pixelSize: 10
+                        font.weight: Font.DemiBold
+                        font.letterSpacing: 0.6
+                        color: Theme.textMuted
+                    }
+                    AppButton {
+                        implicitHeight: 22
+                        leftPadding: 8
+                        rightPadding: 8
+                        text: "Re-dock"
+                        variant: "secondary"
+                        onClicked: window.timelineFloating = false
+                    }
+                }
+                Rectangle { anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom; height: 1; color: Theme.borderSubtle }
+            }
+            Item { id: timelineFloatHost; Layout.fillWidth: true; Layout.fillHeight: true; clip: true }
+        }
+    }
+
+    Item {
+        id: dockDropOverlays
+        parent: window.contentItem
+        anchors.fill: parent
+        z: 180
+        visible: window.dockDragKind.length > 0
+
+        Rectangle {
+            visible: window.dockDragKind === "left" || window.dockDragKind === "right"
+            x: 8
+            y: 56
+            width: Math.round(parent.width * 0.24)
+            height: parent.height - 64
+            radius: Theme.radiusMd
+            color: window.dockDropTarget === "left" ? Theme.accentSoft : "transparent"
+            border.width: window.dockDropTarget === "left" ? 2 : 1
+            border.color: window.dockDropTarget === "left" ? Theme.accent : Theme.borderSubtle
+        }
+        Rectangle {
+            visible: window.dockDragKind === "left" || window.dockDragKind === "right"
+            x: parent.width - Math.round(parent.width * 0.24) - 8
+            y: 56
+            width: Math.round(parent.width * 0.24)
+            height: parent.height - 64
+            radius: Theme.radiusMd
+            color: window.dockDropTarget === "right" ? Theme.accentSoft : "transparent"
+            border.width: window.dockDropTarget === "right" ? 2 : 1
+            border.color: window.dockDropTarget === "right" ? Theme.accent : Theme.borderSubtle
+        }
+        Rectangle {
+            visible: window.dockDragKind === "timeline"
+            x: 8
+            y: 56
+            width: parent.width - 16
+            height: Math.round(parent.height * 0.30)
+            radius: Theme.radiusMd
+            color: window.dockDropTarget === "top" ? Theme.accentSoft : "transparent"
+            border.width: window.dockDropTarget === "top" ? 2 : 1
+            border.color: window.dockDropTarget === "top" ? Theme.accent : Theme.borderSubtle
+        }
+        Rectangle {
+            visible: window.dockDragKind === "timeline"
+            x: 8
+            y: parent.height - Math.round(parent.height * 0.30) - 8
+            width: parent.width - 16
+            height: Math.round(parent.height * 0.30)
+            radius: Theme.radiusMd
+            color: window.dockDropTarget === "bottom" ? Theme.accentSoft : "transparent"
+            border.width: window.dockDropTarget === "bottom" ? 2 : 1
+            border.color: window.dockDropTarget === "bottom" ? Theme.accent : Theme.borderSubtle
         }
     }
 
@@ -883,10 +1155,17 @@ ApplicationWindow {
                                 AppButton {
                                     Layout.fillWidth: true
                                     implicitHeight: 26
-                                    text: (window.inspectorVisible ? "\u2713 " : "") + "Inspector"
+                                    text: (window.inspectorVisible ? "\u2713 " : "") + "Properties"
                                     variant: "secondary"
                                     activeTone: window.inspectorVisible ? "accent" : ""
                                     onClicked: window.toggleInspector()
+                                }
+                                AppButton {
+                                    Layout.fillWidth: true
+                                    implicitHeight: 26
+                                    text: "Layer Info"
+                                    variant: "secondary"
+                                    onClicked: layerInfoDialog.open()
                                 }
                                 AppButton {
                                     Layout.fillWidth: true
@@ -1073,7 +1352,7 @@ ApplicationWindow {
                     iconSize: 14
                     variant: "ghost"
                     activeTone: window.inspectorVisible ? "accent" : ""
-                    tooltipText: window.inspectorVisible ? "Hide Inspector" : "Show Inspector"
+                    tooltipText: window.inspectorVisible ? "Hide Layer Properties" : "Show Layer Properties"
                     onClicked: window.toggleInspector()
                 }
 
@@ -1152,27 +1431,99 @@ ApplicationWindow {
 
                 Rectangle {
                     id: leftPanel
-                    visible: window.leftPanelVisible
+                    visible: window.leftPanelVisible && !window.leftPanelFloating
                     SplitView.preferredWidth: Theme.leftPanelWidth
                     SplitView.minimumWidth: 160
                     SplitView.maximumWidth: Math.max(300, Math.round(topHSplit.width * 0.75))
                     color: Theme.bgSurface
                     clip: true
                     onWidthChanged: {
-                        if (window.layoutRestored && appController.appMode === "editor" && window.leftPanelVisible && width >= 160) window.savedLeftPanelWidth = width
+                        if (window.layoutRestored && appController.appMode === "editor" && window.leftPanelVisible && !window.leftPanelFloating && width >= 160) window.savedLeftPanelWidth = width
                         layoutSaveTimer.restart()
                     }
 
                     readonly property bool isActivePane: (window.leftTabIndex === 0 && appController.activePane === "mediaBin") ||
                                                        (window.leftTabIndex > 0 && appController.activePane === "timeline")
 
-                    Rectangle {
-                        id: leftTabRail
-                        anchors.left: parent.left
-                        anchors.top: parent.top
-                        anchors.bottom: parent.bottom
-                        width: 56
-                        color: Theme.timelineRulerBg
+                    Item {
+                        id: leftPanelContent
+                        anchors.fill: parent
+
+                        Rectangle {
+                            id: leftDockHeader
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.top: parent.top
+                            height: 24
+                            visible: !window.leftPanelFloating
+                            color: Theme.timelineRulerBg
+
+                            RowLayout {
+                                anchors.fill: parent
+                                anchors.leftMargin: 8
+                                anchors.rightMargin: 4
+                                spacing: 4
+                                Text {
+                                    Layout.fillWidth: true
+                                    text: "\u22EE\u22EE  TOOLS"
+                                    font.family: Theme.fontSans
+                                    font.pixelSize: 9
+                                    font.weight: Font.DemiBold
+                                    font.letterSpacing: 0.6
+                                    color: leftDockDrag.pressed || leftDockDrag.containsMouse ? Theme.textPrimary : Theme.textMuted
+                                }
+                                AppButton {
+                                    implicitWidth: 20
+                                    implicitHeight: 18
+                                    leftPadding: 0
+                                    rightPadding: 0
+                                    iconSource: "qrc:/qt/qml/Cernia/resources/icons/ic_popout.svg"
+                                    iconSize: 11
+                                    variant: "ghost"
+                                    tooltipText: "Undock Tools Panel"
+                                    onClicked: window.leftPanelFloating = true
+                                }
+                            }
+
+                            MouseArea {
+                                id: leftDockDrag
+                                anchors.fill: parent
+                                anchors.rightMargin: 26
+                                hoverEnabled: true
+                                cursorShape: pressed ? Qt.ClosedHandCursor : Qt.OpenHandCursor
+                                onPressed: {
+                                    window.dockDragKind = "left"
+                                    window.dockDropTarget = ""
+                                }
+                                onPositionChanged: (mouse) => {
+                                    if (!pressed) return
+                                    const pt = leftDockDrag.mapToItem(window.contentItem, mouse.x, mouse.y)
+                                    if (pt.x > window.width * 0.65) window.dockDropTarget = "right"
+                                    else if (pt.x < window.width * 0.35) window.dockDropTarget = "left"
+                                    else window.dockDropTarget = ""
+                                }
+                                onReleased: {
+                                    if (window.dockDropTarget === "right") window.panelsSwapped = true
+                                    else if (window.dockDropTarget === "left") window.panelsSwapped = false
+                                    window.dockDragKind = ""
+                                    window.dockDropTarget = ""
+                                }
+                                onCanceled: {
+                                    window.dockDragKind = ""
+                                    window.dockDropTarget = ""
+                                }
+                            }
+
+                            Rectangle { anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom; height: 1; color: Theme.borderSubtle }
+                        }
+
+                        Rectangle {
+                            id: leftTabRail
+                            anchors.left: parent.left
+                            anchors.top: window.leftPanelFloating ? parent.top : leftDockHeader.bottom
+                            anchors.bottom: parent.bottom
+                            width: 56
+                            color: Theme.timelineRulerBg
 
                         Rectangle {
                             anchors.right: parent.right
@@ -1275,505 +1626,46 @@ ApplicationWindow {
                     StackLayout {
                         anchors.left: leftTabRail.right
                         anchors.right: parent.right
-                        anchors.top: parent.top
+                        anchors.top: window.leftPanelFloating ? parent.top : leftDockHeader.bottom
                         anchors.bottom: parent.bottom
-                        currentIndex: window.leftTabIndex === 0 ? 0 : 1
+                        currentIndex: window.leftTabIndex <= 3 ? window.leftTabIndex : 4
                         clip: true
 
-                        Item {
-                            id: mediaBinPage
-                            clip: true
-
-                            TapHandler {
-                                onPressedChanged: {
-                                    if (pressed) appController.setActivePane("mediaBin")
-                                }
+                        MediaBinPanel {
+                            dragHost: window.contentItem
+                            dragProxyItem: dragProxy
+                            onImportRequested: fileDialog.open()
+                            onRelinkRequested: (binIdx) => {
+                                window.relinkTargetIndex = binIdx
+                                relinkDialog.open()
                             }
+                        }
 
-                            DropArea {
-                                id: binExternalDrop
-                                anchors.fill: parent
-                                onEntered: (drag) => {
-                                    if (drag.hasUrls) drag.accept(Qt.CopyAction)
-                                    else drag.accepted = false
-                                }
-                                onDropped: (drop) => {
-                                    if (drop.hasUrls && drop.urls.length > 0) {
-                                        for (let i = 0; i < drop.urls.length; ++i) {
-                                            appController.openFileUrl(drop.urls[i])
-                                        }
-                                        drop.acceptProposedAction()
-                                    }
-                                }
+                        ShapesTab {
+                            onShapeInserted: {
+                                window.inspectorVisible = true
+                                window.rightTabIndex = 2
                             }
+                        }
 
-                            ColumnLayout {
-                                anchors.fill: parent
-                                anchors.margins: Theme.spaceSm
-                                spacing: Theme.spaceSm
-
-                                RowLayout {
-                                    Layout.fillWidth: true
-                                    spacing: 4
-                                    Text {
-                                        Layout.fillWidth: true
-                                        text: appController.mediaBinItems.length > 0
-                                            ? (appController.selectedBinCount > 1
-                                                ? (appController.selectedBinCount + " / " + appController.mediaBinItems.length + " selected")
-                                                : (appController.mediaBinItems.length + (appController.mediaBinItems.length === 1 ? " item" : " items")))
-                                            : "MEDIA BIN"
-                                        font.family: Theme.fontSans
-                                        font.pixelSize: Theme.fontSizeXs
-                                        font.weight: Font.DemiBold
-                                        font.letterSpacing: 0.4
-                                        color: appController.selectedBinCount > 1 ? Theme.accentText : Theme.textMuted
-                                    }
-
-                                    AppButton {
-                                        visible: appController.selectedBinCount > 1
-                                        implicitHeight: 24
-                                        iconSource: "qrc:/qt/qml/Cernia/resources/icons/ic_plus.svg"
-                                        iconSize: 11
-                                        text: "Add"
-                                        variant: "secondary"
-                                        tooltipText: "Add selected files to Timeline"
-                                        onClicked: appController.addSelectedBinItemsToTimeline()
-                                    }
-
-                                    AppButton {
-                                        visible: appController.selectedBinCount > 1
-                                        implicitWidth: 24
-                                        implicitHeight: 24
-                                        iconSource: "qrc:/qt/qml/Cernia/resources/icons/ic_trash.svg"
-                                        iconSize: 12
-                                        variant: "ghost"
-                                        tooltipText: "Remove selected files (Del)"
-                                        onClicked: appController.removeSelectedBinItems()
-                                    }
-
-                                    AppButton {
-                                        implicitHeight: 24
-                                        iconSource: "qrc:/qt/qml/Cernia/resources/icons/ic_import.svg"
-                                        iconSize: 12
-                                        text: "Import"
-                                        variant: "secondary"
-                                        tooltipText: "Import video, image or audio files (multi-select supported)"
-                                        onClicked: fileDialog.open()
-                                    }
-                                }
-
-                                GridLayout {
-                                    Layout.fillWidth: true
-                                    columns: 3
-                                    columnSpacing: Theme.spaceXs
-                                    rowSpacing: Theme.spaceXs
-
-                                    Repeater {
-                                        model: [
-                                            { label: "Text", kind: "text", icon: "qrc:/qt/qml/Cernia/resources/icons/ic_text.svg" },
-                                            { label: "Rect", kind: "rect", icon: "qrc:/qt/qml/Cernia/resources/icons/ic_shape.svg" },
-                                            { label: "Circle", kind: "ellipse", icon: "qrc:/qt/qml/Cernia/resources/icons/ic_shape.svg" },
-                                            { label: "Star", kind: "star", icon: "qrc:/qt/qml/Cernia/resources/icons/ic_shape.svg" },
-                                            { label: "Null", kind: "null", icon: "qrc:/qt/qml/Cernia/resources/icons/ic_null.svg" },
-                                            { label: "Cam", kind: "camera", icon: "qrc:/qt/qml/Cernia/resources/icons/ic_camera.svg" }
-                                        ]
-
-                                        AppButton {
-                                            required property var modelData
-                                            Layout.fillWidth: true
-                                            Layout.preferredHeight: 26
-                                            iconSource: modelData.icon
-                                            iconSize: 12
-                                            text: modelData.label
-                                            variant: "secondary"
-                                            onClicked: {
-                                                appController.setActivePane("timeline")
-                                                let newId = -1
-                                                if (modelData.kind === "text") newId = appController.addTextClipAtPlayhead()
-                                                else if (modelData.kind === "null") newId = appController.addNullLayerAtPlayhead()
-                                                else if (modelData.kind === "camera") newId = appController.addCameraLayerAtPlayhead()
-                                                else newId = appController.addShapeClipAtPlayhead(modelData.kind)
-                                                if (newId > 0) {
-                                                    window.leftTabIndex = modelData.kind === "text" ? 5 : 4
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-
-                                Rectangle {
-                                    id: binDropzone
-                                    visible: appController.mediaBinItems.length === 0
-                                    Layout.fillWidth: true
-                                    Layout.preferredHeight: Math.max(56, Math.min(112, mediaBinPage.height - 52))
-                                    radius: Theme.radiusLg
-                                    color: binDropMouse.containsMouse || binExternalDrop.containsDrag ? Theme.bgSurfaceHover : Theme.bgRecessed
-                                    border.width: 1
-                                    border.color: binDropMouse.containsMouse || binExternalDrop.containsDrag ? Theme.accent : Theme.borderStrong
-                                    clip: true
-
-                                    Column {
-                                        anchors.centerIn: parent
-                                        width: parent.width - Theme.spaceLg
-                                        spacing: Theme.spaceXs
-
-                                        Text {
-                                            width: parent.width
-                                            horizontalAlignment: Text.AlignHCenter
-                                            text: "Drop video file here"
-                                            elide: Text.ElideRight
-                                            font.family: Theme.fontSans
-                                            font.pixelSize: Theme.fontSizeSm
-                                            font.weight: Font.Medium
-                                            color: Theme.textPrimary
-                                        }
-
-                                        Text {
-                                            visible: binDropzone.height >= 72
-                                            width: parent.width
-                                            horizontalAlignment: Text.AlignHCenter
-                                            text: "or click Import above"
-                                            elide: Text.ElideRight
-                                            font.family: Theme.fontSans
-                                            font.pixelSize: Theme.fontSizeXs
-                                            color: Theme.textMuted
-                                        }
-                                    }
-
-                                    MouseArea {
-                                        id: binDropMouse
-                                        anchors.fill: parent
-                                        hoverEnabled: true
-                                        cursorShape: Qt.PointingHandCursor
-                                        onClicked: fileDialog.open()
-                                    }
-                                }
-
-                                Rectangle {
-                                    visible: appController.errorMessage.length > 0
-                                    Layout.fillWidth: true
-                                    implicitHeight: errText.implicitHeight + Theme.spaceSm * 2
-                                    radius: Theme.radiusMd
-                                    color: Theme.dangerSoft
-                                    border.width: 1
-                                    border.color: Theme.dangerBorder
-
-                                    Text {
-                                        id: errText
-                                        anchors.fill: parent
-                                        anchors.margins: Theme.spaceSm
-                                        text: appController.errorMessage
-                                        wrapMode: Text.WordWrap
-                                        font.family: Theme.fontSans
-                                        font.pixelSize: Theme.fontSizeXs
-                                        color: Theme.dangerText
-                                    }
-                                }
-
-                                ListView {
-                                    id: binList
-                                    Layout.fillWidth: true
-                                    Layout.fillHeight: true
-                                    clip: true
-                                    spacing: Theme.spaceSm
-                                    model: appController.mediaBinItems
-
-                                    MouseArea {
-                                        id: binMarqueeArea
-                                        anchors.fill: parent
-                                        z: -1
-                                        property real startX: 0
-                                        property real startY: 0
-                                        property real curX: 0
-                                        property real curY: 0
-                                        property bool isMarquee: false
-                                        property var baseSelection: []
-
-                                        function updateBinMarquee() {
-                                            const topY = Math.min(startY, curY) + binList.contentY
-                                            const botY = Math.max(startY, curY) + binList.contentY
-                                            const hit = []
-                                            for (let k = 0; k < baseSelection.length; ++k) hit.push(baseSelection[k])
-                                            const rowStep = 54 + binList.spacing
-                                            const total = appController.mediaBinItems.length
-                                            for (let i = 0; i < total; ++i) {
-                                                const y0 = i * rowStep
-                                                const y1 = y0 + 54
-                                                if (y1 >= topY && y0 <= botY) {
-                                                    if (hit.indexOf(i) < 0) hit.push(i)
-                                                }
-                                            }
-                                            appController.setSelectedBinIndices(hit)
-                                        }
-
-                                        onPressed: (mouse) => {
-                                            appController.setActivePane("mediaBin")
-                                            startX = mouse.x
-                                            startY = mouse.y
-                                            curX = mouse.x
-                                            curY = mouse.y
-                                            isMarquee = false
-                                            const addMod = (mouse.modifiers & (Qt.ControlModifier | Qt.ShiftModifier)) !== 0
-                                            baseSelection = addMod ? appController.selectedBinIndices.slice() : []
-                                        }
-                                        onPositionChanged: (mouse) => {
-                                            if (!pressed) return
-                                            curX = mouse.x
-                                            curY = mouse.y
-                                            if (!isMarquee && Math.hypot(curX - startX, curY - startY) >= 5) {
-                                                isMarquee = true
-                                            }
-                                            if (isMarquee) updateBinMarquee()
-                                        }
-                                        onReleased: {
-                                            if (!isMarquee && baseSelection.length === 0) {
-                                                appController.setSelectedBinIndices([])
-                                            }
-                                            isMarquee = false
-                                        }
-                                        onCanceled: isMarquee = false
-                                    }
-
-                                    Rectangle {
-                                        visible: binMarqueeArea.isMarquee
-                                        x: Math.min(binMarqueeArea.startX, binMarqueeArea.curX)
-                                        y: Math.min(binMarqueeArea.startY, binMarqueeArea.curY)
-                                        width: Math.abs(binMarqueeArea.curX - binMarqueeArea.startX)
-                                        height: Math.abs(binMarqueeArea.curY - binMarqueeArea.startY)
-                                        color: Theme.accentSoft
-                                        border.width: 1
-                                        border.color: Theme.accent
-                                        radius: 2
-                                        z: 50
-                                    }
-
-                                    ScrollBar.vertical: ScrollBar {
-                                        id: binScrollBar
-                                        policy: ScrollBar.AsNeeded
-                                        width: 6
-                                        contentItem: Rectangle {
-                                            radius: 3
-                                            color: parent.pressed || parent.hovered ? Theme.scrollThumbHover : Theme.scrollThumb
-                                        }
-                                        background: Item {}
-                                    }
-
-                                    delegate: Rectangle {
-                                        id: binCard
-                                        required property int index
-                                        required property var modelData
-
-                                        readonly property bool selected: appController.selectedBinIndices.indexOf(index) >= 0
-
-                                        width: Math.max(120, binList.width - (binScrollBar.visible ? 10 : 0))
-                                        implicitHeight: 54
-                                        radius: Theme.radiusMd
-                                        color: binCard.modelData.missing
-                                            ? Theme.warnSoft
-                                            : (selected ? Theme.bgSurfaceHover : Theme.bgRecessed)
-                                        border.width: 1
-                                        border.color: binCard.modelData.missing
-                                            ? Theme.warnBorder
-                                            : (selected ? Theme.accentBorder : Theme.borderSubtle)
-
-                                        MouseArea {
-                                            id: cardDragArea
-                                            anchors.fill: parent
-                                            hoverEnabled: true
-                                            preventStealing: true
-                                            cursorShape: pressed ? Qt.ClosedHandCursor : Qt.PointingHandCursor
-                                            property point pressPos: Qt.point(0, 0)
-                                            property bool dragging: false
-                                            property bool pendingPlainSelect: false
-
-                                            onPressed: (mouse) => {
-                                                pressPos = Qt.point(mouse.x, mouse.y)
-                                                dragging = false
-                                                pendingPlainSelect = false
-                                                const ctrl = (mouse.modifiers & Qt.ControlModifier) !== 0
-                                                const shift = (mouse.modifiers & Qt.ShiftModifier) !== 0
-                                                if (ctrl || shift) {
-                                                    appController.selectBinItemEx(binCard.index, ctrl, shift)
-                                                } else if (binCard.selected && appController.selectedBinCount > 1) {
-                                                    pendingPlainSelect = true
-                                                } else {
-                                                    appController.selectBinItem(binCard.index)
-                                                }
-                                            }
-
-                                            onPositionChanged: (mouse) => {
-                                                if (!pressed || (!binCard.modelData.hasVideo && !binCard.modelData.hasAudio)) return
-                                                const dx = Math.abs(mouse.x - pressPos.x)
-                                                const dy = Math.abs(mouse.y - pressPos.y)
-                                                if (!dragging && (dx > 6 || dy > 6)) {
-                                                    dragging = true
-                                                    pendingPlainSelect = false
-                                                    const pt = cardDragArea.mapToItem(window.contentItem, mouse.x, mouse.y)
-                                                    const paths = []
-                                                    if (binCard.selected && appController.selectedBinCount > 1) {
-                                                        const sel = appController.selectedBinIndices
-                                                        const items = appController.mediaBinItems
-                                                        for (let i = 0; i < sel.length; ++i) {
-                                                            const idx = sel[i]
-                                                            if (idx >= 0 && idx < items.length && !items[idx].missing && (items[idx].hasVideo || items[idx].hasAudio)) {
-                                                                paths.push(items[idx].filePath)
-                                                            }
-                                                        }
-                                                    }
-                                                    if (paths.length === 0) paths.push(binCard.modelData.filePath)
-                                                    dragProxy.mediaPath = paths[0]
-                                                    dragProxy.mediaPaths = paths
-                                                    dragProxy.mediaName = paths.length > 1
-                                                        ? (binCard.modelData.fileName + " (+" + (paths.length - 1) + ")")
-                                                        : binCard.modelData.fileName
-                                                    dragProxy.mediaIsAudioOnly = paths.length === 1 && !binCard.modelData.hasVideo && binCard.modelData.hasAudio
-                                                    dragProxy.x = pt.x - dragProxy.width * 0.5
-                                                    dragProxy.y = pt.y - dragProxy.height * 0.5
-                                                    dragProxy.Drag.active = true
-                                                }
-                                                if (dragging) {
-                                                    const pt2 = cardDragArea.mapToItem(window.contentItem, mouse.x, mouse.y)
-                                                    dragProxy.x = pt2.x - dragProxy.width * 0.5
-                                                    dragProxy.y = pt2.y - dragProxy.height * 0.5
-                                                }
-                                            }
-
-                                            onReleased: {
-                                                if (dragging) {
-                                                    dragProxy.Drag.drop()
-                                                    dragProxy.Drag.active = false
-                                                    dragging = false
-                                                } else if (pendingPlainSelect) {
-                                                    appController.selectBinItem(binCard.index)
-                                                }
-                                                pendingPlainSelect = false
-                                            }
-
-                                            onCanceled: {
-                                                if (dragging) {
-                                                    dragProxy.Drag.active = false
-                                                    dragging = false
-                                                }
-                                                pendingPlainSelect = false
-                                            }
-                                        }
-
-                                        RowLayout {
-                                            anchors.fill: parent
-                                            anchors.leftMargin: 6
-                                            anchors.rightMargin: 6
-                                            spacing: 6
-
-                                            Rectangle {
-                                                Layout.preferredWidth: 56
-                                                Layout.preferredHeight: 32
-                                                radius: Theme.radiusXs
-                                                color: Theme.bgStageFrame
-                                                border.width: 1
-                                                border.color: Theme.borderSubtle
-                                                clip: true
-
-                                                Image {
-                                                    anchors.fill: parent
-                                                    visible: !binCard.modelData.missing
-                                                    source: binCard.modelData.thumbnailUrl || ""
-                                                    fillMode: Image.PreserveAspectCrop
-                                                    asynchronous: true
-                                                    cache: false
-                                                }
-
-                                                Image {
-                                                    anchors.centerIn: parent
-                                                    visible: !!binCard.modelData.missing
-                                                    width: 16
-                                                    height: 16
-                                                    source: "qrc:/qt/qml/Cernia/resources/icons/ic_alert.svg"
-                                                    sourceSize.width: 32
-                                                    sourceSize.height: 32
-                                                }
-                                            }
-
-                                            ColumnLayout {
-                                                Layout.fillWidth: true
-                                                spacing: 2
-
-                                                Text {
-                                                    Layout.fillWidth: true
-                                                    text: binCard.modelData.fileName
-                                                    elide: Text.ElideMiddle
-                                                    font.family: Theme.fontSans
-                                                    font.pixelSize: Theme.fontSizeXs
-                                                    font.weight: Font.DemiBold
-                                                    color: binCard.modelData.missing ? Theme.warnText : Theme.textPrimary
-                                                }
-
-                                                Text {
-                                                    Layout.fillWidth: true
-                                                    text: binCard.modelData.missing
-                                                        ? "Missing file"
-                                                        : (binCard.modelData.durationText + " | " + binCard.modelData.fileSizeText)
-                                                    elide: Text.ElideRight
-                                                    font.family: Theme.fontMono
-                                                    font.pixelSize: 10
-                                                    color: binCard.modelData.missing ? Theme.warnText : Theme.textMuted
-                                                }
-                                            }
-
-                                            AppButton {
-                                                visible: !!binCard.modelData.missing
-                                                implicitHeight: 22
-                                                leftPadding: 6
-                                                rightPadding: 6
-                                                text: "Relink"
-                                                variant: "secondary"
-                                                activeTone: "warn"
-                                                tooltipText: "Missing: " + binCard.modelData.filePath
-                                                onClicked: {
-                                                    window.relinkTargetIndex = binCard.index
-                                                    relinkDialog.open()
-                                                }
-                                            }
-
-                                            AppButton {
-                                                visible: binCard.modelData.hasVideo && !binCard.modelData.missing
-                                                Layout.preferredWidth: 24
-                                                Layout.preferredHeight: 24
-                                                Layout.alignment: Qt.AlignVCenter
-                                                iconSource: "qrc:/qt/qml/Cernia/resources/icons/ic_plus.svg"
-                                                iconSize: 12
-                                                variant: "ghost"
-                                                tooltipText: "Add to Timeline"
-                                                onClicked: appController.addBinItemToTimeline(binCard.index)
-                                            }
-
-                                            AppButton {
-                                                Layout.preferredWidth: 24
-                                                Layout.preferredHeight: 24
-                                                Layout.alignment: Qt.AlignVCenter
-                                                iconSource: "qrc:/qt/qml/Cernia/resources/icons/ic_close.svg"
-                                                iconSize: 12
-                                                variant: "ghost"
-                                                tooltipText: "Remove from Media Bin (Del)"
-                                                onClicked: appController.removeBinItem(binCard.index)
-                                            }
-                                        }
-                                    }
-                                }
+                        TextTab {
+                            onImportFontRequested: importFontDialog.open()
+                            onTextInserted: {
+                                window.inspectorVisible = true
+                                window.rightTabIndex = 2
                             }
+                        }
 
-                            Rectangle {
-                                visible: binExternalDrop.containsDrag && appController.mediaBinItems.length > 0
-                                anchors.fill: parent
-                                color: Theme.accentSoft
-                                border.width: 1
-                                border.color: Theme.accent
+                        RigTab {
+                            onRigLayerInserted: {
+                                window.leftTabIndex = 5
                             }
                         }
 
                         Flickable {
-                            id: layerInspectorFlick
+                            id: leftPropFlick
                             clip: true
-                            contentHeight: layerInspectorCol.implicitHeight + Theme.spaceLg * 2
+                            contentHeight: leftPropCol.implicitHeight + Theme.spaceLg * 2
                             boundsBehavior: Flickable.StopAtBounds
 
                             TapHandler {
@@ -1793,8 +1685,8 @@ ApplicationWindow {
                             }
 
                             ColumnLayout {
-                                id: layerInspectorCol
-                                width: Math.max(120, layerInspectorFlick.width - Theme.spaceMd * 2)
+                                id: leftPropCol
+                                width: Math.max(120, leftPropFlick.width - Theme.spaceMd * 2)
                                 x: Theme.spaceMd
                                 y: Theme.spaceMd
                                 spacing: Theme.spaceSm
@@ -1845,48 +1737,7 @@ ApplicationWindow {
                                     }
 
                                     AppButton {
-                                        implicitWidth: 24
-                                        implicitHeight: 22
-                                        iconSize: 12
-                                        variant: "ghost"
-                                        iconSource: appController.selectedClipIsAudio
-                                            ? (appController.selectedClipLayerMuted
-                                                ? "qrc:/qt/qml/Cernia/resources/icons/ic_volume_off.svg"
-                                                : "qrc:/qt/qml/Cernia/resources/icons/ic_volume.svg")
-                                            : (appController.selectedClipLayerVisible
-                                                ? "qrc:/qt/qml/Cernia/resources/icons/ic_eye.svg"
-                                                : "qrc:/qt/qml/Cernia/resources/icons/ic_eye_off.svg")
-                                        activeTone: (appController.selectedClipIsAudio
-                                            ? appController.selectedClipLayerMuted
-                                            : !appController.selectedClipLayerVisible) ? "warn" : ""
-                                        tooltipText: appController.selectedClipIsAudio
-                                            ? (appController.selectedClipLayerMuted ? "Unmute Layer" : "Mute Layer")
-                                            : (appController.selectedClipLayerVisible ? "Hide Layer" : "Show Layer")
-                                        onClicked: {
-                                            const clipId = appController.timelineModel.selectedClipId
-                                            if (appController.selectedClipIsAudio)
-                                                appController.setLayerMuted(clipId, !appController.selectedClipLayerMuted)
-                                            else
-                                                appController.setLayerVisible(clipId, !appController.selectedClipLayerVisible)
-                                        }
-                                    }
-
-                                    AppButton {
-                                        implicitWidth: 22
-                                        implicitHeight: 22
-                                        iconSource: appController.selectedClipLayerLocked
-                                            ? "qrc:/qt/qml/Cernia/resources/icons/ic_lock.svg"
-                                            : "qrc:/qt/qml/Cernia/resources/icons/ic_unlock.svg"
-                                        iconSize: 12
-                                        variant: "ghost"
-                                        activeTone: appController.selectedClipLayerLocked ? "warn" : ""
-                                        tooltipText: appController.selectedClipLayerLocked ? "Unlock Layer" : "Lock Layer"
-                                        onClicked: appController.setLayerLocked(
-                                            appController.timelineModel.selectedClipId,
-                                            !appController.selectedClipLayerLocked)
-                                    }
-
-                                    AppButton {
+                                        visible: !(appController.selectedClipIsAudio && (window.leftTabIndex === 4 || window.leftTabIndex === 5))
                                         implicitHeight: 22
                                         iconSource: "qrc:/qt/qml/Cernia/resources/icons/ic_reset.svg"
                                         iconSize: 11
@@ -1905,38 +1756,17 @@ ApplicationWindow {
                                 }
 
                                 FillTab {
-                                    visible: window.leftTabIndex === 1 && appController.timelineModel.selectedClipId >= 0
+                                    visible: window.leftTabIndex === 4 && appController.timelineModel.selectedClipId >= 0
                                     Layout.fillWidth: true
                                     onReplaceMediaRequested: replaceMediaDialog.open()
                                 }
-                                BorderTab {
-                                    visible: window.leftTabIndex === 2 && appController.timelineModel.selectedClipId >= 0
-                                    Layout.fillWidth: true
-                                }
-                                BlendTab {
-                                    visible: window.leftTabIndex === 3 && appController.timelineModel.selectedClipId >= 0
-                                    Layout.fillWidth: true
-                                }
                                 MoveTab {
-                                    visible: window.leftTabIndex === 4 && appController.timelineModel.selectedClipId >= 0
-                                    Layout.fillWidth: true
-                                }
-                                EditTab {
                                     visible: window.leftTabIndex === 5 && appController.timelineModel.selectedClipId >= 0
-                                    Layout.fillWidth: true
-                                    onImportFontRequested: importFontDialog.open()
-                                }
-                                EffectsTab {
-                                    visible: window.leftTabIndex === 6 && appController.timelineModel.selectedClipId >= 0
-                                    Layout.fillWidth: true
-                                    onAddEffectRequested: effectBrowserDialog.open()
-                                }
-                                SpeedTab {
-                                    visible: window.leftTabIndex === 7 && appController.timelineModel.selectedClipId >= 0
                                     Layout.fillWidth: true
                                 }
                             }
                         }
+                    }
                     }
                 }
 
@@ -2073,19 +1903,61 @@ ApplicationWindow {
                                     model: [
                                         { label: "Full", value: "full" },
                                         { label: "1/2", value: "half" },
-                                        { label: "1/4", value: "quarter" }
+                                        { label: "1/4", value: "quarter" },
+                                        { label: "1/8", value: "eighth" }
                                     ]
                                     AppButton {
                                         required property var modelData
                                         implicitHeight: 24
-                                        leftPadding: 8
-                                        rightPadding: 8
+                                        leftPadding: 6
+                                        rightPadding: 6
                                         text: modelData.label
                                         variant: "ghost"
                                         activeTone: appController.previewQuality === modelData.value ? "accent" : ""
                                         tooltipText: "Preview Proxy Resolution (Export always renders Full)"
                                         onClicked: appController.setPreviewQuality(modelData.value)
                                     }
+                                }
+                            }
+
+                            AppButton {
+                                implicitHeight: 24
+                                leftPadding: 6
+                                rightPadding: 6
+                                text: "FX"
+                                variant: "ghost"
+                                activeTone: appController.fxBypass ? "warn" : ""
+                                tooltipText: appController.fxBypass ? "Effects Bypassed in Preview (Export unaffected)" : "Bypass Effects for Faster Preview"
+                                onClicked: appController.setFxBypass(!appController.fxBypass)
+                            }
+
+                            AppButton {
+                                implicitHeight: 24
+                                leftPadding: 6
+                                rightPadding: 6
+                                text: "No MB"
+                                variant: "ghost"
+                                activeTone: appController.skipMotionBlurPreview ? "warn" : ""
+                                tooltipText: appController.skipMotionBlurPreview ? "Motion Blur Skipped in Preview (Export unaffected)" : "Skip Motion Blur in Preview"
+                                onClicked: appController.setSkipMotionBlurPreview(!appController.skipMotionBlurPreview)
+                            }
+
+                            AppButton {
+                                implicitHeight: 24
+                                leftPadding: 6
+                                rightPadding: 6
+                                text: appController.ramPreviewRunning
+                                    ? (appController.ramPreviewProgress + "%")
+                                    : (appController.ramPreviewFrameCount > 0 ? ("RAM " + appController.ramPreviewFrameCount) : "RAM")
+                                variant: "ghost"
+                                activeTone: appController.ramPreviewRunning ? "warn" : (appController.ramPreviewFrameCount > 0 ? "accent" : "")
+                                tooltipText: "Render Work Area RAM Preview (4s from playhead, right-click to clear)"
+                                onClicked: appController.renderRamPreview()
+
+                                MouseArea {
+                                    anchors.fill: parent
+                                    acceptedButtons: Qt.RightButton
+                                    onClicked: appController.clearRamPreview()
                                 }
                             }
 
@@ -2229,6 +2101,12 @@ ApplicationWindow {
                                     overlayEnabled: window.showPreviewOverlay
                                 }
 
+                                VectorDrawOverlay {
+                                    id: vectorDrawOverlay
+                                    anchors.fill: parent
+                                    z: 12
+                                }
+
                                 Column {
                                     visible: previewStage.showEmptyLogo
                                     anchors.centerIn: parent
@@ -2273,25 +2151,211 @@ ApplicationWindow {
                     }
                 }
 
-                PanelFrame {
+                Rectangle {
                     id: inspector
-                    title: "INSPECTOR"
-                    visible: window.inspectorVisible
+                    visible: window.inspectorVisible && !window.inspectorFloating
                     SplitView.preferredWidth: window.savedInspectorWidth
-                    SplitView.minimumWidth: 160
-                    SplitView.maximumWidth: Math.max(260, Math.round(topHSplit.width * 0.65))
+                    SplitView.minimumWidth: 180
+                    SplitView.maximumWidth: Math.max(300, Math.round(topHSplit.width * 0.65))
+                    color: Theme.bgSurface
                     clip: true
                     onWidthChanged: {
-                        if (window.inspectorVisible && width >= 160) window.savedInspectorWidth = width
+                        if (window.inspectorVisible && !window.inspectorFloating && width >= 180) window.savedInspectorWidth = width
                         layoutSaveTimer.restart()
                     }
 
-                    Flickable {
-                        id: inspectorFlick
+                    Item {
+                        id: inspectorContent
                         anchors.fill: parent
-                        contentHeight: inspectorCol.implicitHeight + Theme.spaceLg * 2
+
+                        Rectangle {
+                            id: rightDockHeader
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.top: parent.top
+                            height: 24
+                            visible: !window.inspectorFloating
+                            color: Theme.timelineRulerBg
+
+                            RowLayout {
+                                anchors.fill: parent
+                                anchors.leftMargin: 8
+                                anchors.rightMargin: 4
+                                spacing: 4
+                                Text {
+                                    Layout.fillWidth: true
+                                    text: "\u22EE\u22EE  PROPERTIES"
+                                    font.family: Theme.fontSans
+                                    font.pixelSize: 9
+                                    font.weight: Font.DemiBold
+                                    font.letterSpacing: 0.6
+                                    color: rightDockDrag.pressed || rightDockDrag.containsMouse ? Theme.textPrimary : Theme.textMuted
+                                }
+                                AppButton {
+                                    implicitWidth: 20
+                                    implicitHeight: 18
+                                    leftPadding: 0
+                                    rightPadding: 0
+                                    iconSource: "qrc:/qt/qml/Cernia/resources/icons/ic_popout.svg"
+                                    iconSize: 11
+                                    variant: "ghost"
+                                    tooltipText: "Undock Properties Panel"
+                                    onClicked: window.inspectorFloating = true
+                                }
+                            }
+
+                            MouseArea {
+                                id: rightDockDrag
+                                anchors.fill: parent
+                                anchors.rightMargin: 26
+                                hoverEnabled: true
+                                cursorShape: pressed ? Qt.ClosedHandCursor : Qt.OpenHandCursor
+                                onPressed: {
+                                    window.dockDragKind = "right"
+                                    window.dockDropTarget = ""
+                                }
+                                onPositionChanged: (mouse) => {
+                                    if (!pressed) return
+                                    const pt = rightDockDrag.mapToItem(window.contentItem, mouse.x, mouse.y)
+                                    if (pt.x < window.width * 0.35) window.dockDropTarget = "left"
+                                    else if (pt.x > window.width * 0.65) window.dockDropTarget = "right"
+                                    else window.dockDropTarget = ""
+                                }
+                                onReleased: {
+                                    if (window.dockDropTarget === "left") window.panelsSwapped = true
+                                    else if (window.dockDropTarget === "right") window.panelsSwapped = false
+                                    window.dockDragKind = ""
+                                    window.dockDropTarget = ""
+                                }
+                                onCanceled: {
+                                    window.dockDragKind = ""
+                                    window.dockDropTarget = ""
+                                }
+                            }
+
+                            Rectangle { anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom; height: 1; color: Theme.borderSubtle }
+                        }
+
+                        Rectangle {
+                            id: rightTabRail
+                            anchors.right: parent.right
+                            anchors.top: window.inspectorFloating ? parent.top : rightDockHeader.bottom
+                            anchors.bottom: parent.bottom
+                            width: 56
+                            color: Theme.timelineRulerBg
+
+                        Rectangle {
+                            anchors.left: parent.left
+                            anchors.top: parent.top
+                            anchors.bottom: parent.bottom
+                            width: 1
+                            color: Theme.borderSubtle
+                        }
+
+                        ColumnLayout {
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.top: parent.top
+                            anchors.bottom: parent.bottom
+                            anchors.leftMargin: 1
+                            anchors.topMargin: 6
+                            anchors.bottomMargin: 6
+                            spacing: 2
+
+                            Repeater {
+                                model: window.rightTabs
+
+                                Item {
+                                    id: rTabBtn
+                                    required property int index
+                                    required property var modelData
+                                    readonly property bool selected: window.rightTabIndex === index
+                                    clip: true
+
+                                    ToolTip.visible: rTabMouse.containsMouse
+                                    ToolTip.text: rTabBtn.modelData.label
+
+                                    Layout.fillWidth: true
+                                    Layout.preferredHeight: 48
+
+                                    Rectangle {
+                                        anchors.fill: parent
+                                        anchors.leftMargin: 4
+                                        anchors.rightMargin: 4
+                                        radius: Theme.radiusXs
+                                        color: rTabBtn.selected
+                                            ? Theme.bgSurface
+                                            : (rTabMouse.containsMouse ? Theme.bgSurfaceHover : "transparent")
+                                        Behavior on color { ColorAnimation { duration: Theme.animFast; easing.type: Theme.animEase } }
+                                    }
+
+                                    ColumnLayout {
+                                        anchors.centerIn: parent
+                                        spacing: 3
+
+                                        Image {
+                                            Layout.alignment: Qt.AlignHCenter
+                                            Layout.preferredWidth: 16
+                                            Layout.preferredHeight: 16
+                                            source: rTabBtn.modelData.icon
+                                            sourceSize.width: 32
+                                            sourceSize.height: 32
+                                            opacity: rTabBtn.selected ? 1.0 : 0.65
+                                        }
+
+                                        Text {
+                                            Layout.alignment: Qt.AlignHCenter
+                                            text: rTabBtn.modelData.shortLabel
+                                            font.family: Theme.fontSans
+                                            font.pixelSize: 10
+                                            font.weight: rTabBtn.selected ? Font.DemiBold : Font.Medium
+                                            color: rTabBtn.selected ? Theme.textPrimary : Theme.textMuted
+                                        }
+                                    }
+
+                                    Rectangle {
+                                        opacity: rTabBtn.selected ? 1.0 : 0.0
+                                        anchors.right: parent.right
+                                        anchors.top: parent.top
+                                        anchors.bottom: parent.bottom
+                                        anchors.topMargin: 8
+                                        anchors.bottomMargin: 8
+                                        width: 2
+                                        radius: 1
+                                        color: Theme.accent
+                                    }
+
+                                    MouseArea {
+                                        id: rTabMouse
+                                        anchors.fill: parent
+                                        hoverEnabled: true
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: {
+                                            window.rightTabIndex = rTabBtn.index
+                                            window.syncKeyframeGroupForRightTab(rTabBtn.index)
+                                            appController.setActivePane("timeline")
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Flickable {
+                        id: rightInspectorFlick
+                        anchors.left: parent.left
+                        anchors.right: rightTabRail.left
+                        anchors.top: window.inspectorFloating ? parent.top : rightDockHeader.bottom
+                        anchors.bottom: parent.bottom
+                        contentHeight: rightInspectorCol.implicitHeight + Theme.spaceLg * 2
                         boundsBehavior: Flickable.StopAtBounds
                         clip: true
+
+                        TapHandler {
+                            onPressedChanged: {
+                                if (pressed) appController.setActivePane("timeline")
+                            }
+                        }
 
                         ScrollBar.vertical: ScrollBar {
                             policy: ScrollBar.AsNeeded
@@ -2303,70 +2367,156 @@ ApplicationWindow {
                             background: Item {}
                         }
 
-                        Column {
-                            id: inspectorCol
-                            anchors.left: parent.left
-                            anchors.right: parent.right
-                            anchors.top: parent.top
-                            anchors.margins: Theme.spaceMd
+                        ColumnLayout {
+                            id: rightInspectorCol
+                            width: Math.max(120, rightInspectorFlick.width - Theme.spaceMd * 2)
+                            x: Theme.spaceMd
+                            y: Theme.spaceMd
                             spacing: Theme.spaceSm
 
                             Text {
-                                text: "MEDIA METADATA"
+                                visible: appController.timelineModel.selectedClipId < 0
+                                Layout.fillWidth: true
+                                Layout.topMargin: Theme.spaceMd
+                                horizontalAlignment: Text.AlignHCenter
+                                wrapMode: Text.WordWrap
+                                text: "Select a layer on the Timeline to edit"
                                 font.family: Theme.fontSans
                                 font.pixelSize: Theme.fontSizeXs
-                                font.weight: Font.DemiBold
-                                font.letterSpacing: 0.5
-                                color: Theme.accentText
+                                color: Theme.textMuted
                             }
 
-                            InfoRow { label: "File"; value: appController.hasMedia ? appController.fileName : "-"; monospace: false; singleLineElideMiddle: true }
-                            InfoRow { label: "Container"; value: appController.containerFormat; monospace: false; tooltipText: appController.containerDetail }
-                            InfoRow { label: "Resolution"; value: appController.resolutionText }
-                            InfoRow { label: "Frame Rate"; value: appController.fpsText }
-                            InfoRow { label: "Duration"; value: appController.hasMedia ? appController.durationText : "-" }
-                            InfoRow { label: "Video Codec"; value: appController.videoCodecText }
-                            InfoRow { label: "Audio Codec"; value: appController.audioCodecText }
-                            InfoRow { label: "Bitrate"; value: appController.bitrateText }
-                            InfoRow { label: "File Size"; value: appController.fileSizeText }
-
-                            Column {
+                            RowLayout {
                                 visible: appController.timelineModel.selectedClipId >= 0
-                                width: parent.width
-                                spacing: Theme.spaceSm
+                                Layout.fillWidth: true
+                                spacing: 4
 
-                                Rectangle { width: parent.width; height: 1; color: Theme.borderSubtle }
+                                Image {
+                                    Layout.preferredWidth: 14
+                                    Layout.preferredHeight: 14
+                                    source: appController.selectedClipIsAudio
+                                        ? "qrc:/qt/qml/Cernia/resources/icons/ic_volume.svg"
+                                        : (appController.selectedClipIsNull
+                                            ? "qrc:/qt/qml/Cernia/resources/icons/ic_null.svg"
+                                            : (appController.selectedClipIsCamera
+                                                ? "qrc:/qt/qml/Cernia/resources/icons/ic_camera.svg"
+                                                : (appController.selectedClipIsText
+                                                    ? "qrc:/qt/qml/Cernia/resources/icons/ic_text.svg"
+                                                    : (appController.selectedClipIsShape
+                                                        ? "qrc:/qt/qml/Cernia/resources/icons/ic_shape.svg"
+                                                        : "qrc:/qt/qml/Cernia/resources/icons/ic_video.svg"))))
+                                    sourceSize.width: 28
+                                    sourceSize.height: 28
+                                }
 
                                 Text {
-                                    text: "SELECTED CLIP"
+                                    Layout.fillWidth: true
+                                    text: appController.selectedClipName
+                                    elide: Text.ElideMiddle
                                     font.family: Theme.fontSans
                                     font.pixelSize: Theme.fontSizeXs
                                     font.weight: Font.DemiBold
-                                    font.letterSpacing: 0.5
-                                    color: Theme.accentText
+                                    color: Theme.textPrimary
                                 }
 
-                                InfoRow { label: "Clip"; value: appController.selectedClipName; monospace: false; singleLineElideMiddle: true }
-                                InfoRow { label: "Layer"; value: appController.selectedClipLayerNumber > 0 ? ("#" + appController.selectedClipLayerNumber) : "-" }
-                                InfoRow { label: "Type"; value: appController.selectedClipTypeName; monospace: false }
-                                InfoRow { label: "Start"; value: appController.selectedClipStartText }
-                                InfoRow { label: "Duration"; value: appController.selectedClipDurationText }
+                                AppButton {
+                                    implicitWidth: 24
+                                    implicitHeight: 22
+                                    iconSize: 12
+                                    variant: "ghost"
+                                    iconSource: appController.selectedClipIsAudio
+                                        ? (appController.selectedClipLayerMuted
+                                            ? "qrc:/qt/qml/Cernia/resources/icons/ic_volume_off.svg"
+                                            : "qrc:/qt/qml/Cernia/resources/icons/ic_volume.svg")
+                                        : (appController.selectedClipLayerVisible
+                                            ? "qrc:/qt/qml/Cernia/resources/icons/ic_eye.svg"
+                                            : "qrc:/qt/qml/Cernia/resources/icons/ic_eye_off.svg")
+                                    activeTone: (appController.selectedClipIsAudio
+                                        ? appController.selectedClipLayerMuted
+                                        : !appController.selectedClipLayerVisible) ? "warn" : ""
+                                    tooltipText: appController.selectedClipIsAudio
+                                        ? (appController.selectedClipLayerMuted ? "Unmute Layer" : "Mute Layer")
+                                        : (appController.selectedClipLayerVisible ? "Hide Layer" : "Show Layer")
+                                    onClicked: {
+                                        const clipId = appController.timelineModel.selectedClipId
+                                        if (appController.selectedClipIsAudio)
+                                            appController.setLayerMuted(clipId, !appController.selectedClipLayerMuted)
+                                        else
+                                            appController.setLayerVisible(clipId, !appController.selectedClipLayerVisible)
+                                    }
+                                }
+
+                                AppButton {
+                                    implicitWidth: 22
+                                    implicitHeight: 22
+                                    iconSource: appController.selectedClipLayerLocked
+                                        ? "qrc:/qt/qml/Cernia/resources/icons/ic_lock.svg"
+                                        : "qrc:/qt/qml/Cernia/resources/icons/ic_unlock.svg"
+                                    iconSize: 12
+                                    variant: "ghost"
+                                    activeTone: appController.selectedClipLayerLocked ? "warn" : ""
+                                    tooltipText: appController.selectedClipLayerLocked ? "Unlock Layer" : "Lock Layer"
+                                    onClicked: appController.setLayerLocked(
+                                        appController.timelineModel.selectedClipId,
+                                        !appController.selectedClipLayerLocked)
+                                }
+
+                                AppButton {
+                                    implicitWidth: 22
+                                    implicitHeight: 22
+                                    iconSource: "qrc:/qt/qml/Cernia/resources/icons/ic_info.svg"
+                                    iconSize: 12
+                                    variant: "ghost"
+                                    tooltipText: "Layer & Media Info"
+                                    onClicked: layerInfoDialog.open()
+                                }
+                            }
+
+                            Rectangle {
+                                visible: appController.timelineModel.selectedClipId >= 0
+                                Layout.fillWidth: true
+                                Layout.preferredHeight: 1
+                                color: Theme.borderSubtle
+                            }
+
+                            BorderTab {
+                                visible: window.rightTabIndex === 0 && appController.timelineModel.selectedClipId >= 0
+                                Layout.fillWidth: true
+                            }
+                            BlendTab {
+                                visible: window.rightTabIndex === 1 && appController.timelineModel.selectedClipId >= 0
+                                Layout.fillWidth: true
+                            }
+                            EditTab {
+                                visible: window.rightTabIndex === 2 && appController.timelineModel.selectedClipId >= 0
+                                Layout.fillWidth: true
+                                onImportFontRequested: importFontDialog.open()
+                            }
+                            EffectsTab {
+                                visible: window.rightTabIndex === 3 && appController.timelineModel.selectedClipId >= 0
+                                Layout.fillWidth: true
+                                onAddEffectRequested: effectBrowserDialog.open()
+                            }
+                            SpeedTab {
+                                visible: window.rightTabIndex === 4 && appController.timelineModel.selectedClipId >= 0
+                                Layout.fillWidth: true
                             }
                         }
+                    }
                     }
                 }
             }
 
-            ColumnLayout {
+            Item {
                 id: timelinePane
-                visible: window.timelineVisible
+                visible: window.timelineVisible && !window.timelineFloating
                 Layout.fillWidth: true
                 SplitView.preferredHeight: Theme.transportBarHeight + Theme.timelineHeight
                 SplitView.minimumHeight: Theme.transportBarHeight + Theme.timelineCollapsedHeight
                 SplitView.maximumHeight: Math.max(Theme.transportBarHeight + Theme.timelineCollapsedHeight, Math.round(mainVSplit.height * 0.90))
-                spacing: 0
                 clip: true
                 onHeightChanged: {
+                    if (window.timelineFloating) return
                     if (!window.timelineExpanded && height > Theme.transportBarHeight + Theme.timelineCollapsedHeight + 16) {
                         window.timelineExpanded = true
                     }
@@ -2377,6 +2527,11 @@ ApplicationWindow {
                     }
                     layoutSaveTimer.restart()
                 }
+
+                ColumnLayout {
+                    id: timelineContent
+                    anchors.fill: parent
+                    spacing: 0
 
                 Rectangle {
                     id: transportBar
@@ -2455,6 +2610,54 @@ ApplicationWindow {
                         Item { Layout.fillWidth: true }
 
                         AppButton {
+                            visible: !window.timelineFloating
+                            implicitWidth: 26
+                            implicitHeight: 26
+                            leftPadding: 0
+                            rightPadding: 0
+                            text: "\u22EE\u22EE"
+                            variant: "ghost"
+                            tooltipText: "Drag to dock Timeline Top / Bottom"
+                            MouseArea {
+                                id: tlDockDrag
+                                anchors.fill: parent
+                                cursorShape: pressed ? Qt.ClosedHandCursor : Qt.OpenHandCursor
+                                onPressed: {
+                                    window.dockDragKind = "timeline"
+                                    window.dockDropTarget = ""
+                                }
+                                onPositionChanged: (mouse) => {
+                                    if (!pressed) return
+                                    const pt = tlDockDrag.mapToItem(window.contentItem, mouse.x, mouse.y)
+                                    if (pt.y < window.height * 0.42) window.dockDropTarget = "top"
+                                    else if (pt.y > window.height * 0.58) window.dockDropTarget = "bottom"
+                                    else window.dockDropTarget = ""
+                                }
+                                onReleased: {
+                                    if (window.dockDropTarget === "top") window.timelineOnTop = true
+                                    else if (window.dockDropTarget === "bottom") window.timelineOnTop = false
+                                    window.dockDragKind = ""
+                                    window.dockDropTarget = ""
+                                }
+                                onCanceled: {
+                                    window.dockDragKind = ""
+                                    window.dockDropTarget = ""
+                                }
+                            }
+                        }
+
+                        AppButton {
+                            visible: !window.timelineFloating
+                            implicitWidth: 26
+                            implicitHeight: 26
+                            iconSource: "qrc:/qt/qml/Cernia/resources/icons/ic_popout.svg"
+                            iconSize: 13
+                            variant: "ghost"
+                            tooltipText: "Undock Timeline Window"
+                            onClicked: window.timelineFloating = true
+                        }
+
+                        AppButton {
                             implicitWidth: 28
                             implicitHeight: 28
                             iconSource: "qrc:/qt/qml/Cernia/resources/icons/ic_panel_bottom.svg"
@@ -2481,17 +2684,20 @@ ApplicationWindow {
                     expanded: window.timelineExpanded
                     maximized: window.timelineMaximized
                     active: appController.activePane === "timeline"
-                    activeTabIndex: window.leftTabIndex
+                    activeTabIndex: window.activeKeyframeGroup
                     onToggleMaximizeRequested: window.toggleTimelineMaximized()
                     onToggleShortcutsHelpRequested: shortcutsPopup.opened ? shortcutsPopup.close() : shortcutsPopup.open()
                     onTextClipAdded: {
-                        window.leftTabIndex = 5
+                        window.inspectorVisible = true
+                        window.rightTabIndex = 2
                     }
                     onLayerSelected: {
-                        if (window.leftTabIndex === 0)
-                            window.leftTabIndex = 4
+                        if (window.leftTabIndex <= 3)
+                            window.leftTabIndex = 5
                     }
+                    onInspectLayerRequested: layerInfoDialog.open()
                     onAddMediaRequested: fileDialog.open()
+                }
                 }
             }
         }

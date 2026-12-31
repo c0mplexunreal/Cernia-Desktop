@@ -81,6 +81,16 @@ QJsonObject serializeDocument(const ProjectDocument& doc) {
     seq.insert(QStringLiteral("background"), normalizeSequenceBackground(doc.sequenceBackground));
     root.insert(QStringLiteral("sequence"), seq);
 
+    QJsonArray foldersArr;
+    for (const auto& f : doc.mediaFolders) {
+        if (f.id.trimmed().isEmpty() || f.name.trimmed().isEmpty()) continue;
+        QJsonObject fObj;
+        fObj.insert(QStringLiteral("id"), f.id);
+        fObj.insert(QStringLiteral("name"), f.name);
+        foldersArr.append(fObj);
+    }
+    if (!foldersArr.isEmpty()) root.insert(QStringLiteral("mediaFolders"), foldersArr);
+
     QJsonArray mediaArr;
     for (const auto& m : doc.mediaBin) {
         QJsonObject obj;
@@ -98,6 +108,8 @@ QJsonObject serializeDocument(const ProjectDocument& doc) {
         obj.insert(QStringLiteral("audioCodecText"), m.audioCodecText);
         obj.insert(QStringLiteral("bitrateText"), m.bitrateText);
         obj.insert(QStringLiteral("fileSizeText"), m.fileSizeText);
+        if (m.fileSizeBytes > 0) obj.insert(QStringLiteral("fileSizeBytes"), static_cast<double>(m.fileSizeBytes));
+        if (!m.folderId.isEmpty()) obj.insert(QStringLiteral("folderId"), m.folderId);
         obj.insert(QStringLiteral("hasVideo"), m.hasVideo);
         obj.insert(QStringLiteral("hasAudio"), m.hasAudio);
         mediaArr.append(obj);
@@ -165,6 +177,9 @@ QJsonObject serializeDocument(const ProjectDocument& doc) {
         cObj.insert(QStringLiteral("shapeWidth"), c.shapeWidth);
         cObj.insert(QStringLiteral("shapeHeight"), c.shapeHeight);
         cObj.insert(QStringLiteral("cornerRadius"), c.cornerRadius);
+        if (c.polygonSides != 6) cObj.insert(QStringLiteral("polygonSides"), c.polygonSides);
+        if (!c.vectorPathData.isEmpty()) cObj.insert(QStringLiteral("vectorPathData"), c.vectorPathData);
+        if (!c.vectorClosed) cObj.insert(QStringLiteral("vectorClosed"), c.vectorClosed);
         cObj.insert(QStringLiteral("trimStart"), c.trimStart);
         cObj.insert(QStringLiteral("trimEnd"), c.trimEnd);
         cObj.insert(QStringLiteral("trimOffset"), c.trimOffset);
@@ -191,6 +206,10 @@ QJsonObject serializeDocument(const ProjectDocument& doc) {
         cObj.insert(QStringLiteral("fillGradientType"), c.fillGradientType);
         cObj.insert(QStringLiteral("fillGradientAngle"), c.fillGradientAngle);
         cObj.insert(QStringLiteral("strokeStyle"), c.strokeStyle);
+        if (c.strokeCap != QStringLiteral("square")) cObj.insert(QStringLiteral("strokeCap"), c.strokeCap);
+        if (c.strokeJoin != QStringLiteral("miter")) cObj.insert(QStringLiteral("strokeJoin"), c.strokeJoin);
+        if (c.strokeStartMarker != QStringLiteral("none")) cObj.insert(QStringLiteral("strokeStartMarker"), c.strokeStartMarker);
+        if (c.strokeEndMarker != QStringLiteral("none")) cObj.insert(QStringLiteral("strokeEndMarker"), c.strokeEndMarker);
         cObj.insert(QStringLiteral("borderEnabled"), c.borderEnabled);
         cObj.insert(QStringLiteral("borderColor"), c.borderColor);
         cObj.insert(QStringLiteral("borderWidth"), c.borderWidth);
@@ -324,6 +343,16 @@ bool deserializeDocument(const QByteArray& bytes, const QString& projectDir, Pro
         }
     }
 
+    const QJsonArray foldersArr = root.value(QStringLiteral("mediaFolders")).toArray();
+    for (const QJsonValue& val : foldersArr) {
+        if (!val.isObject()) continue;
+        const QJsonObject fObj = val.toObject();
+        MediaFolder f;
+        f.id = fObj.value(QStringLiteral("id")).toString().trimmed();
+        f.name = fObj.value(QStringLiteral("name")).toString().trimmed();
+        if (!f.id.isEmpty() && !f.name.isEmpty()) doc.mediaFolders.push_back(std::move(f));
+    }
+
     const QJsonArray mediaArr = root.value(QStringLiteral("mediaBin")).toArray();
     doc.mediaBin.reserve(static_cast<size_t>(mediaArr.size()));
     for (const QJsonValue& val : mediaArr) {
@@ -345,6 +374,8 @@ bool deserializeDocument(const QByteArray& bytes, const QString& projectDir, Pro
         item.audioCodecText = obj.value(QStringLiteral("audioCodecText")).toString(QStringLiteral("-"));
         item.bitrateText = obj.value(QStringLiteral("bitrateText")).toString(QStringLiteral("-"));
         item.fileSizeText = obj.value(QStringLiteral("fileSizeText")).toString(QStringLiteral("-"));
+        item.fileSizeBytes = std::max<qint64>(0, static_cast<qint64>(obj.value(QStringLiteral("fileSizeBytes")).toDouble(0.0)));
+        item.folderId = obj.value(QStringLiteral("folderId")).toString().trimmed();
         item.hasVideo = obj.value(QStringLiteral("hasVideo")).toBool(false);
         item.hasAudio = obj.value(QStringLiteral("hasAudio")).toBool(false);
         item.missing = !QFileInfo::exists(item.sourcePath);
@@ -437,6 +468,9 @@ bool deserializeDocument(const QByteArray& bytes, const QString& projectDir, Pro
         c.shapeWidth = std::clamp(cObj.value(QStringLiteral("shapeWidth")).toDouble(360.0), 16.0, 4096.0);
         c.shapeHeight = std::clamp(cObj.value(QStringLiteral("shapeHeight")).toDouble(360.0), 16.0, 4096.0);
         c.cornerRadius = std::clamp(cObj.value(QStringLiteral("cornerRadius")).toDouble(32.0), 0.0, std::min(c.shapeWidth, c.shapeHeight) * 0.5);
+        c.polygonSides = std::clamp(cObj.value(QStringLiteral("polygonSides")).toInt(6), 3, 24);
+        c.vectorPathData = cObj.value(QStringLiteral("vectorPathData")).toString();
+        c.vectorClosed = cObj.value(QStringLiteral("vectorClosed")).toBool(true);
         c.trimStart = std::clamp(cObj.value(QStringLiteral("trimStart")).toDouble(0.0), 0.0, 1.0);
         c.trimEnd = std::clamp(cObj.value(QStringLiteral("trimEnd")).toDouble(1.0), 0.0, 1.0);
         c.trimOffset = std::clamp(cObj.value(QStringLiteral("trimOffset")).toDouble(0.0), -360.0, 360.0);
@@ -479,6 +513,10 @@ bool deserializeDocument(const QByteArray& bytes, const QString& projectDir, Pro
         c.fillGradientType = cObj.value(QStringLiteral("fillGradientType")).toString(QStringLiteral("linear"));
         c.fillGradientAngle = std::clamp(cObj.value(QStringLiteral("fillGradientAngle")).toDouble(90.0), 0.0, 360.0);
         c.strokeStyle = cObj.value(QStringLiteral("strokeStyle")).toString(QStringLiteral("square"));
+        c.strokeCap = cObj.value(QStringLiteral("strokeCap")).toString(QStringLiteral("square"));
+        c.strokeJoin = cObj.value(QStringLiteral("strokeJoin")).toString(QStringLiteral("miter"));
+        c.strokeStartMarker = cObj.value(QStringLiteral("strokeStartMarker")).toString(QStringLiteral("none"));
+        c.strokeEndMarker = cObj.value(QStringLiteral("strokeEndMarker")).toString(QStringLiteral("none"));
         c.strokeEnabled = cObj.value(QStringLiteral("strokeEnabled")).toBool(
             (c.isText || c.isShape) ? (c.outlineWidth > 0) : false);
         c.borderEnabled = cObj.value(QStringLiteral("borderEnabled")).toBool(false);

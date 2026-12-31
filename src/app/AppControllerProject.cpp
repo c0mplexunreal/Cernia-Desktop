@@ -44,6 +44,7 @@ QString normalizePathKey(const QString& path) {
 
 void AppController::markDirty() {
     if (appMode_ != QStringLiteral("editor") || loadingProject_) return;
+    if (!ramPreviewCache_.empty() || ramPreviewRunning_) clearRamPreview();
     const bool changed = !isDirty_ || !saveStatusText_.isEmpty();
     isDirty_ = true;
     saveStatusText_.clear();
@@ -53,6 +54,7 @@ void AppController::markDirty() {
 
 void AppController::teardownEditorSession() {
     autoSaveTimer_.stop();
+    clearRamPreview();
     pauseInternal(false);
     filmstripNotifyTimer_.stop();
     filmstripWorker_.cancelAll();
@@ -60,6 +62,8 @@ void AppController::teardownEditorSession() {
     if (thumbnailProvider_) thumbnailProvider_->clear();
     clearPreview();
     mediaBin_.clear();
+    mediaFolders_.clear();
+    nextBinOrder_ = 1;
     waveformWorker_.clearPending();
     waveformPeaks_.clear();
     cachedTextFrames_.clear();
@@ -75,6 +79,7 @@ void AppController::teardownEditorSession() {
     timelineModel_.loadProjectState({ TrackState{}, TrackState{} }, {}, 0, 1, { TrackState{}, TrackState{} });
     timelineModel_.setMarkers({});
     applyInspectorFromBinIndex(-1);
+    emit mediaFoldersChanged();
     emit mediaBinChanged();
     emit playbackChanged();
 }
@@ -133,6 +138,7 @@ cernia::project::ProjectDocument AppController::buildCurrentDocument() const {
     doc.audioTracks = timelineModel_.audioTrackStates();
     doc.clips = timelineModel_.allClips();
     doc.markers = timelineModel_.markers();
+    doc.mediaFolders = mediaFolders_;
 
     doc.mediaBin.reserve(mediaBin_.size());
     for (const auto& e : mediaBin_) {
@@ -151,6 +157,8 @@ cernia::project::ProjectDocument AppController::buildCurrentDocument() const {
         m.audioCodecText = e.audioCodecText;
         m.bitrateText = e.bitrateText;
         m.fileSizeText = e.fileSizeText;
+        m.fileSizeBytes = e.fileSizeBytes;
+        m.folderId = e.folderId;
         m.hasVideo = e.hasVideo;
         m.hasAudio = e.hasAudio;
         m.missing = e.missing;
@@ -303,6 +311,7 @@ bool AppController::loadDocumentIntoEditor(
         if (loadedFont) emit availableFontsChanged();
     }
 
+    mediaFolders_ = doc.mediaFolders;
     for (const auto& m : doc.mediaBin) {
         MediaBinEntry e;
         e.sourceId = nextThumbId_++;
@@ -322,6 +331,9 @@ bool AppController::loadDocumentIntoEditor(
         e.audioCodecText = m.audioCodecText;
         e.bitrateText = m.bitrateText;
         e.fileSizeText = m.fileSizeText;
+        e.fileSizeBytes = m.fileSizeBytes > 0 ? m.fileSizeBytes : QFileInfo(m.sourcePath).size();
+        e.folderId = m.folderId;
+        e.addedOrder = nextBinOrder_++;
         e.hasVideo = m.hasVideo;
         e.hasAudio = m.hasAudio || (!e.missing && e.audioCodecText != QStringLiteral("None") && e.audioCodecText != QStringLiteral("-"));
         e.missing = !QFileInfo::exists(m.sourcePath);
@@ -356,6 +368,7 @@ bool AppController::loadDocumentIntoEditor(
     saveStatusText_ = fromAutosave ? QStringLiteral("Recovered") : QStringLiteral("Saved");
     appMode_ = QStringLiteral("editor");
 
+    emit mediaFoldersChanged();
     emit mediaBinChanged();
     emit projectChanged();
     emit saveStateChanged();
@@ -697,7 +710,7 @@ QVariantMap AppController::loadWorkspaceLayout() const {
     QSettings settings(QStringLiteral("Cernia"), QStringLiteral("Cernia"));
     settings.beginGroup(QStringLiteral("workspaceLayout"));
     const int layoutVersion = settings.value(QStringLiteral("layoutVersion"), 1).toInt();
-    const bool legacyLayout = layoutVersion < 2;
+    const bool legacyLayout = layoutVersion < 4;
     QVariantMap out;
     out.insert(QStringLiteral("hasSaved"), settings.value(QStringLiteral("hasSaved"), false).toBool());
     out.insert(QStringLiteral("windowX"),
@@ -725,9 +738,9 @@ QVariantMap AppController::loadWorkspaceLayout() const {
     out.insert(QStringLiteral("customWorkspaces"),
         settings.value(QStringLiteral("customWorkspaces"), QStringLiteral("[]")).toString());
     out.insert(QStringLiteral("inspectorVisible"),
-        legacyLayout ? false : settings.value(QStringLiteral("inspectorVisible"), false).toBool());
+        legacyLayout ? true : settings.value(QStringLiteral("inspectorVisible"), true).toBool());
     out.insert(QStringLiteral("inspectorWidth"),
-        std::clamp(settings.value(QStringLiteral("inspectorWidth"), 256).toInt(), 160, 3000));
+        legacyLayout ? 380 : std::clamp(settings.value(QStringLiteral("inspectorWidth"), 380).toInt(), 180, 3000));
     out.insert(QStringLiteral("timelineExpanded"),
         settings.value(QStringLiteral("timelineExpanded"), true).toBool());
     out.insert(QStringLiteral("timelineMaximized"),
@@ -735,9 +748,11 @@ QVariantMap AppController::loadWorkspaceLayout() const {
     out.insert(QStringLiteral("timelineHeight"),
         std::clamp(settings.value(QStringLiteral("timelineHeight"), 236).toInt(), 80, 3000));
     out.insert(QStringLiteral("leftTabIndex"),
-        std::clamp(settings.value(QStringLiteral("leftTabIndex"), 0).toInt(), 0, 7));
+        legacyLayout ? 0 : std::clamp(settings.value(QStringLiteral("leftTabIndex"), 0).toInt(), 0, 5));
+    out.insert(QStringLiteral("rightTabIndex"),
+        legacyLayout ? 2 : std::clamp(settings.value(QStringLiteral("rightTabIndex"), 2).toInt(), 0, 4));
     QString previewQuality = settings.value(QStringLiteral("previewQuality"), QStringLiteral("full")).toString();
-    if (previewQuality != QStringLiteral("half") && previewQuality != QStringLiteral("quarter")) {
+    if (previewQuality != QStringLiteral("half") && previewQuality != QStringLiteral("quarter") && previewQuality != QStringLiteral("eighth")) {
         previewQuality = QStringLiteral("full");
     }
     out.insert(QStringLiteral("previewQuality"), previewQuality);
@@ -748,7 +763,7 @@ QVariantMap AppController::loadWorkspaceLayout() const {
 void AppController::saveWorkspaceLayout(const QVariantMap& layout) {
     QSettings settings(QStringLiteral("Cernia"), QStringLiteral("Cernia"));
     settings.beginGroup(QStringLiteral("workspaceLayout"));
-    settings.setValue(QStringLiteral("layoutVersion"), 2);
+    settings.setValue(QStringLiteral("layoutVersion"), 4);
     settings.setValue(QStringLiteral("hasSaved"), true);
     settings.setValue(QStringLiteral("windowX"),
         std::clamp(layout.value(QStringLiteral("windowX"), 100).toInt(), -100000, 100000));
@@ -773,9 +788,9 @@ void AppController::saveWorkspaceLayout(const QVariantMap& layout) {
     settings.setValue(QStringLiteral("customWorkspaces"),
         layout.value(QStringLiteral("customWorkspaces"), QStringLiteral("[]")).toString());
     settings.setValue(QStringLiteral("inspectorVisible"),
-        layout.value(QStringLiteral("inspectorVisible"), false).toBool());
+        layout.value(QStringLiteral("inspectorVisible"), true).toBool());
     settings.setValue(QStringLiteral("inspectorWidth"),
-        std::clamp(layout.value(QStringLiteral("inspectorWidth"), 256).toInt(), 160, 3000));
+        std::clamp(layout.value(QStringLiteral("inspectorWidth"), 380).toInt(), 180, 3000));
     settings.setValue(QStringLiteral("timelineExpanded"),
         layout.value(QStringLiteral("timelineExpanded"), true).toBool());
     settings.setValue(QStringLiteral("timelineMaximized"),
@@ -783,9 +798,11 @@ void AppController::saveWorkspaceLayout(const QVariantMap& layout) {
     settings.setValue(QStringLiteral("timelineHeight"),
         std::clamp(layout.value(QStringLiteral("timelineHeight"), 236).toInt(), 80, 3000));
     settings.setValue(QStringLiteral("leftTabIndex"),
-        std::clamp(layout.value(QStringLiteral("leftTabIndex"), 0).toInt(), 0, 7));
+        std::clamp(layout.value(QStringLiteral("leftTabIndex"), 0).toInt(), 0, 5));
+    settings.setValue(QStringLiteral("rightTabIndex"),
+        std::clamp(layout.value(QStringLiteral("rightTabIndex"), 2).toInt(), 0, 4));
     QString previewQuality = layout.value(QStringLiteral("previewQuality"), previewQuality_).toString();
-    if (previewQuality != QStringLiteral("half") && previewQuality != QStringLiteral("quarter")) {
+    if (previewQuality != QStringLiteral("half") && previewQuality != QStringLiteral("quarter") && previewQuality != QStringLiteral("eighth")) {
         previewQuality = QStringLiteral("full");
     }
     settings.setValue(QStringLiteral("previewQuality"), previewQuality);
@@ -989,7 +1006,7 @@ void AppController::checkForUpdates(bool userInitiated) {
     emit updateStatusChanged();
 
     QNetworkRequest req(QUrl(QStringLiteral("https://api.github.com/repos/c0mplexunreal/Cernia-Desktop/releases?per_page=5")));
-    req.setRawHeader("User-Agent", "Cernia-Desktop/1.1.0-beta");
+    req.setRawHeader("User-Agent", "Cernia-Desktop/1.2.0-tester");
     req.setRawHeader("Accept", "application/vnd.github+json");
     req.setTransferTimeout(4500);
 

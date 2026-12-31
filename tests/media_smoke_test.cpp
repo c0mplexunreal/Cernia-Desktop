@@ -3217,8 +3217,8 @@ void testPhase21FullAlightEffectLibrary() {
         QSize scrSz;
         const QImage mulImg = previewProvider.requestImage(QStringLiteral("blend/multiply"), &mulSz, QSize());
         const QImage scrImg = previewProvider.requestImage(QStringLiteral("blend/screen"), &scrSz, QSize());
-        assert(!mulImg.isNull() && mulImg.width() == 72 && mulImg.height() == 44);
-        assert(!scrImg.isNull() && scrImg.width() == 72 && scrImg.height() == 44);
+        assert(!mulImg.isNull() && mulImg.width() == 128 && mulImg.height() == 128);
+        assert(!scrImg.isNull() && scrImg.width() == 128 && scrImg.height() == 128);
         assert(mulImg != scrImg);
     }
 
@@ -3391,6 +3391,238 @@ void testPhase24MediaTools() {
     assert(u2 != u1);
 }
 
+void testBatchAShapesAndFolders() {
+    auto hasAlpha = [](const QImage& img) {
+        for (int y = 0; y < img.height(); ++y) {
+            const uchar* row = img.constScanLine(y);
+            for (int x = 0; x < img.width(); ++x) {
+                if (row[x * 4 + 3] != 0) return true;
+            }
+        }
+        return false;
+    };
+
+    const QStringList shapes = {
+        QStringLiteral("rect"), QStringLiteral("roundedRect"), QStringLiteral("ellipse"),
+        QStringLiteral("triangle"), QStringLiteral("diamond"), QStringLiteral("pentagon"),
+        QStringLiteral("hexagon"), QStringLiteral("octagon"), QStringLiteral("polygon"),
+        QStringLiteral("star"), QStringLiteral("arrow"), QStringLiteral("plus"),
+        QStringLiteral("heart"), QStringLiteral("ring"), QStringLiteral("pie"),
+        QStringLiteral("speechBubble"), QStringLiteral("line")
+    };
+    for (const QString& shapeType : shapes) {
+        cernia::media::TextRenderSpec spec;
+        spec.canvasWidth = 640;
+        spec.canvasHeight = 360;
+        spec.isShape = true;
+        spec.shapeType = shapeType;
+        spec.shapeWidth = 180.0;
+        spec.shapeHeight = 140.0;
+        spec.cornerRadius = 20.0;
+        spec.polygonSides = 9;
+        spec.textColor = QStringLiteral("#ffffff");
+        spec.fillEnabled = true;
+        spec.strokeEnabled = true;
+        spec.outlineColor = QStringLiteral("#000000");
+        spec.outlineWidth = 4;
+        const auto rendered = cernia::media::renderVectorLayerTight(spec);
+        assert(!rendered.image.isNull() && rendered.image.width() > 0 && rendered.image.height() > 0);
+        assert(hasAlpha(rendered.image));
+    }
+
+    TimelineModel model;
+    const int polyId = model.addShapeClipAt(QStringLiteral("polygon"), 0, 2000);
+    assert(polyId > 0);
+    assert(model.updateLayerPolygonSides(polyId, 11, true));
+    assert(model.clipById(polyId)->polygonSides == 11);
+    assert(model.clipById(polyId)->fileName == QStringLiteral("Polygon"));
+    const auto polySpec = cernia::media::textSpecFromClip(*model.clipById(polyId), 640, 360);
+    assert(polySpec.polygonSides == 11);
+
+    const QString tempRoot = QDir::tempPath() + QStringLiteral("/cernia_batch_a_") +
+                             QUuid::createUuid().toString(QUuid::Id128).left(8);
+    cernia::project::ProjectStore store(tempRoot, tempRoot + QStringLiteral("/recent_projects.json"));
+    cernia::project::ProjectDocument doc;
+    QString projPath;
+    QString err;
+    assert(store.createProject(QStringLiteral("Batch A"), 1920, 1080, 30.0, doc, projPath, err));
+    doc.clips.push_back(*model.clipById(polyId));
+    doc.mediaFolders.push_back(cernia::project::MediaFolder{ QStringLiteral("f1"), QStringLiteral("B-Roll") });
+    cernia::project::ProjectMediaItem item;
+    item.sourcePath = QStringLiteral("D:/no_such_batch_a.mp4");
+    item.fileName = QStringLiteral("broll.mp4");
+    item.fileSizeBytes = 123456;
+    item.folderId = QStringLiteral("f1");
+    item.hasVideo = true;
+    doc.mediaBin.push_back(item);
+    assert(cernia::project::saveProjectDocument(doc, projPath, err));
+
+    cernia::project::ProjectDocument loaded;
+    assert(cernia::project::loadProjectDocument(projPath, loaded, err));
+    assert(loaded.clips.size() == 1 && loaded.clips[0].polygonSides == 11);
+    assert(loaded.mediaFolders.size() == 1 && loaded.mediaFolders[0].id == QStringLiteral("f1"));
+    assert(loaded.mediaFolders[0].name == QStringLiteral("B-Roll"));
+    assert(loaded.mediaBin.size() == 1 && loaded.mediaBin[0].folderId == QStringLiteral("f1"));
+    assert(loaded.mediaBin[0].fileSizeBytes == 123456);
+    QDir(tempRoot).removeRecursively();
+
+    std::cout << "Batch A OK | shapes=17 | polygon_sides=yes | media_folders=yes\n";
+}
+
+void testBatchBBlendBorderAndOverlay() {
+    const QStringList allModes = {
+        QStringLiteral("normal"), QStringLiteral("multiply"), QStringLiteral("darken"),
+        QStringLiteral("darker_color"), QStringLiteral("color_burn"), QStringLiteral("linear_burn"),
+        QStringLiteral("screen"), QStringLiteral("lighten"), QStringLiteral("lighter_color"),
+        QStringLiteral("color_dodge"), QStringLiteral("add"),
+        QStringLiteral("overlay"), QStringLiteral("soft_light"), QStringLiteral("hard_light"),
+        QStringLiteral("soft_overlay"), QStringLiteral("vivid_light"), QStringLiteral("linear_light"),
+        QStringLiteral("pin_light"), QStringLiteral("difference"), QStringLiteral("exclusion"),
+        QStringLiteral("subtract"), QStringLiteral("divide"),
+        QStringLiteral("hue"), QStringLiteral("saturation"), QStringLiteral("color"),
+        QStringLiteral("luminosity")
+    };
+    QImage base(32, 32, QImage::Format_RGBA8888);
+    base.fill(QColor(80, 120, 180, 255));
+    QImage top(32, 32, QImage::Format_RGBA8888);
+    top.fill(QColor(220, 90, 60, 255));
+    for (const QString& mode : allModes) {
+        cernia::exporter::ExportCompositor comp(32, 32, 32, 32, QStringLiteral("#000000"));
+        cernia::exporter::CompositeLayer l0; l0.layerOrder = 0; l0.image = base;
+        cernia::exporter::CompositeLayer l1; l1.layerOrder = 1; l1.image = top; l1.blendMode = mode;
+        const QImage out = comp.composeFrame({ l0, l1 });
+        assert(!out.isNull() && out.width() == 32 && out.height() == 32);
+    }
+
+    EffectPreviewImageProvider previewProvider;
+    const QImage maskImg = previewProvider.renderPreviewForBlendMode(QStringLiteral("mask_preview"));
+    const QImage exclImg = previewProvider.renderPreviewForBlendMode(QStringLiteral("exclude_preview"));
+    assert(!maskImg.isNull() && !exclImg.isNull() && maskImg != exclImg);
+
+    TimelineModel model;
+    const int lineId = model.addShapeClipAt(QStringLiteral("line"), 0, 2000);
+    const int rectId = model.addShapeClipAt(QStringLiteral("rect"), 0, 2000);
+    assert(model.updateLayerStrokeStyleEx(lineId, QStringLiteral("round"), QStringLiteral("bevel"), QStringLiteral("arrow"), QStringLiteral("diamond"), true));
+    const TimelineClip* lc = model.clipById(lineId);
+    assert(lc && lc->strokeCap == QStringLiteral("round") && lc->strokeJoin == QStringLiteral("bevel"));
+    assert(lc->strokeStartMarker == QStringLiteral("arrow") && lc->strokeEndMarker == QStringLiteral("diamond"));
+    const auto lineRendered = cernia::media::renderVectorLayerTight(cernia::media::textSpecFromClip(*lc, 640, 360));
+    assert(!lineRendered.image.isNull() && lineRendered.image.width() > 0);
+
+    model.setSelectedClipId(lineId);
+    model.toggleSelectClipId(rectId);
+    assert(model.selectedClipCount() == 2);
+    assert(model.moveSelectedLayersBy(25.0, -15.0, true));
+    assert(std::abs(model.clipById(lineId)->offsetX - 25.0) < 1e-6);
+    assert(std::abs(model.clipById(rectId)->offsetY + 15.0) < 1e-6);
+
+    const QString tempRoot = QDir::tempPath() + QStringLiteral("/cernia_batch_b_") +
+                             QUuid::createUuid().toString(QUuid::Id128).left(8);
+    cernia::project::ProjectStore store(tempRoot, tempRoot + QStringLiteral("/recent_projects.json"));
+    cernia::project::ProjectDocument doc;
+    QString projPath;
+    QString err;
+    assert(store.createProject(QStringLiteral("Batch B"), 1920, 1080, 30.0, doc, projPath, err));
+    doc.clips.push_back(*model.clipById(lineId));
+    assert(cernia::project::saveProjectDocument(doc, projPath, err));
+    cernia::project::ProjectDocument loaded;
+    assert(cernia::project::loadProjectDocument(projPath, loaded, err));
+    assert(loaded.clips.size() == 1);
+    assert(loaded.clips[0].strokeCap == QStringLiteral("round"));
+    assert(loaded.clips[0].strokeJoin == QStringLiteral("bevel"));
+    assert(loaded.clips[0].strokeStartMarker == QStringLiteral("arrow"));
+    assert(loaded.clips[0].strokeEndMarker == QStringLiteral("diamond"));
+    QDir(tempRoot).removeRecursively();
+
+    std::cout << "Batch B OK | blend_modes=26 | border_cap_join_markers=yes | multi_move=yes\n";
+}
+
+void testBatchCPremiereToolsAndProxy() {
+    TimelineModel model;
+    TimelineClip c1;
+    c1.id = 1; c1.trackIndex = 0; c1.sourcePath = QStringLiteral("D:/a.mp4"); c1.fileName = QStringLiteral("a.mp4");
+    c1.startMs = 0; c1.inMs = 500; c1.outMs = 2500; c1.durationMs = 2000; c1.sourceDurationMs = 10000;
+    TimelineClip c2 = c1;
+    c2.id = 2; c2.fileName = QStringLiteral("b.mp4"); c2.startMs = 2000; c2.inMs = 500; c2.outMs = 2500;
+    TimelineClip c3 = c1;
+    c3.id = 3; c3.trackIndex = 1; c3.fileName = QStringLiteral("c.mp4"); c3.startMs = 2000;
+    model.loadProjectState({ TrackState{}, TrackState{} }, { c1, c2, c3 }, 0, 4);
+
+    assert(model.selectClipsFrom(2, true, false) == 2);
+    assert(model.selectClipsFrom(2, true, true) == 1);
+    assert(model.selectClipsFrom(2, false, false) == 3);
+
+    assert(model.rollingEditClipEdge(1, true, 2400));
+    assert(model.clipById(1)->durationMs == 2400);
+    assert(model.clipById(2)->startMs == 2400 && model.clipById(2)->durationMs == 1600);
+
+    assert(model.rippleTrimClipRight(1, 2000));
+    assert(model.clipById(1)->durationMs == 2000);
+    assert(model.clipById(2)->startMs == 2000);
+
+    assert(model.rateStretchClipRight(1, 1000));
+    assert(model.clipById(1)->durationMs == 1000);
+    assert(model.clipById(1)->speed > 1.5);
+
+    assert(model.slipClip(2, 300));
+    assert(model.clipById(2)->inMs == 1200 && model.clipById(2)->durationMs == 1600);
+
+    std::cout << "Batch C OK | premiere_tools=yes | rolling=yes | ripple=yes | rate_stretch=yes | slip=yes\n";
+}
+
+void testVectorAndFreehandDrawing() {
+    TimelineModel model;
+    const QString triJson = QStringLiteral("[{\"x\":0,\"y\":-80,\"ix\":-30,\"iy\":0,\"ox\":30,\"oy\":0},{\"x\":90,\"y\":70,\"ix\":0,\"iy\":0,\"ox\":0,\"oy\":0},{\"x\":-90,\"y\":70,\"ix\":0,\"iy\":0,\"ox\":0,\"oy\":0}]");
+    const int vecId = model.addVectorClipAt(
+        QStringLiteral("vectorPath"), triJson, true, 120.0, -40.0,
+        QStringLiteral("solid"), QStringLiteral("#38bdf8"), QStringLiteral("#ffffff"), 4, 0, 4000, 16.0 / 9.0);
+    assert(vecId > 0);
+    const QString freeJson = QStringLiteral("[{\"x\":-100,\"y\":0,\"ix\":0,\"iy\":0,\"ox\":40,\"oy\":-60},{\"x\":0,\"y\":10,\"ix\":-30,\"iy\":40,\"ox\":30,\"oy\":-40},{\"x\":100,\"y\":-5,\"ix\":-40,\"iy\":50,\"ox\":0,\"oy\":0}]");
+    const int freeId = model.addVectorClipAt(
+        QStringLiteral("freehand"), freeJson, false, 0.0, 0.0,
+        QStringLiteral("none"), QStringLiteral("#ffffff"), QStringLiteral("#ef4444"), 6, 0, 4000, 16.0 / 9.0);
+    assert(freeId > 0);
+
+    const auto* vecClip = model.clipById(vecId);
+    const auto* freeClip = model.clipById(freeId);
+    assert(vecClip && vecClip->isShape && vecClip->vectorClosed && vecClip->shapeType == QStringLiteral("vectorPath"));
+    assert(freeClip && freeClip->isShape && !freeClip->vectorClosed && freeClip->shapeType == QStringLiteral("freehand"));
+
+    const auto vecRender = cernia::media::renderVectorLayerTight(cernia::media::textSpecFromClip(*vecClip, 1920, 1080));
+    assert(!vecRender.image.isNull() && vecRender.logicalW >= 180.0 && vecRender.logicalH >= 140.0);
+    auto freeSpec = cernia::media::textSpecFromClip(*freeClip, 1920, 1080);
+    const auto freeRender = cernia::media::renderVectorLayerTight(freeSpec);
+    assert(!freeRender.image.isNull() && freeRender.logicalW >= 200.0);
+    freeSpec.trimStart = 0.0;
+    freeSpec.trimEnd = 0.5;
+    const auto freeTrim = cernia::media::renderVectorLayerTight(freeSpec);
+    assert(!freeTrim.image.isNull());
+
+    const QString editedJson = QStringLiteral("[{\"x\":0,\"y\":-100,\"ix\":0,\"iy\":0,\"ox\":0,\"oy\":0},{\"x\":100,\"y\":80,\"ix\":0,\"iy\":0,\"ox\":0,\"oy\":0},{\"x\":-100,\"y\":80,\"ix\":0,\"iy\":0,\"ox\":0,\"oy\":0}]");
+    assert(model.updateLayerVectorPath(vecId, editedJson, false, true));
+    assert(model.clipById(vecId)->vectorPathData == editedJson && !model.clipById(vecId)->vectorClosed);
+    assert(model.undo());
+    assert(model.clipById(vecId)->vectorPathData == triJson && model.clipById(vecId)->vectorClosed);
+
+    using namespace cernia::project;
+    ProjectDocument doc;
+    doc.name = QStringLiteral("VectorTest");
+    doc.clips = { *model.clipById(vecId), *model.clipById(freeId) };
+    const QString tempRoot = QDir::temp().filePath(QStringLiteral("cernia_vec_test_%1").arg(QCoreApplication::applicationPid()));
+    QDir().mkpath(tempRoot);
+    const QString projPath = QDir(tempRoot).filePath(QStringLiteral("vec.cernia"));
+    QString err;
+    assert(saveProjectDocument(doc, projPath, err));
+    ProjectDocument loaded;
+    assert(loadProjectDocument(projPath, loaded, err));
+    assert(loaded.clips.size() == 2);
+    assert(loaded.clips[0].vectorPathData == triJson && loaded.clips[0].vectorClosed);
+    assert(loaded.clips[1].vectorPathData == freeJson && !loaded.clips[1].vectorClosed);
+    QDir(tempRoot).removeRecursively();
+
+    std::cout << "Vector Draw OK | bezier=yes | freehand=yes | trim=yes | undo=yes | persist=yes\n";
+}
+
 int main(int argc, char* argv[]) {
 #ifdef _MSC_VER
     _set_abort_behavior(0, _WRITE_ABORT_MSG | _CALL_REPORTFAULT);
@@ -3431,6 +3663,10 @@ int main(int argc, char* argv[]) {
     testPhase21FullAlightEffectLibrary();
     testPhase23HardwareTrimSoloKeyframes();
     testPhase24MediaTools();
+    testBatchAShapesAndFolders();
+    testBatchBBlendBorderAndOverlay();
+    testBatchCPremiereToolsAndProxy();
+    testVectorAndFreehandDrawing();
 
     const auto enc = cernia::media::detectVideoEncoder();
     assert(enc.activeBackend == "NVENC" || enc.activeBackend == "CPU");

@@ -3,6 +3,9 @@
 #include <QColor>
 #include <QFont>
 #include <QFontMetricsF>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QLinearGradient>
 #include <QPainter>
 #include <QPainterPath>
@@ -23,36 +26,179 @@ namespace {
 
 constexpr qreal kPi = 3.14159265358979323846;
 
+bool isCustomVectorShape(const QString& shapeType) {
+    return shapeType == QStringLiteral("vectorPath") || shapeType == QStringLiteral("freehand");
+}
+
+QPainterPath buildCustomVectorPath(const QString& jsonData, bool closed, qreal cx, qreal cy) {
+    QPainterPath path;
+    if (jsonData.trimmed().isEmpty()) return path;
+    const QJsonDocument doc = QJsonDocument::fromJson(jsonData.toUtf8());
+    if (!doc.isArray()) return path;
+    const QJsonArray arr = doc.array();
+    if (arr.isEmpty()) return path;
+
+    struct Node {
+        qreal x = 0.0;
+        qreal y = 0.0;
+        qreal ix = 0.0;
+        qreal iy = 0.0;
+        qreal ox = 0.0;
+        qreal oy = 0.0;
+    };
+    std::vector<Node> nodes;
+    nodes.reserve(static_cast<size_t>(arr.size()));
+    for (const QJsonValue& v : arr) {
+        if (!v.isObject()) continue;
+        const QJsonObject o = v.toObject();
+        Node n;
+        n.x = std::clamp(o.value(QStringLiteral("x")).toDouble(0.0), -10000.0, 10000.0);
+        n.y = std::clamp(o.value(QStringLiteral("y")).toDouble(0.0), -10000.0, 10000.0);
+        n.ix = std::clamp(o.value(QStringLiteral("ix")).toDouble(0.0), -10000.0, 10000.0);
+        n.iy = std::clamp(o.value(QStringLiteral("iy")).toDouble(0.0), -10000.0, 10000.0);
+        n.ox = std::clamp(o.value(QStringLiteral("ox")).toDouble(0.0), -10000.0, 10000.0);
+        n.oy = std::clamp(o.value(QStringLiteral("oy")).toDouble(0.0), -10000.0, 10000.0);
+        nodes.push_back(n);
+    }
+    if (nodes.empty()) return path;
+
+    path.moveTo(cx + nodes[0].x, cy + nodes[0].y);
+    auto appendSeg = [&](const Node& a, const Node& b) {
+        const bool curved = (std::abs(a.ox) > 1e-3 || std::abs(a.oy) > 1e-3 ||
+            std::abs(b.ix) > 1e-3 || std::abs(b.iy) > 1e-3);
+        if (curved) {
+            path.cubicTo(
+                cx + a.x + a.ox, cy + a.y + a.oy,
+                cx + b.x + b.ix, cy + b.y + b.iy,
+                cx + b.x, cy + b.y);
+        } else {
+            path.lineTo(cx + b.x, cy + b.y);
+        }
+    };
+    for (size_t i = 1; i < nodes.size(); ++i) {
+        appendSeg(nodes[i - 1], nodes[i]);
+    }
+    if (closed && nodes.size() >= 2) {
+        appendSeg(nodes.back(), nodes.front());
+        path.closeSubpath();
+    }
+    return path;
+}
+
 QPainterPath buildShapePath(const TextRenderSpec& spec, qreal cx, qreal cy) {
+    if (isCustomVectorShape(spec.shapeType)) {
+        return buildCustomVectorPath(spec.vectorPathData, spec.vectorClosed, cx, cy);
+    }
     const qreal w = std::clamp(spec.shapeWidth, 16.0, 4096.0);
     const qreal h = std::clamp(spec.shapeHeight, 16.0, 4096.0);
-    const qreal left = cx - w * 0.5;
-    const qreal top = cy - h * 0.5;
+    const qreal rx = w * 0.5;
+    const qreal ry = h * 0.5;
+    const qreal left = cx - rx;
+    const qreal top = cy - ry;
+    auto regularPoly = [&](int sides, qreal phaseOffset = -kPi * 0.5) {
+        QPainterPath p;
+        const int n = std::clamp(sides, 3, 24);
+        for (int i = 0; i < n; ++i) {
+            const qreal a = phaseOffset + static_cast<qreal>(i) * (2.0 * kPi / static_cast<qreal>(n));
+            const QPointF pt(cx + std::cos(a) * rx, cy + std::sin(a) * ry);
+            if (i == 0) p.moveTo(pt);
+            else p.lineTo(pt);
+        }
+        p.closeSubpath();
+        return p;
+    };
     QPainterPath path;
-    if (spec.shapeType == QStringLiteral("rect")) {
+    const QString& t = spec.shapeType;
+    if (t == QStringLiteral("rect")) {
         path.addRect(QRectF(left, top, w, h));
-    } else if (spec.shapeType == QStringLiteral("ellipse")) {
-        path.addEllipse(QPointF(cx, cy), w * 0.5, h * 0.5);
-    } else if (spec.shapeType == QStringLiteral("triangle")) {
+    } else if (t == QStringLiteral("ellipse")) {
+        path.addEllipse(QPointF(cx, cy), rx, ry);
+    } else if (t == QStringLiteral("triangle")) {
         path.moveTo(cx, top);
         path.lineTo(left + w, top + h);
         path.lineTo(left, top + h);
         path.closeSubpath();
-    } else if (spec.shapeType == QStringLiteral("star")) {
-        const qreal outerRx = w * 0.5;
-        const qreal outerRy = h * 0.5;
-        const qreal innerRx = outerRx * 0.42;
-        const qreal innerRy = outerRy * 0.42;
+    } else if (t == QStringLiteral("diamond")) {
+        path.moveTo(cx, top);
+        path.lineTo(left + w, cy);
+        path.lineTo(cx, top + h);
+        path.lineTo(left, cy);
+        path.closeSubpath();
+    } else if (t == QStringLiteral("pentagon")) {
+        return regularPoly(5);
+    } else if (t == QStringLiteral("hexagon")) {
+        return regularPoly(6);
+    } else if (t == QStringLiteral("octagon")) {
+        return regularPoly(8, -kPi * 0.5 + kPi / 8.0);
+    } else if (t == QStringLiteral("polygon")) {
+        return regularPoly(spec.polygonSides);
+    } else if (t == QStringLiteral("star")) {
+        const qreal innerRx = rx * 0.42;
+        const qreal innerRy = ry * 0.42;
         for (int i = 0; i < 10; ++i) {
             const qreal angle = -kPi * 0.5 + static_cast<qreal>(i) * kPi / 5.0;
             const bool inner = (i % 2) == 1;
             const QPointF p(
-                cx + std::cos(angle) * (inner ? innerRx : outerRx),
-                cy + std::sin(angle) * (inner ? innerRy : outerRy));
+                cx + std::cos(angle) * (inner ? innerRx : rx),
+                cy + std::sin(angle) * (inner ? innerRy : ry));
             if (i == 0) path.moveTo(p);
             else path.lineTo(p);
         }
         path.closeSubpath();
+    } else if (t == QStringLiteral("arrow")) {
+        const qreal shaftTop = cy - h * 0.20;
+        const qreal shaftBot = cy + h * 0.20;
+        const qreal headX = left + w * 0.56;
+        path.moveTo(left, shaftTop);
+        path.lineTo(headX, shaftTop);
+        path.lineTo(headX, top);
+        path.lineTo(left + w, cy);
+        path.lineTo(headX, top + h);
+        path.lineTo(headX, shaftBot);
+        path.lineTo(left, shaftBot);
+        path.closeSubpath();
+    } else if (t == QStringLiteral("plus")) {
+        const qreal armX = w * 0.19;
+        const qreal armY = h * 0.19;
+        path.moveTo(cx - armX, top);
+        path.lineTo(cx + armX, top);
+        path.lineTo(cx + armX, cy - armY);
+        path.lineTo(left + w, cy - armY);
+        path.lineTo(left + w, cy + armY);
+        path.lineTo(cx + armX, cy + armY);
+        path.lineTo(cx + armX, top + h);
+        path.lineTo(cx - armX, top + h);
+        path.lineTo(cx - armX, cy + armY);
+        path.lineTo(left, cy + armY);
+        path.lineTo(left, cy - armY);
+        path.lineTo(cx - armX, cy - armY);
+        path.closeSubpath();
+    } else if (t == QStringLiteral("heart")) {
+        path.moveTo(cx, top + h * 0.92);
+        path.cubicTo(left - w * 0.05, cy + h * 0.18, left + w * 0.05, top - h * 0.08, cx, top + h * 0.28);
+        path.cubicTo(left + w * 0.95, top - h * 0.08, left + w * 1.05, cy + h * 0.18, cx, top + h * 0.92);
+        path.closeSubpath();
+    } else if (t == QStringLiteral("ring")) {
+        path.setFillRule(Qt::OddEvenFill);
+        path.addEllipse(QPointF(cx, cy), rx, ry);
+        path.addEllipse(QPointF(cx, cy), rx * 0.56, ry * 0.56);
+    } else if (t == QStringLiteral("pie")) {
+        path.moveTo(cx, cy);
+        path.arcTo(QRectF(left, top, w, h), 35.0, 290.0);
+        path.closeSubpath();
+    } else if (t == QStringLiteral("speechBubble")) {
+        const qreal bodyH = h * 0.78;
+        const qreal rad = std::clamp(spec.cornerRadius, 0.0, std::min(w, bodyH) * 0.45);
+        path.addRoundedRect(QRectF(left, top, w, bodyH), rad, rad);
+        QPainterPath tail;
+        tail.moveTo(left + w * 0.24, top + bodyH - 2.0);
+        tail.lineTo(left + w * 0.16, top + h);
+        tail.lineTo(left + w * 0.44, top + bodyH - 2.0);
+        tail.closeSubpath();
+        path = path.united(tail);
+    } else if (t == QStringLiteral("line")) {
+        const qreal halfThick = std::max<qreal>(4.0, h * 0.06);
+        path.addRoundedRect(QRectF(left, cy - halfThick, w, halfThick * 2.0), halfThick, halfThick);
     } else {
         const qreal radius = std::clamp(spec.cornerRadius, 0.0, std::min(w, h) * 0.5);
         path.addRoundedRect(QRectF(left, top, w, h), radius, radius);
@@ -208,6 +354,55 @@ QBrush makeTextGradient(
     return QBrush(gradient);
 }
 
+void drawStrokeMarker(
+    QPainter& painter,
+    const QPointF& pt,
+    qreal angleDeg,
+    const QString& markerType,
+    qreal size,
+    const QColor& color) {
+    if (markerType == QStringLiteral("none") || markerType.isEmpty() || size <= 0.5) return;
+    painter.save();
+    painter.translate(pt);
+    painter.rotate(-angleDeg);
+    painter.setPen(Qt::NoPen);
+    painter.setBrush(color);
+    if (markerType == QStringLiteral("arrow")) {
+        QPainterPath p;
+        p.moveTo(size * 0.9, 0.0);
+        p.lineTo(-size * 0.8, -size * 0.65);
+        p.lineTo(-size * 0.4, 0.0);
+        p.lineTo(-size * 0.8, size * 0.65);
+        p.closeSubpath();
+        painter.drawPath(p);
+    } else if (markerType == QStringLiteral("diamond")) {
+        QPainterPath p;
+        p.moveTo(size * 0.8, 0.0);
+        p.lineTo(0.0, -size * 0.62);
+        p.lineTo(-size * 0.8, 0.0);
+        p.lineTo(0.0, size * 0.62);
+        p.closeSubpath();
+        painter.drawPath(p);
+    } else if (markerType == QStringLiteral("square")) {
+        painter.drawRect(QRectF(-size * 0.55, -size * 0.55, size * 1.1, size * 1.1));
+    }
+    painter.restore();
+}
+
+Qt::PenCapStyle penCapFromSpec(const TextRenderSpec& spec, bool defaultFlat) {
+    if (spec.strokeCap == QStringLiteral("butt")) return Qt::FlatCap;
+    if (spec.strokeCap == QStringLiteral("round")) return Qt::RoundCap;
+    if (spec.strokeStyle == QStringLiteral("round")) return Qt::RoundCap;
+    return defaultFlat ? Qt::FlatCap : Qt::SquareCap;
+}
+
+Qt::PenJoinStyle penJoinFromSpec(const TextRenderSpec& spec, bool defaultBevel) {
+    if (spec.strokeJoin == QStringLiteral("round")) return Qt::RoundJoin;
+    if (spec.strokeJoin == QStringLiteral("bevel")) return Qt::BevelJoin;
+    if (spec.strokeStyle == QStringLiteral("round")) return Qt::RoundJoin;
+    return defaultBevel ? Qt::BevelJoin : Qt::MiterJoin;
+}
+
 bool isShapeTrimActive(const TextRenderSpec& spec) {
     if (!spec.isShape) return false;
     const double s = std::clamp(spec.trimStart, 0.0, 1.0);
@@ -215,7 +410,7 @@ bool isShapeTrimActive(const TextRenderSpec& spec) {
     return std::abs(e - s) < (1.0 - 1e-4);
 }
 
-QPainterPath extractTrimmedSubpath(const QPainterPath& fullPath, double start01, double end01, double offsetDeg) {
+QPainterPath extractTrimmedSubpath(const QPainterPath& fullPath, double start01, double end01, double offsetDeg, bool closedPath) {
     double s = std::clamp(start01, 0.0, 1.0);
     double e = std::clamp(end01, 0.0, 1.0);
     if (s > e) std::swap(s, e);
@@ -233,8 +428,13 @@ QPainterPath extractTrimmedSubpath(const QPainterPath& fullPath, double start01,
     QPainterPath trimmed;
     for (int i = 0; i <= steps; ++i) {
         const double u = static_cast<double>(i) / static_cast<double>(steps);
-        double p = std::fmod(s + span * u + off, 1.0);
-        if (p < 0.0) p += 1.0;
+        double p = s + span * u + off;
+        if (closedPath || std::abs(off) > 1e-4) {
+            p = std::fmod(p, 1.0);
+            if (p < 0.0) p += 1.0;
+        } else {
+            p = std::clamp(p, 0.0, 1.0);
+        }
         const qreal pct = fullPath.percentAtLength(std::clamp(p * totalLen, 0.0, totalLen));
         const QPointF pt = fullPath.pointAtPercent(std::clamp(pct, 0.0, 1.0));
         if (i == 0) trimmed.moveTo(pt);
@@ -356,12 +556,26 @@ TightLayerRender renderVectorLayerTight(const TextRenderSpec& spec) {
         }
     }
 
-    const double contentW = spec.isShape
-        ? std::clamp(spec.shapeWidth, 16.0, 4096.0)
-        : maxLineW + bgPadX * 2.0;
-    const double contentH = spec.isShape
-        ? std::clamp(spec.shapeHeight, 16.0, 4096.0)
-        : totalH + bgPadY * 2.0;
+    const bool customVector = spec.isShape && isCustomVectorShape(spec.shapeType);
+    QPainterPath localCustomPath;
+    double contentW = 0.0;
+    double contentH = 0.0;
+    if (customVector) {
+        localCustomPath = buildCustomVectorPath(spec.vectorPathData, spec.vectorClosed, 0.0, 0.0);
+        if (localCustomPath.isEmpty()) return {};
+        const QRectF br = localCustomPath.boundingRect();
+        const double halfW = std::max({ 8.0, std::abs(br.left()), std::abs(br.right()) });
+        const double halfH = std::max({ 8.0, std::abs(br.top()), std::abs(br.bottom()) });
+        contentW = std::clamp(halfW * 2.0, 16.0, 4096.0);
+        contentH = std::clamp(halfH * 2.0, 16.0, 4096.0);
+    } else {
+        contentW = spec.isShape
+            ? std::clamp(spec.shapeWidth, 16.0, 4096.0)
+            : maxLineW + bgPadX * 2.0;
+        contentH = spec.isShape
+            ? std::clamp(spec.shapeHeight, 16.0, 4096.0)
+            : totalH + bgPadY * 2.0;
+    }
     if (contentW <= 0.0 || contentH <= 0.0) return {};
 
     const bool trimActive = isShapeTrimActive(spec);
@@ -376,6 +590,10 @@ TightLayerRender renderVectorLayerTight(const TextRenderSpec& spec) {
     }
     if (spec.borderEnabled && spec.borderAlign != QStringLiteral("inside")) {
         extraPad = std::max(extraPad, static_cast<double>(std::clamp(spec.borderWidth, 0, 32)) + 2.0);
+    }
+    const bool hasMarkers = spec.isShape && (spec.strokeStartMarker != QStringLiteral("none") || spec.strokeEndMarker != QStringLiteral("none"));
+    if (hasMarkers) {
+        extraPad = std::max(extraPad, std::max(16.0, outlineW * 2.8));
     }
     const double blurPad = spec.shadowEnabled
         ? static_cast<double>(std::clamp(spec.shadowBlur, 0, 32)) * 2.0 + 4.0
@@ -406,9 +624,10 @@ TightLayerRender renderVectorLayerTight(const TextRenderSpec& spec) {
     QPainterPath path;
     QPainterPath trimmedPath;
     if (spec.isShape) {
-        path = buildShapePath(spec, cx, cy);
+        path = customVector ? localCustomPath.translated(cx, cy) : buildShapePath(spec, cx, cy);
         if (trimActive) {
-            trimmedPath = extractTrimmedSubpath(path, spec.trimStart, spec.trimEnd, spec.trimOffset);
+            const bool isClosed = !customVector || spec.vectorClosed;
+            trimmedPath = extractTrimmedSubpath(path, spec.trimStart, spec.trimEnd, spec.trimOffset, isClosed);
         }
     } else {
         for (int i = 0; i < lines.size(); ++i) {
@@ -465,17 +684,29 @@ TightLayerRender renderVectorLayerTight(const TextRenderSpec& spec) {
             const bool useOutline = spec.strokeEnabled && spec.outlineWidth > 0;
             const double penW = useOutline ? spec.outlineWidth * 2.0 : 8.0;
             const QColor penCol = useOutline ? QColor(spec.outlineColor) : QColor(spec.textColor);
-            const Qt::PenCapStyle cap = spec.strokeStyle == QStringLiteral("round") ? Qt::RoundCap : Qt::SquareCap;
-            const Qt::PenJoinStyle join = spec.strokeStyle == QStringLiteral("round") ? Qt::RoundJoin : Qt::MiterJoin;
+            const Qt::PenCapStyle cap = penCapFromSpec(spec, false);
+            const Qt::PenJoinStyle join = penJoinFromSpec(spec, false);
             painter.setBrush(Qt::NoBrush);
             painter.setPen(QPen(penCol, penW, Qt::SolidLine, cap, join));
             painter.drawPath(trimmedPath);
+            if (spec.isShape && trimmedPath.length() > 1.0) {
+                const qreal markerSz = std::max<qreal>(12.0, penW * 1.45);
+                if (spec.strokeStartMarker != QStringLiteral("none")) {
+                    drawStrokeMarker(painter, trimmedPath.pointAtPercent(0.0), trimmedPath.angleAtPercent(0.0) + 180.0, spec.strokeStartMarker, markerSz, penCol);
+                }
+                if (spec.strokeEndMarker != QStringLiteral("none")) {
+                    drawStrokeMarker(painter, trimmedPath.pointAtPercent(1.0), trimmedPath.angleAtPercent(1.0), spec.strokeEndMarker, markerSz, penCol);
+                }
+            }
         }
         return out;
     }
 
     if (spec.strokeEnabled && spec.outlineWidth > 0) {
         painter.setBrush(Qt::NoBrush);
+        const bool longText = !spec.isShape && spec.textContent.size() > 60;
+        const Qt::PenCapStyle cap = penCapFromSpec(spec, longText);
+        const Qt::PenJoinStyle join = penJoinFromSpec(spec, longText);
         if (spec.strokeStyle == QStringLiteral("offset_square")) {
             const double gap = std::max(5.0, spec.outlineWidth * 0.75);
             const QRectF rect = path.boundingRect().adjusted(-gap, -gap, gap, gap);
@@ -483,26 +714,39 @@ TightLayerRender renderVectorLayerTight(const TextRenderSpec& spec) {
                 QColor(spec.outlineColor),
                 spec.outlineWidth * 2.0,
                 Qt::SolidLine,
-                Qt::SquareCap,
-                Qt::MiterJoin));
+                cap,
+                join));
             painter.drawRect(rect);
-        } else if (spec.strokeStyle == QStringLiteral("round")) {
-            painter.setPen(QPen(
-                QColor(spec.outlineColor),
-                spec.outlineWidth * 2.0,
-                Qt::SolidLine,
-                Qt::RoundCap,
-                Qt::RoundJoin));
-            painter.drawPath(path);
         } else {
-            const bool longText = !spec.isShape && spec.textContent.size() > 60;
             painter.setPen(QPen(
                 QColor(spec.outlineColor),
                 spec.outlineWidth * 2.0,
                 Qt::SolidLine,
-                longText ? Qt::FlatCap : Qt::SquareCap,
-                longText ? Qt::BevelJoin : Qt::MiterJoin));
+                cap,
+                join));
             painter.drawPath(path);
+        }
+    }
+    if (spec.isShape &&
+        (spec.strokeStartMarker != QStringLiteral("none") || spec.strokeEndMarker != QStringLiteral("none")) &&
+        (spec.shapeType == QStringLiteral("line") || (customVector && !spec.vectorClosed))) {
+        const QColor markerCol = (spec.strokeEnabled && spec.outlineWidth > 0) ? QColor(spec.outlineColor) : QColor(spec.textColor);
+        const qreal markerSz = std::max<qreal>(14.0, spec.outlineWidth * 2.2);
+        if (customVector && path.length() > 1.0) {
+            if (spec.strokeStartMarker != QStringLiteral("none")) {
+                drawStrokeMarker(painter, path.pointAtPercent(0.0), path.angleAtPercent(0.0) + 180.0, spec.strokeStartMarker, markerSz, markerCol);
+            }
+            if (spec.strokeEndMarker != QStringLiteral("none")) {
+                drawStrokeMarker(painter, path.pointAtPercent(1.0), path.angleAtPercent(1.0), spec.strokeEndMarker, markerSz, markerCol);
+            }
+        } else if (spec.shapeType == QStringLiteral("line")) {
+            const qreal halfW = std::clamp(spec.shapeWidth, 16.0, 4096.0) * 0.5;
+            if (spec.strokeStartMarker != QStringLiteral("none")) {
+                drawStrokeMarker(painter, QPointF(cx - halfW, cy), 180.0, spec.strokeStartMarker, markerSz, markerCol);
+            }
+            if (spec.strokeEndMarker != QStringLiteral("none")) {
+                drawStrokeMarker(painter, QPointF(cx + halfW, cy), 0.0, spec.strokeEndMarker, markerSz, markerCol);
+            }
         }
     }
     if (spec.fillEnabled && spec.fillMode != QStringLiteral("none")) {
@@ -553,6 +797,9 @@ TextRenderSpec textSpecFromClip(const TimelineClip& clip, int canvasWidth, int c
     spec.shapeWidth = clip.shapeWidth;
     spec.shapeHeight = clip.shapeHeight;
     spec.cornerRadius = clip.cornerRadius;
+    spec.polygonSides = clip.polygonSides;
+    spec.vectorPathData = clip.vectorPathData;
+    spec.vectorClosed = clip.vectorClosed;
     spec.trimStart = clip.trimStart;
     spec.trimEnd = clip.trimEnd;
     spec.trimOffset = clip.trimOffset;
@@ -568,6 +815,10 @@ TextRenderSpec textSpecFromClip(const TimelineClip& clip, int canvasWidth, int c
     spec.fillGradientType = clip.fillGradientType;
     spec.fillGradientAngle = clip.fillGradientAngle;
     spec.strokeStyle = clip.strokeStyle;
+    spec.strokeCap = clip.strokeCap;
+    spec.strokeJoin = clip.strokeJoin;
+    spec.strokeStartMarker = clip.strokeStartMarker;
+    spec.strokeEndMarker = clip.strokeEndMarker;
     spec.borderEnabled = clip.borderEnabled;
     spec.borderColor = clip.borderColor;
     spec.borderWidth = clip.borderWidth;

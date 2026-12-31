@@ -5,11 +5,154 @@ import "../../theme"
 import ".."
 
 ColumnLayout {
+    id: root
     readonly property bool isNonVisual: appController.selectedClipIsAudio || appController.selectedClipIsNull || appController.selectedClipIsCamera
     spacing: Theme.spaceSm
 
+    function markerLabel(kind) {
+        if (kind === "arrow") return "Arrow"
+        if (kind === "diamond") return "Diamond"
+        if (kind === "square") return "Square"
+        return "None"
+    }
+
+    function drawCapIcon(ctx, capType, w, h, active) {
+        ctx.clearRect(0, 0, w, h)
+        const cy = h * 0.5
+        const thick = 11
+        const barEnd = capType === "square" ? w * 0.62 : w * 0.54
+        ctx.fillStyle = active ? Theme.accentSoft : "rgba(255,255,255,0.22)"
+        ctx.strokeStyle = active ? Theme.accent : Theme.textSecondary
+        ctx.lineWidth = 1.6
+        ctx.beginPath()
+        if (capType === "round") {
+            ctx.moveTo(4, cy - thick * 0.5)
+            ctx.lineTo(w * 0.52, cy - thick * 0.5)
+            ctx.arc(w * 0.52, cy, thick * 0.5, -Math.PI * 0.5, Math.PI * 0.5, false)
+            ctx.lineTo(4, cy + thick * 0.5)
+            ctx.closePath()
+        } else {
+            ctx.rect(4, cy - thick * 0.5, barEnd - 4, thick)
+        }
+        ctx.fill()
+        ctx.stroke()
+
+        ctx.strokeStyle = Theme.textMuted
+        ctx.lineWidth = 1
+        ctx.beginPath()
+        ctx.moveTo(4, cy)
+        ctx.lineTo(w - 6, cy)
+        ctx.stroke()
+
+        ctx.fillStyle = Theme.textPrimary
+        ctx.beginPath()
+        ctx.arc(w * 0.52, cy, 2.5, 0, Math.PI * 2)
+        ctx.fill()
+    }
+
+    function drawJoinIcon(ctx, joinType, w, h, active) {
+        ctx.clearRect(0, 0, w, h)
+        const x0 = w * 0.25
+        const y0 = h * 0.78
+        const x1 = w * 0.25
+        const y1 = h * 0.24
+        const x2 = w * 0.78
+        const y2 = h * 0.24
+        ctx.lineWidth = 10
+        ctx.lineCap = "butt"
+        ctx.lineJoin = joinType === "round" ? "round" : (joinType === "bevel" ? "bevel" : "miter")
+        ctx.strokeStyle = active ? Theme.accent : Theme.textSecondary
+        ctx.beginPath()
+        ctx.moveTo(x0, y0)
+        ctx.lineTo(x1, y1)
+        ctx.lineTo(x2, y2)
+        ctx.stroke()
+
+        ctx.lineWidth = 6.8
+        ctx.strokeStyle = active ? Theme.accentSoft : Theme.bgRecessed
+        ctx.beginPath()
+        ctx.moveTo(x0, y0)
+        ctx.lineTo(x1, y1)
+        ctx.lineTo(x2, y2)
+        ctx.stroke()
+
+        ctx.fillStyle = Theme.textPrimary
+        ctx.beginPath()
+        ctx.arc(x1, y1, 2.3, 0, Math.PI * 2)
+        ctx.fill()
+    }
+
+    function drawMarkerIcon(ctx, kind, isEnd, w, h, active) {
+        ctx.clearRect(0, 0, w, h)
+        const cy = h * 0.5
+        const lineX0 = isEnd ? 8 : w * 0.42
+        const lineX1 = isEnd ? w * 0.58 : w - 8
+        const mx = isEnd ? w * 0.62 : w * 0.38
+        ctx.strokeStyle = active ? Theme.accent : Theme.textPrimary
+        ctx.fillStyle = active ? Theme.accent : Theme.textPrimary
+        ctx.lineWidth = 1.6
+        ctx.lineCap = "round"
+        ctx.beginPath()
+        ctx.moveTo(lineX0, cy)
+        ctx.lineTo(lineX1, cy)
+        ctx.stroke()
+
+        if (kind === "arrow") {
+            const dir = isEnd ? 1 : -1
+            ctx.beginPath()
+            ctx.moveTo(mx + dir * 7, cy)
+            ctx.lineTo(mx - dir * 3, cy - 5)
+            ctx.lineTo(mx - dir * 1, cy)
+            ctx.lineTo(mx - dir * 3, cy + 5)
+            ctx.closePath()
+            ctx.fill()
+        } else if (kind === "diamond") {
+            ctx.beginPath()
+            ctx.moveTo(mx, cy - 5.5)
+            ctx.lineTo(mx + 6, cy)
+            ctx.lineTo(mx, cy + 5.5)
+            ctx.lineTo(mx - 6, cy)
+            ctx.closePath()
+            ctx.stroke()
+        } else if (kind === "square") {
+            ctx.strokeRect(mx - 4.5, cy - 4.5, 9, 9)
+        } else {
+            ctx.fillStyle = Theme.textMuted
+            ctx.beginPath()
+            ctx.arc(mx, cy, 2.2, 0, Math.PI * 2)
+            ctx.fill()
+        }
+    }
+
+    function drawBorderAlignIllustration(ctx, align, w, h, borderCol, active) {
+        ctx.clearRect(0, 0, w, h)
+        const pad = 11
+        const rw = w - pad * 2
+        const rh = h - pad * 2
+        const bw = 6
+
+        ctx.fillStyle = Theme.bgSurfaceHover
+        ctx.fillRect(pad, pad, rw, rh)
+
+        ctx.strokeStyle = active ? borderCol : Theme.textSecondary
+        ctx.lineWidth = bw
+        if (align === "inside") {
+            ctx.strokeRect(pad + bw * 0.5, pad + bw * 0.5, rw - bw, rh - bw)
+        } else if (align === "outside") {
+            ctx.strokeRect(pad - bw * 0.5, pad - bw * 0.5, rw + bw, rh + bw)
+        } else {
+            ctx.strokeRect(pad, pad, rw, rh)
+        }
+
+        ctx.strokeStyle = Theme.textPrimary
+        ctx.lineWidth = 1
+        ctx.setLineDash([3, 2])
+        ctx.strokeRect(pad, pad, rw, rh)
+        ctx.setLineDash([])
+    }
+
     ColumnLayout {
-        visible: !isNonVisual
+        visible: !root.isNonVisual
         Layout.fillWidth: true
         spacing: Theme.spaceSm
 
@@ -56,13 +199,14 @@ ColumnLayout {
                     commit)
             }
 
-            AppSlider {
+            JogRuler {
                 Layout.fillWidth: true
-                label: "Width"
+                label: "Stroke Width"
                 keyframeProp: "outlineWidth"
-                from: 0
-                to: 32
-                stepSize: 1
+                minValue: 0
+                maxValue: 32
+                unitPerPx: 0.22
+                snapStep: 1
                 decimals: 0
                 suffix: "px"
                 value: appController.selectedClipOutlineWidth
@@ -79,48 +223,265 @@ ColumnLayout {
 
             RowLayout {
                 Layout.fillWidth: true
+                spacing: 6
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 3
+                    Repeater {
+                        model: [
+                            { kind: "butt", tip: "Butt Cap" },
+                            { kind: "round", tip: "Round Cap" },
+                            { kind: "square", tip: "Square Cap" }
+                        ]
+                        Rectangle {
+                            id: capBtn
+                            required property var modelData
+                            readonly property bool active: appController.selectedClipStrokeCap === modelData.kind
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: 30
+                            radius: Theme.radiusXs
+                            color: active ? Theme.accentSoft : (capMouse.containsMouse ? Theme.bgSurfaceHover : Theme.bgRecessed)
+                            border.width: 1
+                            border.color: active ? Theme.accent : Theme.borderSubtle
+                            ToolTip.visible: capMouse.containsMouse
+                            ToolTip.text: modelData.tip
+
+                            Canvas {
+                                anchors.fill: parent
+                                anchors.margins: 2
+                                readonly property bool isActive: capBtn.active
+                                onIsActiveChanged: requestPaint()
+                                onWidthChanged: requestPaint()
+                                onHeightChanged: requestPaint()
+                                onPaint: root.drawCapIcon(getContext("2d"), capBtn.modelData.kind, width, height, isActive)
+                            }
+
+                            MouseArea {
+                                id: capMouse
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: appController.setSelectedLayerStrokeStyleEx(
+                                    capBtn.modelData.kind,
+                                    appController.selectedClipStrokeJoin,
+                                    appController.selectedClipStrokeStartMarker,
+                                    appController.selectedClipStrokeEndMarker,
+                                    true)
+                            }
+                        }
+                    }
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 3
+                    Repeater {
+                        model: [
+                            { kind: "miter", tip: "Miter Join" },
+                            { kind: "round", tip: "Round Join" },
+                            { kind: "bevel", tip: "Bevel Join" }
+                        ]
+                        Rectangle {
+                            id: joinBtn
+                            required property var modelData
+                            readonly property bool active: appController.selectedClipStrokeJoin === modelData.kind
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: 30
+                            radius: Theme.radiusXs
+                            color: active ? Theme.accentSoft : (joinMouse.containsMouse ? Theme.bgSurfaceHover : Theme.bgRecessed)
+                            border.width: 1
+                            border.color: active ? Theme.accent : Theme.borderSubtle
+                            ToolTip.visible: joinMouse.containsMouse
+                            ToolTip.text: modelData.tip
+
+                            Canvas {
+                                anchors.fill: parent
+                                anchors.margins: 2
+                                readonly property bool isActive: joinBtn.active
+                                onIsActiveChanged: requestPaint()
+                                onWidthChanged: requestPaint()
+                                onHeightChanged: requestPaint()
+                                onPaint: root.drawJoinIcon(getContext("2d"), joinBtn.modelData.kind, width, height, isActive)
+                            }
+
+                            MouseArea {
+                                id: joinMouse
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: appController.setSelectedLayerStrokeStyleEx(
+                                    appController.selectedClipStrokeCap,
+                                    joinBtn.modelData.kind,
+                                    appController.selectedClipStrokeStartMarker,
+                                    appController.selectedClipStrokeEndMarker,
+                                    true)
+                            }
+                        }
+                    }
+                }
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 6
+
+                Rectangle {
+                    id: startMarkerBtn
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 30
+                    radius: Theme.radiusXs
+                    color: startMarkerMouse.containsMouse || startMarkerPopup.opened ? Theme.bgSurfaceHover : Theme.bgRecessed
+                    border.width: 1
+                    border.color: appController.selectedClipStrokeStartMarker !== "none" ? Theme.accent : Theme.borderSubtle
+                    ToolTip.visible: startMarkerMouse.containsMouse
+                    ToolTip.text: "Start Marker: " + root.markerLabel(appController.selectedClipStrokeStartMarker)
+
+                    Canvas {
+                        anchors.fill: parent
+                        anchors.margins: 2
+                        readonly property string markerKind: appController.selectedClipStrokeStartMarker
+                        onMarkerKindChanged: requestPaint()
+                        onWidthChanged: requestPaint()
+                        onHeightChanged: requestPaint()
+                        onPaint: root.drawMarkerIcon(getContext("2d"), markerKind, false, width, height, markerKind !== "none")
+                    }
+
+                    MouseArea {
+                        id: startMarkerMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: startMarkerPopup.open()
+                    }
+
+                    Popup {
+                        id: startMarkerPopup
+                        y: parent.height + 3
+                        width: parent.width
+                        padding: 4
+                        background: Rectangle {
+                            color: Theme.bgPopover
+                            radius: Theme.radiusSm
+                            border.width: 1
+                            border.color: Theme.borderStrong
+                        }
+                        ColumnLayout {
+                            anchors.fill: parent
+                            spacing: 2
+                            Repeater {
+                                model: ["none", "arrow", "diamond", "square"]
+                                AppButton {
+                                    required property string modelData
+                                    Layout.fillWidth: true
+                                    text: root.markerLabel(modelData)
+                                    activeTone: appController.selectedClipStrokeStartMarker === modelData ? "accent" : ""
+                                    onClicked: {
+                                        appController.setSelectedLayerStrokeStyleEx(
+                                            appController.selectedClipStrokeCap,
+                                            appController.selectedClipStrokeJoin,
+                                            modelData,
+                                            appController.selectedClipStrokeEndMarker,
+                                            true)
+                                        startMarkerPopup.close()
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Rectangle {
+                    id: endMarkerBtn
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 30
+                    radius: Theme.radiusXs
+                    color: endMarkerMouse.containsMouse || endMarkerPopup.opened ? Theme.bgSurfaceHover : Theme.bgRecessed
+                    border.width: 1
+                    border.color: appController.selectedClipStrokeEndMarker !== "none" ? Theme.accent : Theme.borderSubtle
+                    ToolTip.visible: endMarkerMouse.containsMouse
+                    ToolTip.text: "End Marker: " + root.markerLabel(appController.selectedClipStrokeEndMarker)
+
+                    Canvas {
+                        anchors.fill: parent
+                        anchors.margins: 2
+                        readonly property string markerKind: appController.selectedClipStrokeEndMarker
+                        onMarkerKindChanged: requestPaint()
+                        onWidthChanged: requestPaint()
+                        onHeightChanged: requestPaint()
+                        onPaint: root.drawMarkerIcon(getContext("2d"), markerKind, true, width, height, markerKind !== "none")
+                    }
+
+                    MouseArea {
+                        id: endMarkerMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: endMarkerPopup.open()
+                    }
+
+                    Popup {
+                        id: endMarkerPopup
+                        y: parent.height + 3
+                        width: parent.width
+                        padding: 4
+                        background: Rectangle {
+                            color: Theme.bgPopover
+                            radius: Theme.radiusSm
+                            border.width: 1
+                            border.color: Theme.borderStrong
+                        }
+                        ColumnLayout {
+                            anchors.fill: parent
+                            spacing: 2
+                            Repeater {
+                                model: ["none", "arrow", "diamond", "square"]
+                                AppButton {
+                                    required property string modelData
+                                    Layout.fillWidth: true
+                                    text: root.markerLabel(modelData)
+                                    activeTone: appController.selectedClipStrokeEndMarker === modelData ? "accent" : ""
+                                    onClicked: {
+                                        appController.setSelectedLayerStrokeStyleEx(
+                                            appController.selectedClipStrokeCap,
+                                            appController.selectedClipStrokeJoin,
+                                            appController.selectedClipStrokeStartMarker,
+                                            modelData,
+                                            true)
+                                        endMarkerPopup.close()
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
                 spacing: 4
 
-                AppButton {
-                    Layout.fillWidth: true
-                    iconSource: "qrc:/qt/qml/Cernia/resources/icons/ic_stroke_square.svg"
-                    iconSize: 14
-                    activeTone: appController.selectedClipStrokeStyle === "square" ? "accent" : ""
-                    tooltipText: "Square touching edge"
-                    onClicked: appController.setSelectedLayerStroke(
-                        appController.selectedClipStrokeEnabled,
-                        appController.selectedClipOutlineColor,
-                        appController.selectedClipOutlineWidth,
-                        "square",
-                        true)
-                }
+                Repeater {
+                    model: [
+                        { value: "square", label: "Edge", icon: "qrc:/qt/qml/Cernia/resources/icons/ic_stroke_square.svg" },
+                        { value: "round", label: "Round", icon: "qrc:/qt/qml/Cernia/resources/icons/ic_stroke_round.svg" },
+                        { value: "offset_square", label: "Offset", icon: "qrc:/qt/qml/Cernia/resources/icons/ic_stroke_offset.svg" }
+                    ]
 
-                AppButton {
-                    Layout.fillWidth: true
-                    iconSource: "qrc:/qt/qml/Cernia/resources/icons/ic_stroke_round.svg"
-                    iconSize: 14
-                    activeTone: appController.selectedClipStrokeStyle === "round" ? "accent" : ""
-                    tooltipText: "Rounded stroke"
-                    onClicked: appController.setSelectedLayerStroke(
-                        appController.selectedClipStrokeEnabled,
-                        appController.selectedClipOutlineColor,
-                        appController.selectedClipOutlineWidth,
-                        "round",
-                        true)
-                }
-
-                AppButton {
-                    Layout.fillWidth: true
-                    iconSource: "qrc:/qt/qml/Cernia/resources/icons/ic_stroke_offset.svg"
-                    iconSize: 14
-                    activeTone: appController.selectedClipStrokeStyle === "offset_square" ? "accent" : ""
-                    tooltipText: "Square non-touching offset"
-                    onClicked: appController.setSelectedLayerStroke(
-                        appController.selectedClipStrokeEnabled,
-                        appController.selectedClipOutlineColor,
-                        appController.selectedClipOutlineWidth,
-                        "offset_square",
-                        true)
+                    AppButton {
+                        required property var modelData
+                        Layout.fillWidth: true
+                        iconSource: modelData.icon
+                        iconSize: 13
+                        text: modelData.label
+                        activeTone: appController.selectedClipStrokeStyle === modelData.value ? "accent" : ""
+                        onClicked: appController.setSelectedLayerStroke(
+                            appController.selectedClipStrokeEnabled,
+                            appController.selectedClipOutlineColor,
+                            appController.selectedClipOutlineWidth,
+                            modelData.value,
+                            true)
+                    }
                 }
             }
         }
@@ -174,13 +535,14 @@ ColumnLayout {
                     commit)
             }
 
-            AppSlider {
+            JogRuler {
                 Layout.fillWidth: true
-                label: "Width"
+                label: "Border Width"
                 keyframeProp: "borderWidth"
-                from: 0
-                to: 32
-                stepSize: 1
+                minValue: 0
+                maxValue: 32
+                unitPerPx: 0.22
+                snapStep: 1
                 decimals: 0
                 suffix: "px"
                 value: appController.selectedClipBorderWidth
@@ -197,42 +559,73 @@ ColumnLayout {
 
             RowLayout {
                 Layout.fillWidth: true
-                spacing: 4
+                spacing: 6
 
-                AppButton {
-                    Layout.fillWidth: true
-                    text: "Inside"
-                    activeTone: appController.selectedClipBorderAlign === "inside" ? "accent" : ""
-                    onClicked: appController.setSelectedLayerBorder(
-                        appController.selectedClipBorderEnabled,
-                        appController.selectedClipBorderColor,
-                        appController.selectedClipBorderWidth,
-                        "inside",
-                        true)
-                }
+                Repeater {
+                    model: [
+                        { label: "Inside", value: "inside" },
+                        { label: "Center", value: "center" },
+                        { label: "Outside", value: "outside" }
+                    ]
 
-                AppButton {
-                    Layout.fillWidth: true
-                    text: "Center"
-                    activeTone: appController.selectedClipBorderAlign === "center" ? "accent" : ""
-                    onClicked: appController.setSelectedLayerBorder(
-                        appController.selectedClipBorderEnabled,
-                        appController.selectedClipBorderColor,
-                        appController.selectedClipBorderWidth,
-                        "center",
-                        true)
-                }
+                    Rectangle {
+                        id: alignCard
+                        required property var modelData
+                        readonly property bool active: appController.selectedClipBorderAlign === modelData.value
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 62
+                        radius: Theme.radiusXs
+                        color: active ? Theme.accentSoft : (alignMouse.containsMouse ? Theme.bgSurfaceHover : Theme.bgRecessed)
+                        border.width: 1
+                        border.color: active ? Theme.accent : Theme.borderSubtle
 
-                AppButton {
-                    Layout.fillWidth: true
-                    text: "Outside"
-                    activeTone: appController.selectedClipBorderAlign === "outside" ? "accent" : ""
-                    onClicked: appController.setSelectedLayerBorder(
-                        appController.selectedClipBorderEnabled,
-                        appController.selectedClipBorderColor,
-                        appController.selectedClipBorderWidth,
-                        "outside",
-                        true)
+                        ColumnLayout {
+                            anchors.fill: parent
+                            anchors.margins: 4
+                            spacing: 2
+
+                            Canvas {
+                                Layout.fillWidth: true
+                                Layout.fillHeight: true
+                                readonly property bool isActive: alignCard.active
+                                readonly property string borderHex: appController.selectedClipBorderColor
+                                onIsActiveChanged: requestPaint()
+                                onBorderHexChanged: requestPaint()
+                                onWidthChanged: requestPaint()
+                                onHeightChanged: requestPaint()
+                                onPaint: root.drawBorderAlignIllustration(
+                                    getContext("2d"),
+                                    alignCard.modelData.value,
+                                    width,
+                                    height,
+                                    borderHex,
+                                    isActive)
+                            }
+
+                            Text {
+                                Layout.fillWidth: true
+                                horizontalAlignment: Text.AlignHCenter
+                                text: alignCard.modelData.label
+                                font.family: Theme.fontSans
+                                font.pixelSize: 10
+                                font.weight: alignCard.active ? Font.DemiBold : Font.Medium
+                                color: alignCard.active ? Theme.accentText : Theme.textSecondary
+                            }
+                        }
+
+                        MouseArea {
+                            id: alignMouse
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: appController.setSelectedLayerBorder(
+                                appController.selectedClipBorderEnabled,
+                                appController.selectedClipBorderColor,
+                                appController.selectedClipBorderWidth,
+                                alignCard.modelData.value,
+                                true)
+                        }
+                    }
                 }
             }
         }
@@ -272,6 +665,43 @@ ColumnLayout {
             visible: appController.selectedClipShadowEnabled
             Layout.fillWidth: true
             spacing: Theme.spaceSm
+
+            Rectangle {
+                Layout.fillWidth: true
+                Layout.preferredHeight: 54
+                radius: Theme.radiusXs
+                color: Theme.bgRecessed
+                border.width: 1
+                border.color: Theme.borderSubtle
+                clip: true
+
+                Rectangle {
+                    width: 44
+                    height: 26
+                    radius: 5
+                    x: parent.width * 0.5 - 22 + Math.max(-18, Math.min(18, appController.selectedClipShadowOffsetX * 0.3))
+                    y: parent.height * 0.5 - 13 + Math.max(-12, Math.min(12, appController.selectedClipShadowOffsetY * 0.3))
+                    color: appController.selectedClipShadowColor === "transparent" ? "transparent" : appController.selectedClipShadowColor
+                    opacity: appController.selectedClipShadowAlpha
+                }
+                Rectangle {
+                    anchors.centerIn: parent
+                    width: 44
+                    height: 26
+                    radius: 5
+                    color: Theme.bgSurfaceHover
+                    border.width: 1
+                    border.color: Theme.textPrimary
+                    Text {
+                        anchors.centerIn: parent
+                        text: "Aa"
+                        font.family: Theme.fontSans
+                        font.pixelSize: 11
+                        font.weight: Font.Bold
+                        color: Theme.textPrimary
+                    }
+                }
+            }
 
             ColorPickerPopover {
                 Layout.fillWidth: true
@@ -386,7 +816,7 @@ ColumnLayout {
     }
 
     Text {
-        visible: isNonVisual
+        visible: root.isNonVisual
         Layout.fillWidth: true
         wrapMode: Text.WordWrap
         text: "Not applicable to Audio, Null or Camera layers. Use Move & Transform."

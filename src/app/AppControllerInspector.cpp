@@ -252,6 +252,21 @@ double AppController::selectedClipCornerRadius() const {
     return clip ? clip->cornerRadius : 32.0;
 }
 
+int AppController::selectedClipPolygonSides() const {
+    const auto* clip = timelineModel_.clipById(timelineModel_.selectedClipId());
+    return clip ? clip->polygonSides : 6;
+}
+
+QString AppController::selectedClipVectorPathData() const {
+    const auto* clip = timelineModel_.clipById(timelineModel_.selectedClipId());
+    return clip ? clip->vectorPathData : QString();
+}
+
+bool AppController::selectedClipVectorClosed() const {
+    const auto* clip = timelineModel_.clipById(timelineModel_.selectedClipId());
+    return clip ? clip->vectorClosed : true;
+}
+
 double AppController::selectedClipTrimStart() const {
     const auto clip = evaluatedSelectedClip();
     return clip ? clip->trimStart : 0.0;
@@ -358,6 +373,26 @@ QString AppController::selectedClipStrokeStyle() const {
     return clip && !clip->isAudio ? clip->strokeStyle : QStringLiteral("square");
 }
 
+QString AppController::selectedClipStrokeCap() const {
+    const auto* clip = timelineModel_.clipById(timelineModel_.selectedClipId());
+    return clip && !clip->isAudio ? clip->strokeCap : QStringLiteral("square");
+}
+
+QString AppController::selectedClipStrokeJoin() const {
+    const auto* clip = timelineModel_.clipById(timelineModel_.selectedClipId());
+    return clip && !clip->isAudio ? clip->strokeJoin : QStringLiteral("miter");
+}
+
+QString AppController::selectedClipStrokeStartMarker() const {
+    const auto* clip = timelineModel_.clipById(timelineModel_.selectedClipId());
+    return clip && !clip->isAudio ? clip->strokeStartMarker : QStringLiteral("none");
+}
+
+QString AppController::selectedClipStrokeEndMarker() const {
+    const auto* clip = timelineModel_.clipById(timelineModel_.selectedClipId());
+    return clip && !clip->isAudio ? clip->strokeEndMarker : QStringLiteral("none");
+}
+
 bool AppController::selectedClipBorderEnabled() const {
     const auto clip = evaluatedSelectedClip();
     return clip && !clip->isAudio ? clip->borderEnabled : false;
@@ -461,6 +496,25 @@ QVariantList AppController::parentCandidateLayers() const {
         QVariantMap item;
         item.insert(QStringLiteral("id"), c.id);
         item.insert(QStringLiteral("name"), c.fileName);
+        out.push_back(item);
+    }
+    return out;
+}
+
+QVariantList AppController::rigLayers() const {
+    QVariantList out;
+    const int selectedId = timelineModel_.selectedClipId();
+    for (const auto& c : timelineModel_.allClips()) {
+        if (!c.isNull && !c.isCamera) continue;
+        QVariantMap item;
+        item.insert(QStringLiteral("id"), c.id);
+        item.insert(QStringLiteral("name"), c.fileName);
+        item.insert(QStringLiteral("kind"), c.isCamera ? QStringLiteral("camera") : QStringLiteral("null"));
+        item.insert(QStringLiteral("startText"), formatSmpteTimecode(c.startMs, sequenceFps_));
+        item.insert(QStringLiteral("durationText"), formatSmpteTimecode(c.durationMs, sequenceFps_));
+        item.insert(QStringLiteral("visible"), c.layerVisible);
+        item.insert(QStringLiteral("locked"), c.layerLocked);
+        item.insert(QStringLiteral("selected"), c.id == selectedId);
         out.push_back(item);
     }
     return out;
@@ -657,6 +711,55 @@ QVariantMap AppController::selectedClipWorldTransform() const {
     return out;
 }
 
+QVariantList AppController::selectedClipsOverlay() {
+    QVariantList out;
+    if (previewMode_ != QStringLiteral("program")) return out;
+    const qint64 posMs = timelineModel_.positionMs();
+    const int primaryId = timelineModel_.selectedClipId();
+    const auto activeCamera = timelineModel_.activeCameraAtPosition(posMs);
+    const std::optional<TimelineClip> evalCam = activeCamera
+        ? std::optional<TimelineClip>(evaluateClipAt(*activeCamera, posMs))
+        : std::nullopt;
+    const auto selectedIds = timelineModel_.selectedClipIdsVariant();
+    for (const QVariant& v : selectedIds) {
+        const int id = v.toInt();
+        const auto* clip = timelineModel_.clipById(id);
+        if (!clip || clip->missing || clip->isAudio || clip->isCamera) continue;
+        if (!clip->layerVisible || !timelineModel_.isTrackVisible(clip->trackIndex)) continue;
+        if (posMs < clip->startMs || posMs >= clip->startMs + clip->durationMs) continue;
+        const TimelineClip eval = evaluateClipAt(*clip, posMs);
+        TimelineClip world = resolveLayerWorldTransform(timelineModel_.allClips(), eval, posMs);
+        if (evalCam) applyCameraTransform(world, *evalCam);
+        int nativeW = 0;
+        int nativeH = 0;
+        if (clip->isText || clip->isShape) {
+            const auto& cached = ensureVectorFrame(eval);
+            nativeW = static_cast<int>(std::llround(cached.logicalW));
+            nativeH = static_cast<int>(std::llround(cached.logicalH));
+        }
+        QVariantMap item;
+        item.insert(QStringLiteral("clipId"), clip->id);
+        item.insert(QStringLiteral("name"), clip->fileName);
+        item.insert(QStringLiteral("isPrimary"), clip->id == primaryId);
+        item.insert(QStringLiteral("isNull"), clip->isNull);
+        item.insert(QStringLiteral("offsetX"), world.offsetX);
+        item.insert(QStringLiteral("offsetY"), world.offsetY);
+        item.insert(QStringLiteral("offsetZ"), world.offsetZ);
+        item.insert(QStringLiteral("scale"), world.scale);
+        item.insert(QStringLiteral("scaleY"), world.scaleY);
+        item.insert(QStringLiteral("rotationDeg"), world.rotationDeg);
+        item.insert(QStringLiteral("pivotX"), world.pivotX);
+        item.insert(QStringLiteral("pivotY"), world.pivotY);
+        item.insert(QStringLiteral("skewX"), world.skewX);
+        item.insert(QStringLiteral("skewY"), world.skewY);
+        item.insert(QStringLiteral("nativeW"), nativeW);
+        item.insert(QStringLiteral("nativeH"), nativeH);
+        item.insert(QStringLiteral("aspectRatio"), clip->aspectRatio > 0.01 ? clip->aspectRatio : sequenceAspectRatio());
+        out.push_back(item);
+    }
+    return out;
+}
+
 QString AppController::selectedClipTypeName() const {
     const auto* clip = timelineModel_.clipById(timelineModel_.selectedClipId());
     if (!clip) return QStringLiteral("-");
@@ -820,6 +923,26 @@ bool AppController::setSelectedLayerStroke(
     return changed;
 }
 
+bool AppController::setSelectedLayerStrokeStyleEx(
+    const QString& cap,
+    const QString& join,
+    const QString& startMarker,
+    const QString& endMarker,
+    bool recordUndo) {
+    const int id = timelineModel_.selectedClipId();
+    if (id < 0) return false;
+    throttleVectorRefresh_ = !recordUndo;
+    const bool changed = timelineModel_.updateLayerStrokeStyleEx(id, cap, join, startMarker, endMarker, recordUndo);
+    throttleVectorRefresh_ = false;
+    return changed;
+}
+
+bool AppController::moveSelectedLayersBy(double dx, double dy, bool recordUndo) {
+    const bool changed = timelineModel_.moveSelectedLayersBy(dx, dy, recordUndo);
+    if (changed) emit selectedClipOverlayChanged();
+    return changed;
+}
+
 bool AppController::setSelectedLayerBorder(
     bool enabled,
     const QString& color,
@@ -903,6 +1026,25 @@ bool AppController::setSelectedLayerShape(
     throttleVectorRefresh_ = !recordUndo;
     const bool changed = timelineModel_.updateLayerShape(id, shapeType, width, height, cornerRadius, recordUndo);
     throttleVectorRefresh_ = false;
+    return changed;
+}
+
+bool AppController::setSelectedLayerPolygonSides(int sides, bool recordUndo) {
+    const int id = timelineModel_.selectedClipId();
+    if (id < 0) return false;
+    throttleVectorRefresh_ = !recordUndo;
+    const bool changed = timelineModel_.updateLayerPolygonSides(id, sides, recordUndo);
+    throttleVectorRefresh_ = false;
+    return changed;
+}
+
+bool AppController::setSelectedLayerVectorPath(const QString& pathData, bool closed, bool recordUndo) {
+    const int id = timelineModel_.selectedClipId();
+    if (id < 0) return false;
+    throttleVectorRefresh_ = !recordUndo;
+    const bool changed = timelineModel_.updateLayerVectorPath(id, pathData, closed, recordUndo);
+    throttleVectorRefresh_ = false;
+    if (changed) emit selectedClipOverlayChanged();
     return changed;
 }
 

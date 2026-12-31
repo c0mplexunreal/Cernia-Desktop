@@ -28,6 +28,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <optional>
 #include <thread>
@@ -56,6 +57,9 @@ struct MediaBinEntry {
     QString audioCodecText;
     QString bitrateText;
     QString fileSizeText;
+    qint64 fileSizeBytes = 0;
+    QString folderId;
+    int addedOrder = 0;
     QString thumbnailUrl;
     int thumbnailRev = 0;
     bool hasVideo = false;
@@ -109,10 +113,17 @@ class AppController final : public QObject {
     Q_PROPERTY(QString previewMode READ previewMode NOTIFY previewModeChanged)
     Q_PROPERTY(QString previewQuality READ previewQuality WRITE setPreviewQuality NOTIFY previewQualityChanged)
     Q_PROPERTY(double previewScale READ previewScale NOTIFY previewQualityChanged)
+    Q_PROPERTY(bool fxBypass READ fxBypass WRITE setFxBypass NOTIFY previewOptionsChanged)
+    Q_PROPERTY(bool skipMotionBlurPreview READ skipMotionBlurPreview WRITE setSkipMotionBlurPreview NOTIFY previewOptionsChanged)
+    Q_PROPERTY(bool ramPreviewRunning READ ramPreviewRunning NOTIFY ramPreviewChanged)
+    Q_PROPERTY(int ramPreviewProgress READ ramPreviewProgress NOTIFY ramPreviewChanged)
+    Q_PROPERTY(int ramPreviewFrameCount READ ramPreviewFrameCount NOTIFY ramPreviewChanged)
     Q_PROPERTY(QString previewErrorText READ previewErrorText NOTIFY previewStatusChanged)
     Q_PROPERTY(QString editTool READ editTool NOTIFY editToolChanged)
+    Q_PROPERTY(QString previewDrawMode READ previewDrawMode WRITE setPreviewDrawMode NOTIFY previewDrawModeChanged)
 
     Q_PROPERTY(QVariantList mediaBinItems READ mediaBinItems NOTIFY mediaBinChanged)
+    Q_PROPERTY(QVariantList mediaFolders READ mediaFolders NOTIFY mediaFoldersChanged)
     Q_PROPERTY(int selectedBinIndex READ selectedBinIndex NOTIFY mediaBinChanged)
     Q_PROPERTY(QVariantList selectedBinIndices READ selectedBinIndices NOTIFY mediaBinChanged)
     Q_PROPERTY(int selectedBinCount READ selectedBinCount NOTIFY mediaBinChanged)
@@ -155,6 +166,9 @@ class AppController final : public QObject {
     Q_PROPERTY(double selectedClipShapeWidth READ selectedClipShapeWidth NOTIFY selectedClipInfoChanged)
     Q_PROPERTY(double selectedClipShapeHeight READ selectedClipShapeHeight NOTIFY selectedClipInfoChanged)
     Q_PROPERTY(double selectedClipCornerRadius READ selectedClipCornerRadius NOTIFY selectedClipInfoChanged)
+    Q_PROPERTY(int selectedClipPolygonSides READ selectedClipPolygonSides NOTIFY selectedClipInfoChanged)
+    Q_PROPERTY(QString selectedClipVectorPathData READ selectedClipVectorPathData NOTIFY selectedClipInfoChanged)
+    Q_PROPERTY(bool selectedClipVectorClosed READ selectedClipVectorClosed NOTIFY selectedClipInfoChanged)
     Q_PROPERTY(double selectedClipTrimStart READ selectedClipTrimStart NOTIFY selectedClipInfoChanged)
     Q_PROPERTY(double selectedClipTrimEnd READ selectedClipTrimEnd NOTIFY selectedClipInfoChanged)
     Q_PROPERTY(double selectedClipTrimOffset READ selectedClipTrimOffset NOTIFY selectedClipInfoChanged)
@@ -176,6 +190,10 @@ class AppController final : public QObject {
     Q_PROPERTY(bool selectedClipFillEnabled READ selectedClipFillEnabled NOTIFY selectedClipInfoChanged)
     Q_PROPERTY(bool selectedClipStrokeEnabled READ selectedClipStrokeEnabled NOTIFY selectedClipInfoChanged)
     Q_PROPERTY(QString selectedClipStrokeStyle READ selectedClipStrokeStyle NOTIFY selectedClipInfoChanged)
+    Q_PROPERTY(QString selectedClipStrokeCap READ selectedClipStrokeCap NOTIFY selectedClipInfoChanged)
+    Q_PROPERTY(QString selectedClipStrokeJoin READ selectedClipStrokeJoin NOTIFY selectedClipInfoChanged)
+    Q_PROPERTY(QString selectedClipStrokeStartMarker READ selectedClipStrokeStartMarker NOTIFY selectedClipInfoChanged)
+    Q_PROPERTY(QString selectedClipStrokeEndMarker READ selectedClipStrokeEndMarker NOTIFY selectedClipInfoChanged)
     Q_PROPERTY(bool selectedClipBorderEnabled READ selectedClipBorderEnabled NOTIFY selectedClipInfoChanged)
     Q_PROPERTY(QString selectedClipBorderColor READ selectedClipBorderColor NOTIFY selectedClipInfoChanged)
     Q_PROPERTY(int selectedClipBorderWidth READ selectedClipBorderWidth NOTIFY selectedClipInfoChanged)
@@ -193,6 +211,7 @@ class AppController final : public QObject {
     Q_PROPERTY(QString selectedClipMaskMode READ selectedClipMaskMode NOTIFY selectedClipInfoChanged)
     Q_PROPERTY(int selectedClipGroupId READ selectedClipGroupId NOTIFY selectedClipInfoChanged)
     Q_PROPERTY(QVariantList parentCandidateLayers READ parentCandidateLayers NOTIFY selectedClipInfoChanged)
+    Q_PROPERTY(QVariantList rigLayers READ rigLayers NOTIFY selectedClipInfoChanged)
     Q_PROPERTY(QVariantList selectedClipEffects READ selectedClipEffects NOTIFY selectedClipInfoChanged)
     Q_PROPERTY(bool selectedClipLayerVisible READ selectedClipLayerVisible NOTIFY selectedClipInfoChanged)
     Q_PROPERTY(bool selectedClipLayerLocked READ selectedClipLayerLocked NOTIFY selectedClipInfoChanged)
@@ -201,6 +220,7 @@ class AppController final : public QObject {
     Q_PROPERTY(int selectedClipNativeHeight READ selectedClipNativeHeight NOTIFY selectedClipInfoChanged)
     Q_PROPERTY(QVariantList orderedLayerIds READ orderedLayerIds NOTIFY selectedClipInfoChanged)
     Q_PROPERTY(QVariantMap selectedClipWorldTransform READ selectedClipWorldTransform NOTIFY selectedClipOverlayChanged)
+    Q_PROPERTY(QVariantList selectedClipsOverlay READ selectedClipsOverlay NOTIFY selectedClipOverlayChanged)
     Q_PROPERTY(QString selectedClipTypeName READ selectedClipTypeName NOTIFY selectedClipInfoChanged)
     Q_PROPERTY(int selectedClipLayerNumber READ selectedClipLayerNumber NOTIFY selectedClipInfoChanged)
     Q_PROPERTY(bool hasCopiedEasing READ hasCopiedEasing NOTIFY selectedClipInfoChanged)
@@ -311,10 +331,17 @@ public:
     QString previewMode() const { return previewMode_; }
     QString previewQuality() const { return previewQuality_; }
     double previewScale() const;
+    bool fxBypass() const { return fxBypass_; }
+    bool skipMotionBlurPreview() const { return skipMotionBlurPreview_; }
+    bool ramPreviewRunning() const { return ramPreviewRunning_; }
+    int ramPreviewProgress() const { return ramPreviewProgress_; }
+    int ramPreviewFrameCount() const { return static_cast<int>(ramPreviewCache_.size()); }
     QString previewErrorText() const { return previewErrorText_; }
     QString editTool() const { return editTool_; }
+    QString previewDrawMode() const { return previewDrawMode_; }
 
     QVariantList mediaBinItems() const;
+    QVariantList mediaFolders() const;
     int selectedBinIndex() const { return selectedBinIndex_; }
     QVariantList selectedBinIndices() const;
     int selectedBinCount() const { return static_cast<int>(selectedBinIndices_.size()); }
@@ -355,6 +382,9 @@ public:
     double selectedClipShapeWidth() const;
     double selectedClipShapeHeight() const;
     double selectedClipCornerRadius() const;
+    int selectedClipPolygonSides() const;
+    QString selectedClipVectorPathData() const;
+    bool selectedClipVectorClosed() const;
     double selectedClipTrimStart() const;
     double selectedClipTrimEnd() const;
     double selectedClipTrimOffset() const;
@@ -376,6 +406,10 @@ public:
     bool selectedClipFillEnabled() const;
     bool selectedClipStrokeEnabled() const;
     QString selectedClipStrokeStyle() const;
+    QString selectedClipStrokeCap() const;
+    QString selectedClipStrokeJoin() const;
+    QString selectedClipStrokeStartMarker() const;
+    QString selectedClipStrokeEndMarker() const;
     bool selectedClipBorderEnabled() const;
     QString selectedClipBorderColor() const;
     int selectedClipBorderWidth() const;
@@ -393,6 +427,7 @@ public:
     QString selectedClipMaskMode() const;
     int selectedClipGroupId() const;
     QVariantList parentCandidateLayers() const;
+    QVariantList rigLayers() const;
     QVariantList selectedClipEffects() const;
     bool selectedClipLayerVisible() const;
     bool selectedClipLayerLocked() const;
@@ -401,6 +436,7 @@ public:
     int selectedClipNativeHeight();
     QVariantList orderedLayerIds() const;
     QVariantMap selectedClipWorldTransform() const;
+    QVariantList selectedClipsOverlay();
     QString selectedClipTypeName() const;
     int selectedClipLayerNumber() const;
     int waveformRevision() const { return waveformRevision_; }
@@ -425,7 +461,7 @@ public:
     QString renderBackendName() const { return renderBackendName_; }
     QString audioBackendName() const { return audioBackendName_; }
 
-    QString appVersion() const { return QStringLiteral("1.1.0-beta"); }
+    QString appVersion() const { return QStringLiteral("1.2.0-tester"); }
     bool hwDecodeEnabled() const { return hwDecodeEnabled_; }
     bool gpuEffectsEnabled() const { return gpuEffectsEnabled_; }
     bool autoSaveEnabled() const { return autoSaveEnabled_; }
@@ -495,7 +531,12 @@ public:
     Q_INVOKABLE void setActivePane(const QString& pane);
     Q_INVOKABLE void setPreviewMode(const QString& mode);
     Q_INVOKABLE void setPreviewQuality(const QString& quality);
+    Q_INVOKABLE void setFxBypass(bool bypass);
+    Q_INVOKABLE void setSkipMotionBlurPreview(bool skip);
+    Q_INVOKABLE void renderRamPreview();
+    Q_INVOKABLE void clearRamPreview();
     Q_INVOKABLE void setEditTool(const QString& tool);
+    Q_INVOKABLE void setPreviewDrawMode(const QString& mode);
     Q_INVOKABLE void deleteActiveSelection();
     Q_INVOKABLE void rippleDeleteSelected();
     Q_INVOKABLE void undo();
@@ -514,6 +555,10 @@ public:
     Q_INVOKABLE void removeBinItem(int index);
     Q_INVOKABLE void removeSelectedBinItems();
     Q_INVOKABLE void clearMedia();
+    Q_INVOKABLE QString createMediaFolder(const QString& name);
+    Q_INVOKABLE bool renameMediaFolder(const QString& folderId, const QString& newName);
+    Q_INVOKABLE bool deleteMediaFolder(const QString& folderId);
+    Q_INVOKABLE bool moveBinItemsToFolder(const QVariantList& indices, const QString& folderId);
 
     Q_INVOKABLE void addBinItemToTimeline(int index);
     Q_INVOKABLE void addSelectedBinItemsToTimeline();
@@ -554,6 +599,16 @@ public:
     Q_INVOKABLE QString importCustomFont(const QUrl& fileUrl);
     Q_INVOKABLE bool exportCurrentFramePng(const QUrl& targetFileUrl);
     Q_INVOKABLE int addShapeClipAtPlayhead(const QString& shapeType = QStringLiteral("roundedRect"));
+    Q_INVOKABLE int addVectorClipAtPlayhead(
+        const QString& shapeType,
+        const QString& pathData,
+        bool closed,
+        double offsetX,
+        double offsetY,
+        const QString& fillMode,
+        const QString& fillColor,
+        const QString& strokeColor,
+        int strokeWidth);
     Q_INVOKABLE int addNullLayerAtPlayhead();
     Q_INVOKABLE int addCameraLayerAtPlayhead();
     Q_INVOKABLE bool setSelectedLayerParent(int parentClipId);
@@ -574,10 +629,14 @@ public:
     Q_INVOKABLE bool setSelectedLayerStyle(bool fillEnabled, const QString& fillColor, bool strokeEnabled, const QString& outlineColor, int outlineWidth, bool shadowEnabled, const QString& shadowColor, int shadowBlur, double shadowOffsetX, double shadowOffsetY, bool recordUndo = true);
     Q_INVOKABLE bool setSelectedLayerFill(const QString& fillMode, const QString& fillColor, const QString& fillColor2, const QString& gradientType, double gradientAngle, bool recordUndo = true);
     Q_INVOKABLE bool setSelectedLayerStroke(bool enabled, const QString& color, int width, const QString& style, bool recordUndo = true);
+    Q_INVOKABLE bool setSelectedLayerStrokeStyleEx(const QString& cap, const QString& join, const QString& startMarker, const QString& endMarker, bool recordUndo = true);
+    Q_INVOKABLE bool moveSelectedLayersBy(double dx, double dy, bool recordUndo = true);
     Q_INVOKABLE bool setSelectedLayerBorder(bool enabled, const QString& color, int width, const QString& align, bool recordUndo = true);
     Q_INVOKABLE bool setSelectedLayerShadow(bool enabled, const QString& color, double alpha, int blur, double offsetX, double offsetY, bool recordUndo = true);
     Q_INVOKABLE bool replaceSelectedClipMedia(const QUrl& fileUrl);
     Q_INVOKABLE bool setSelectedLayerShape(const QString& shapeType, double width, double height, double cornerRadius, bool recordUndo = true);
+    Q_INVOKABLE bool setSelectedLayerPolygonSides(int sides, bool recordUndo = true);
+    Q_INVOKABLE bool setSelectedLayerVectorPath(const QString& pathData, bool closed, bool recordUndo = true);
     Q_INVOKABLE bool setSelectedLayerTrimPath(double trimStart, double trimEnd, double trimOffset, bool recordUndo = true);
     Q_INVOKABLE bool flipLayer(int clipId, bool horizontal);
     Q_INVOKABLE bool fillLayerToCanvas(int clipId, bool stretch = false);
@@ -695,9 +754,13 @@ signals:
     void focusChanged();
     void previewModeChanged();
     void previewQualityChanged();
+    void previewOptionsChanged();
+    void ramPreviewChanged();
     void previewStatusChanged();
     void editToolChanged();
+    void previewDrawModeChanged();
     void mediaBinChanged();
+    void mediaFoldersChanged();
     void selectedClipInfoChanged();
     void selectedKeyframeChanged();
     void playbackChanged();
@@ -816,10 +879,22 @@ private:
     QString activePane_ = QStringLiteral("mediaBin");
     QString previewMode_ = QStringLiteral("source");
     QString previewQuality_ = QStringLiteral("full");
+    bool fxBypass_ = false;
+    bool skipMotionBlurPreview_ = false;
+    std::map<qint64, QImage> ramPreviewCache_;
+    bool ramPreviewRunning_ = false;
+    int ramPreviewProgress_ = 0;
+    qint64 ramPreviewStartMs_ = 0;
+    int ramPreviewTotalFrames_ = 0;
+    int ramPreviewDoneFrames_ = 0;
+    QTimer ramPreviewTimer_;
     QString previewErrorText_;
     QString editTool_ = QStringLiteral("select");
+    QString previewDrawMode_;
 
     std::vector<MediaBinEntry> mediaBin_;
+    std::vector<cernia::project::MediaFolder> mediaFolders_;
+    int nextBinOrder_ = 1;
     QVariantMap copiedEasing_;
     std::vector<cernia::media::LayerEffect> copiedEffects_;
     std::unordered_map<std::string, std::vector<cernia::timeline::Keyframe>> copiedEffectKeyframes_;

@@ -7,9 +7,21 @@ import ".."
 ColumnLayout {
     id: moveTab
     property int transformSubTab: 0
+    readonly property bool isAudio: appController.selectedClipIsAudio
     spacing: Theme.spaceSm
 
+    Text {
+        visible: moveTab.isAudio
+        Layout.fillWidth: true
+        wrapMode: Text.WordWrap
+        text: "Not applicable to Audio layers."
+        font.family: Theme.fontSans
+        font.pixelSize: Theme.fontSizeXs
+        color: Theme.textMuted
+    }
+
     RowLayout {
+        visible: !moveTab.isAudio
         Layout.fillWidth: true
         spacing: Theme.spaceXs
 
@@ -37,7 +49,7 @@ ColumnLayout {
     }
 
     ColumnLayout {
-        visible: moveTab.transformSubTab === 0
+        visible: !moveTab.isAudio && moveTab.transformSubTab === 0
         Layout.fillWidth: true
         spacing: Theme.spaceSm
 
@@ -230,7 +242,7 @@ ColumnLayout {
     }
 
     ColumnLayout {
-        visible: moveTab.transformSubTab === 1
+        visible: !moveTab.isAudio && moveTab.transformSubTab === 1
         Layout.fillWidth: true
         spacing: Theme.spaceSm
 
@@ -256,7 +268,7 @@ ColumnLayout {
     }
 
     ColumnLayout {
-        visible: moveTab.transformSubTab === 2
+        visible: !moveTab.isAudio && moveTab.transformSubTab === 2
         Layout.fillWidth: true
         spacing: Theme.spaceSm
 
@@ -338,7 +350,7 @@ ColumnLayout {
     }
 
     ColumnLayout {
-        visible: moveTab.transformSubTab === 3
+        visible: !moveTab.isAudio && moveTab.transformSubTab === 3
         Layout.fillWidth: true
         spacing: Theme.spaceSm
 
@@ -413,7 +425,7 @@ ColumnLayout {
     }
 
     ColumnLayout {
-        visible: moveTab.transformSubTab === 4
+        visible: !moveTab.isAudio && moveTab.transformSubTab === 4
         Layout.fillWidth: true
         spacing: Theme.spaceSm
 

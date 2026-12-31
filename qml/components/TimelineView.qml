@@ -28,6 +28,7 @@ Rectangle {
     signal textClipAdded()
     signal layerSelected()
     signal addMediaRequested()
+    signal inspectLayerRequested()
 
     Menu {
         id: addLayerMenu
@@ -389,26 +390,57 @@ Rectangle {
                 color: Theme.borderSubtle
             }
 
-            AppButton {
-                implicitWidth: 30
-                implicitHeight: 30
-                iconSource: "qrc:/qt/qml/Cernia/resources/icons/ic_cursor.svg"
-                iconSize: 16
-                variant: "ghost"
-                activeTone: root.editTool === "select" ? "accent" : ""
-                tooltipText: "Select Tool (V)"
-                onClicked: appController.setEditTool("select")
+            Rectangle {
+                Layout.preferredHeight: 28
+                implicitWidth: headerToolRow.implicitWidth + 4
+                radius: Theme.radiusXs
+                color: Theme.bgRecessed
+                border.width: 1
+                border.color: Theme.borderSubtle
+
+                Row {
+                    id: headerToolRow
+                    anchors.centerIn: parent
+                    spacing: 1
+
+                    Repeater {
+                        model: [
+                            { id: "select", tip: "Select (V)", icon: "qrc:/qt/qml/Cernia/resources/icons/ic_cursor.svg" },
+                            { id: "track_select_fwd", tip: "Track Select Forward (A, Shift=single track)", icon: "qrc:/qt/qml/Cernia/resources/icons/ic_track_fwd.svg" },
+                            { id: "track_select_bwd", tip: "Track Select Backward (Shift+A)", icon: "qrc:/qt/qml/Cernia/resources/icons/ic_track_bwd.svg" },
+                            { id: "ripple_edit", tip: "Ripple Edit (E)", icon: "qrc:/qt/qml/Cernia/resources/icons/ic_ripple.svg" },
+                            { id: "rolling_edit", tip: "Rolling Edit (Shift+R)", icon: "qrc:/qt/qml/Cernia/resources/icons/ic_rolling.svg" },
+                            { id: "rate_stretch", tip: "Rate Stretch (R)", icon: "qrc:/qt/qml/Cernia/resources/icons/ic_rate_stretch.svg" },
+                            { id: "slip", tip: "Slip Tool (Y)", icon: "qrc:/qt/qml/Cernia/resources/icons/ic_slip.svg" },
+                            { id: "razor", tip: "Razor Cut (C)", icon: "qrc:/qt/qml/Cernia/resources/icons/ic_razor.svg" },
+                            { id: "pen", tip: "Pen Keyframe (P)", icon: "qrc:/qt/qml/Cernia/resources/icons/ic_pen.svg" },
+                            { id: "hand", tip: "Hand Pan (H)", icon: "qrc:/qt/qml/Cernia/resources/icons/ic_hand.svg" },
+                            { id: "zoom", tip: "Zoom (Z, Alt+Click out)", icon: "qrc:/qt/qml/Cernia/resources/icons/ic_zoom.svg" }
+                        ]
+
+                        AppButton {
+                            required property var modelData
+                            width: 24
+                            height: 24
+                            leftPadding: 0
+                            rightPadding: 0
+                            iconSource: modelData.icon
+                            iconSize: 13
+                            variant: "ghost"
+                            activeTone: root.editTool === modelData.id ? "accent" : ""
+                            tooltipText: modelData.tip
+                            onClicked: appController.setEditTool(modelData.id)
+                        }
+                    }
+                }
             }
 
-            AppButton {
-                implicitWidth: 30
-                implicitHeight: 30
-                iconSource: "qrc:/qt/qml/Cernia/resources/icons/ic_razor.svg"
-                iconSize: 16
-                variant: "ghost"
-                activeTone: root.editTool === "razor" ? "accent" : ""
-                tooltipText: "Razor Cut Tool (C)"
-                onClicked: appController.setEditTool("razor")
+            Rectangle {
+                Layout.preferredWidth: 1
+                Layout.preferredHeight: 18
+                Layout.leftMargin: 2
+                Layout.rightMargin: 2
+                color: Theme.borderSubtle
             }
 
             AppButton {
@@ -699,6 +731,17 @@ Rectangle {
             }
         }
 
+        MenuItem {
+            text: "Layer / Track Info..."
+            onTriggered: {
+                appController.timelineModel.setSelectedClipId(clipContextMenu.targetClipId)
+                root.inspectLayerRequested()
+            }
+        }
+        MenuSeparator {
+            padding: 3
+            contentItem: Rectangle { implicitHeight: 1; color: Theme.borderSubtle }
+        }
         MenuItem {
             text: "Duplicate Layer"
             onTriggered: {
@@ -1508,12 +1551,18 @@ Rectangle {
                     id: lanesMarqueeArea
                     anchors.fill: parent
                     z: 0
-                    hoverEnabled: root.editTool === "razor"
-                    cursorShape: root.editTool === "razor" ? Qt.SplitHCursor : Qt.ArrowCursor
+                    hoverEnabled: root.editTool === "razor" || root.editTool === "hand" || root.editTool === "zoom"
+                    cursorShape: root.editTool === "razor"
+                        ? Qt.SplitHCursor
+                        : (root.editTool === "hand"
+                            ? (pressed ? Qt.ClosedHandCursor : Qt.OpenHandCursor)
+                            : (root.editTool === "zoom" ? Qt.CrossCursor : Qt.ArrowCursor))
                     property real startX: 0
                     property real startY: 0
                     property real curX: 0
                     property real curY: 0
+                    property real origScrollX: 0
+                    property real origScrollY: 0
                     property bool isMarquee: false
                     property var baseSelection: []
 
@@ -1540,10 +1589,17 @@ Rectangle {
 
                     onPressed: (mouse) => {
                         appController.setActivePane("timeline")
+                        if (root.editTool === "zoom") {
+                            const zoomOut = (mouse.modifiers & Qt.AltModifier) !== 0
+                            root.zoomByFactor(zoomOut ? (1.0 / 1.4) : 1.4, Math.max(0, mouse.x - timelineFlick.contentX))
+                            return
+                        }
                         startX = mouse.x
                         startY = mouse.y
                         curX = mouse.x
                         curY = mouse.y
+                        origScrollX = timelineFlick.contentX
+                        origScrollY = timelineFlick.contentY
                         isMarquee = false
                         const addMod = (mouse.modifiers & (Qt.ControlModifier | Qt.ShiftModifier)) !== 0
                         baseSelection = addMod ? appController.timelineModel.selectedClipIds.slice() : []
@@ -1555,6 +1611,13 @@ Rectangle {
                             return
                         }
                         if (!pressed) return
+                        if (root.editTool === "hand") {
+                            const maxSX = Math.max(0, timelineFlick.contentWidth - timelineFlick.width)
+                            const maxSY = Math.max(0, timelineFlick.contentHeight - timelineFlick.height)
+                            timelineFlick.contentX = Math.max(0, Math.min(maxSX, origScrollX - (mouse.x - startX)))
+                            timelineFlick.contentY = Math.max(0, Math.min(maxSY, origScrollY - (mouse.y - startY)))
+                            return
+                        }
                         curX = mouse.x
                         curY = mouse.y
                         if (!isMarquee && Math.hypot(curX - startX, curY - startY) >= 5) {
@@ -2124,12 +2187,23 @@ Rectangle {
                             preventStealing: true
                             cursorShape: root.editTool === "razor"
                                 ? Qt.ArrowCursor
-                                : (clipBlock.layerLocked
-                                    ? Qt.ArrowCursor
-                                    : (pressed ? Qt.ClosedHandCursor : Qt.PointingHandCursor))
+                                : (root.editTool === "slip"
+                                    ? Qt.SizeHorCursor
+                                    : (root.editTool === "hand"
+                                        ? (pressed ? Qt.ClosedHandCursor : Qt.OpenHandCursor)
+                                        : (root.editTool === "zoom"
+                                            ? Qt.CrossCursor
+                                            : (root.editTool === "pen"
+                                                ? Qt.PointingHandCursor
+                                                : (clipBlock.layerLocked
+                                                    ? Qt.ArrowCursor
+                                                    : (pressed ? Qt.ClosedHandCursor : Qt.PointingHandCursor))))))
                             property real pressSceneX: 0
                             property real pressSceneY: 0
                             property real startBaseY: 0
+                            property real origScrollX: 0
+                            property real origScrollY: 0
+                            property real lastSlipX: 0
 
                             onPressed: (mouse) => {
                                 if (mouse.button === Qt.RightButton) {
@@ -2145,6 +2219,35 @@ Rectangle {
                                     appController.splitClipByIdAt(clipBlock.clipId, cutMs)
                                     return
                                 }
+                                if (root.editTool === "zoom") {
+                                    const localPt = clipMouse.mapToItem(lanesArea, mouse.x, mouse.y)
+                                    root.zoomByFactor((mouse.modifiers & Qt.AltModifier) !== 0 ? (1.0 / 1.4) : 1.4, Math.max(0, localPt.x - timelineFlick.contentX))
+                                    return
+                                }
+                                if (root.editTool === "hand") {
+                                    const scenePtH = clipMouse.mapToItem(lanesArea, mouse.x, mouse.y)
+                                    pressSceneX = scenePtH.x
+                                    pressSceneY = scenePtH.y
+                                    origScrollX = timelineFlick.contentX
+                                    origScrollY = timelineFlick.contentY
+                                    return
+                                }
+                                if (root.editTool === "track_select_fwd" || root.editTool === "track_select_bwd") {
+                                    appController.timelineModel.selectClipsFrom(
+                                        clipBlock.clipId,
+                                        root.editTool === "track_select_fwd",
+                                        (mouse.modifiers & Qt.ShiftModifier) !== 0)
+                                    root.layerSelected()
+                                    return
+                                }
+                                if (root.editTool === "pen") {
+                                    const kfMs = Math.round(clipBlock.startMs + (mouse.x / root.pixelsPerSecond) * 1000.0)
+                                    appController.timelineModel.setSelectedClipId(clipBlock.clipId)
+                                    appController.seekToMs(kfMs)
+                                    appController.toggleSelectedKeyframe("opacity")
+                                    root.layerSelected()
+                                    return
+                                }
                                 appController.selectTimelineLayer(
                                     clipBlock.clipId,
                                     (mouse.modifiers & Qt.ControlModifier) !== 0,
@@ -2153,6 +2256,7 @@ Rectangle {
                                 const scenePt = clipMouse.mapToItem(lanesArea, mouse.x, mouse.y)
                                 pressSceneX = scenePt.x
                                 pressSceneY = scenePt.y
+                                lastSlipX = scenePt.x
                                 startBaseY = clipBlock.baseY
                                 clipBlock.dragOffsetX = 0
                                 clipBlock.dragY = startBaseY
@@ -2168,8 +2272,25 @@ Rectangle {
                                     return
                                 }
                                 if (!(mouse.buttons & Qt.LeftButton)) return
+                                if (root.editTool === "hand") {
+                                    const scenePtH = clipMouse.mapToItem(lanesArea, mouse.x, mouse.y)
+                                    const maxSX = Math.max(0, timelineFlick.contentWidth - timelineFlick.width)
+                                    const maxSY = Math.max(0, timelineFlick.contentHeight - timelineFlick.height)
+                                    timelineFlick.contentX = Math.max(0, Math.min(maxSX, origScrollX - (scenePtH.x - pressSceneX)))
+                                    timelineFlick.contentY = Math.max(0, Math.min(maxSY, origScrollY - (scenePtH.y - pressSceneY)))
+                                    return
+                                }
                                 if (clipBlock.layerLocked) return
                                 const scenePt = clipMouse.mapToItem(lanesArea, mouse.x, mouse.y)
+                                if (root.editTool === "slip") {
+                                    const deltaMs = Math.round(((lastSlipX - scenePt.x) / root.pixelsPerSecond) * 1000.0)
+                                    if (Math.abs(deltaMs) >= 15) {
+                                        appController.timelineModel.slipClip(clipBlock.clipId, deltaMs)
+                                        lastSlipX = scenePt.x
+                                    }
+                                    return
+                                }
+                                if (root.editTool !== "select") return
                                 const dx = scenePt.x - pressSceneX
                                 const dy = scenePt.y - pressSceneY
                                 if (!clipBlock.isDragging && (Math.abs(dx) > 4 || Math.abs(dy) > 4)) {
@@ -2223,7 +2344,7 @@ Rectangle {
 
                         MouseArea {
                             id: leftTrim
-                            visible: root.editTool === "select" && !clipBlock.layerLocked
+                            visible: (root.editTool === "select" || root.editTool === "rolling_edit") && !clipBlock.layerLocked
                             anchors.left: parent.left
                             anchors.top: parent.top
                             anchors.bottom: parent.bottom
@@ -2249,7 +2370,10 @@ Rectangle {
                                 const thresholdMs = Math.max(30, Math.round((12.0 / root.pixelsPerSecond) * 1000.0))
                                 const snap = root.snapIfEnabled(rawStartMs, 0, thresholdMs, clipBlock.clipId)
                                 root.snapGuideMs = snap.snapped ? snap.guideMs : -1
-                                appController.trimLayerLeft(clipBlock.clipId, snap.snappedMs)
+                                if (root.editTool === "rolling_edit")
+                                    appController.timelineModel.rollingEditClipEdge(clipBlock.clipId, false, snap.snappedMs)
+                                else
+                                    appController.trimLayerLeft(clipBlock.clipId, snap.snappedMs)
                             }
                             onReleased: {
                                 clipBlock.trimmingLeft = false
@@ -2262,7 +2386,7 @@ Rectangle {
 
                         MouseArea {
                             id: rightTrim
-                            visible: root.editTool === "select" && !clipBlock.layerLocked
+                            visible: (root.editTool === "select" || root.editTool === "ripple_edit" || root.editTool === "rolling_edit" || root.editTool === "rate_stretch") && !clipBlock.layerLocked
                             anchors.right: parent.right
                             anchors.top: parent.top
                             anchors.bottom: parent.bottom
@@ -2288,7 +2412,14 @@ Rectangle {
                                 const thresholdMs = Math.max(30, Math.round((12.0 / root.pixelsPerSecond) * 1000.0))
                                 const snap = root.snapIfEnabled(rawEndMs, 0, thresholdMs, clipBlock.clipId)
                                 root.snapGuideMs = snap.snapped ? snap.guideMs : -1
-                                appController.trimLayerRight(clipBlock.clipId, snap.snappedMs)
+                                if (root.editTool === "ripple_edit")
+                                    appController.timelineModel.rippleTrimClipRight(clipBlock.clipId, snap.snappedMs)
+                                else if (root.editTool === "rolling_edit")
+                                    appController.timelineModel.rollingEditClipEdge(clipBlock.clipId, true, snap.snappedMs)
+                                else if (root.editTool === "rate_stretch")
+                                    appController.timelineModel.rateStretchClipRight(clipBlock.clipId, snap.snappedMs)
+                                else
+                                    appController.trimLayerRight(clipBlock.clipId, snap.snappedMs)
                             }
                             onReleased: {
                                 clipBlock.trimmingRight = false
@@ -2463,7 +2594,7 @@ Rectangle {
 
         Rectangle {
             visible: root.clipCount > 0 && root.totalDurationMs > 0 && root.framePx >= 3
-            x: leftGutter.width + (root.positionMs / 1000.0) * root.pixelsPerSecond - timelineFlick.contentX
+            x: leftGutter.x + leftGutter.width + (root.positionMs / 1000.0) * root.pixelsPerSecond - timelineFlick.contentX
             y: 0
             width: Math.max(1, root.framePx)
             height: root.rulerHeight
@@ -2474,7 +2605,7 @@ Rectangle {
         Canvas {
             id: playheadCap
             visible: root.clipCount > 0 && root.totalDurationMs > 0
-            x: leftGutter.width + (root.positionMs / 1000.0) * root.pixelsPerSecond - timelineFlick.contentX - 5.5
+            x: leftGutter.x + leftGutter.width + (root.positionMs / 1000.0) * root.pixelsPerSecond - timelineFlick.contentX - 5.5
             y: root.rulerHeight - 9
             width: 11
             height: 9
@@ -2499,7 +2630,7 @@ Rectangle {
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.bottom: parent.bottom
-        anchors.leftMargin: root.gutterWidth
+        anchors.leftMargin: leftGutter.x + leftGutter.width
         height: root.zoomBarH
         horizonMs: root.horizonMs
         contentX: timelineFlick.contentX

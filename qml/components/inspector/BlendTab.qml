@@ -6,17 +6,91 @@ import ".."
 
 ColumnLayout {
     id: blendTab
-    spacing: Theme.spaceSm
+    spacing: 8
 
-    function activeBlendEntry() {
-        const current = appController.selectedClipBlendMode || "normal"
-        for (let i = 0; i < blendListModel.count; ++i) {
-            const item = blendListModel.get(i)
-            if (item.value === current) {
-                return item
+    property string expandedGroup: ""
+    readonly property bool isAudio: appController.selectedClipIsAudio
+    readonly property string currentMode: appController.selectedClipBlendMode || "normal"
+    readonly property string currentMask: appController.selectedClipMaskMode || "none"
+    readonly property bool canMask: !appController.selectedClipIsAudio
+        && !appController.selectedClipIsNull
+        && !appController.selectedClipIsCamera
+    readonly property bool maskActive: canMask && currentMask !== "none"
+
+    readonly property var blendGroups: [
+        {
+            id: "darken",
+            label: "Darken",
+            items: [
+                { label: "Multiply", value: "multiply" },
+                { label: "Darken", value: "darken" },
+                { label: "Darker Color", value: "darker_color" },
+                { label: "Color Burn", value: "color_burn" },
+                { label: "Linear Burn", value: "linear_burn" }
+            ]
+        },
+        {
+            id: "lighten",
+            label: "Lighten",
+            items: [
+                { label: "Screen", value: "screen" },
+                { label: "Lighten", value: "lighten" },
+                { label: "Lighter Color", value: "lighter_color" },
+                { label: "Color Dodge", value: "color_dodge" },
+                { label: "Linear Dodge", value: "add" }
+            ]
+        },
+        {
+            id: "contrast",
+            label: "Contrast",
+            items: [
+                { label: "Overlay", value: "overlay" },
+                { label: "Soft Light", value: "soft_light" },
+                { label: "Hard Light", value: "hard_light" },
+                { label: "Soft Overlay", value: "soft_overlay" },
+                { label: "Vivid Light", value: "vivid_light" },
+                { label: "Linear Light", value: "linear_light" },
+                { label: "Pin Light", value: "pin_light" }
+            ]
+        },
+        {
+            id: "difference",
+            label: "Difference",
+            items: [
+                { label: "Difference", value: "difference" },
+                { label: "Exclusion", value: "exclusion" },
+                { label: "Subtract", value: "subtract" },
+                { label: "Divide", value: "divide" }
+            ]
+        },
+        {
+            id: "color",
+            label: "Color",
+            items: [
+                { label: "Hue", value: "hue" },
+                { label: "Saturation", value: "saturation" },
+                { label: "Color", value: "color" },
+                { label: "Luminosity", value: "luminosity" }
+            ]
+        }
+    ]
+
+    function labelForMode(modeVal) {
+        if (modeVal === "normal") return "Normal"
+        for (let g = 0; g < blendGroups.length; ++g) {
+            const list = blendGroups[g].items
+            for (let i = 0; i < list.length; ++i) {
+                if (list[i].value === modeVal) return list[i].label
             }
         }
-        return blendListModel.get(0)
+        return "Normal"
+    }
+
+    function groupContainsMode(groupObj, modeVal) {
+        for (let i = 0; i < groupObj.items.length; ++i) {
+            if (groupObj.items[i].value === modeVal) return true
+        }
+        return false
     }
 
     function applyBlendMode(modeValue, recordUndo) {
@@ -35,29 +109,18 @@ ColumnLayout {
             commit)
     }
 
-    ListModel {
-        id: blendListModel
-        ListElement { label: "Normal"; value: "normal"; group: "NORMAL" }
-        ListElement { label: "Multiply"; value: "multiply"; group: "DARKEN" }
-        ListElement { label: "Darken"; value: "darken"; group: "DARKEN" }
-        ListElement { label: "Color Burn"; value: "color_burn"; group: "DARKEN" }
-        ListElement { label: "Screen"; value: "screen"; group: "LIGHTEN" }
-        ListElement { label: "Lighten"; value: "lighten"; group: "LIGHTEN" }
-        ListElement { label: "Add"; value: "add"; group: "LIGHTEN" }
-        ListElement { label: "Color Dodge"; value: "color_dodge"; group: "LIGHTEN" }
-        ListElement { label: "Overlay"; value: "overlay"; group: "CONTRAST" }
-        ListElement { label: "Soft Light"; value: "soft_light"; group: "CONTRAST" }
-        ListElement { label: "Hard Light"; value: "hard_light"; group: "CONTRAST" }
-        ListElement { label: "Difference"; value: "difference"; group: "INVERSION" }
-        ListElement { label: "Exclusion"; value: "exclusion"; group: "INVERSION" }
-        ListElement { label: "Subtract"; value: "subtract"; group: "INVERSION" }
-        ListElement { label: "Hue"; value: "hue"; group: "COLOR" }
-        ListElement { label: "Saturation"; value: "saturation"; group: "COLOR" }
-        ListElement { label: "Color"; value: "color"; group: "COLOR" }
-        ListElement { label: "Luminosity"; value: "luminosity"; group: "COLOR" }
+    Text {
+        visible: blendTab.isAudio
+        Layout.fillWidth: true
+        wrapMode: Text.WordWrap
+        text: "Not applicable to Audio layers."
+        font.family: Theme.fontSans
+        font.pixelSize: Theme.fontSizeXs
+        color: Theme.textMuted
     }
 
     AppSlider {
+        visible: !blendTab.isAudio
         Layout.fillWidth: true
         label: "Opacity"
         keyframeProp: "opacity"
@@ -84,228 +147,252 @@ ColumnLayout {
             commit)
     }
 
-    Text {
-        Layout.topMargin: Theme.spaceSm
-        text: "BLEND MODE"
-        font.family: Theme.fontSans
-        font.pixelSize: Theme.fontSizeXs
-        font.weight: Font.DemiBold
-        font.letterSpacing: 0.6
-        color: Theme.accentText
-    }
-
     Rectangle {
-        id: blendSelector
+        visible: !blendTab.isAudio && !blendTab.maskActive
         Layout.fillWidth: true
-        Layout.preferredHeight: 44
+        Layout.preferredHeight: 38
         radius: Theme.radiusSm
-        color: blendTriggerMouse.containsMouse || blendPopup.opened ? Theme.bgSurfaceHover : Theme.bgRecessed
+        color: normalMouse.containsMouse ? Theme.bgSurfaceHover : Theme.bgRecessed
         border.width: 1
-        border.color: blendPopup.opened ? Theme.accentBorder : (blendTriggerMouse.containsMouse ? Theme.borderStrong : Theme.borderSubtle)
+        border.color: blendTab.currentMode === "normal" ? Theme.okBorder : Theme.borderSubtle
         Behavior on color { ColorAnimation { duration: Theme.animFast; easing.type: Theme.animEase } }
-        Behavior on border.color { ColorAnimation { duration: Theme.animFast; easing.type: Theme.animEase } }
-
-        readonly property var activeEntry: blendTab.activeBlendEntry()
 
         RowLayout {
             anchors.fill: parent
-            anchors.leftMargin: 7
-            anchors.rightMargin: 9
+            anchors.leftMargin: 12
+            anchors.rightMargin: 10
             spacing: 8
-
-            Image {
-                Layout.preferredWidth: 48
-                Layout.preferredHeight: 28
-                source: "image://fxpreview/blend/" + (blendSelector.activeEntry ? blendSelector.activeEntry.value : "normal")
-                cache: true
-                smooth: true
-                mipmap: true
-                fillMode: Image.Stretch
-                sourceSize.width: 96
-                sourceSize.height: 56
-            }
 
             Text {
                 Layout.fillWidth: true
-                text: blendSelector.activeEntry ? blendSelector.activeEntry.label : "Normal"
-                elide: Text.ElideRight
+                text: "Normal"
                 font.family: Theme.fontSans
                 font.pixelSize: Theme.fontSizeSm
-                font.weight: Font.DemiBold
+                font.weight: Font.Medium
                 color: Theme.textPrimary
             }
 
-            Rectangle {
-                Layout.preferredWidth: activeGroupLabel.implicitWidth + 10
-                Layout.preferredHeight: 18
-                radius: 9
-                color: Theme.accentSoft
-                border.width: 1
-                border.color: Theme.borderSubtle
-
-                Text {
-                    id: activeGroupLabel
-                    anchors.centerIn: parent
-                    text: blendSelector.activeEntry ? blendSelector.activeEntry.group : "NORMAL"
-                    font.family: Theme.fontSans
-                    font.pixelSize: 9
-                    font.weight: Font.DemiBold
-                    font.letterSpacing: 0.4
-                    color: Theme.textSecondary
-                }
+            Text {
+                text: blendTab.labelForMode(blendTab.currentMode)
+                font.family: Theme.fontSans
+                font.pixelSize: Theme.fontSizeXs
+                font.weight: Font.DemiBold
+                color: blendTab.currentMode === "normal" ? Theme.okText : Theme.accentText
             }
 
-            Image {
-                Layout.preferredWidth: 12
-                Layout.preferredHeight: 12
-                source: "qrc:/qt/qml/Cernia/resources/icons/ic_chevron_down.svg"
-                sourceSize.width: 24
-                sourceSize.height: 24
-                opacity: 0.75
-                rotation: blendPopup.opened ? 180 : 0
-                Behavior on rotation { NumberAnimation { duration: Theme.animFast; easing.type: Theme.animEase } }
+            Rectangle {
+                visible: blendTab.currentMode === "normal"
+                Layout.preferredWidth: 18
+                Layout.preferredHeight: 18
+                radius: 9
+                color: Theme.ok
+                Text {
+                    anchors.centerIn: parent
+                    text: "\u2713"
+                    font.pixelSize: 11
+                    font.weight: Font.Bold
+                    color: "#09090b"
+                }
             }
         }
 
         MouseArea {
-            id: blendTriggerMouse
+            id: normalMouse
             anchors.fill: parent
             hoverEnabled: true
             cursorShape: Qt.PointingHandCursor
-            onClicked: blendPopup.opened ? blendPopup.close() : blendPopup.open()
+            onClicked: blendTab.applyBlendMode("normal", true)
         }
+    }
 
-        Popup {
-            id: blendPopup
-            property string origBlendMode: ""
-            property bool committed: false
-            x: 0
-            y: blendSelector.height + 4
-            width: Math.max(blendSelector.width, 286)
-            height: 416
-            padding: 6
-            focus: true
-            closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+    Repeater {
+        model: blendTab.blendGroups
 
-            onOpened: {
-                committed = false
-                origBlendMode = appController.selectedClipBlendMode || "normal"
-            }
-            onClosed: {
-                if (!committed && origBlendMode.length > 0 && appController.selectedClipBlendMode !== origBlendMode) {
-                    blendTab.applyBlendMode(origBlendMode, false)
-                }
-                origBlendMode = ""
-            }
+        Rectangle {
+            id: groupCard
+            required property var modelData
+            readonly property bool isOpen: blendTab.expandedGroup === modelData.id
+            readonly property bool hasActive: blendTab.groupContainsMode(modelData, blendTab.currentMode)
 
-            enter: Transition {
-                NumberAnimation { property: "opacity"; from: 0.0; to: 1.0; duration: Theme.animFast; easing.type: Theme.animEase }
-            }
-            exit: Transition {
-                NumberAnimation { property: "opacity"; from: 1.0; to: 0.0; duration: Theme.animFast; easing.type: Theme.animEaseIn }
-            }
+            visible: !blendTab.isAudio && !blendTab.maskActive
+            Layout.fillWidth: true
+            implicitHeight: groupCol.implicitHeight
+            radius: Theme.radiusSm
+            color: Theme.bgRecessed
+            border.width: 1
+            border.color: hasActive ? Theme.okBorder : Theme.borderSubtle
 
-            background: Rectangle {
-                color: Theme.bgPopover
-                radius: Theme.radiusSm
-                border.width: 1
-                border.color: Theme.borderStrong
-            }
+            ColumnLayout {
+                id: groupCol
+                width: groupCard.width
+                spacing: 0
 
-            contentItem: ListView {
-                id: blendListView
-                clip: true
-                model: blendListModel
-                spacing: 2
-                boundsBehavior: Flickable.StopAtBounds
-
-                ScrollBar.vertical: ScrollBar {
-                    policy: ScrollBar.AsNeeded
-                    width: 5
-                    contentItem: Rectangle {
-                        radius: 2.5
-                        color: parent.pressed || parent.hovered ? Theme.scrollThumbHover : Theme.scrollThumb
-                    }
-                    background: Item {}
-                }
-
-                section.property: "group"
-                section.criteria: ViewSection.FullString
-                section.delegate: Item {
-                    required property string section
-                    width: blendListView.width
-                    height: 22
-
-                    Text {
-                        anchors.left: parent.left
-                        anchors.leftMargin: 6
-                        anchors.bottom: parent.bottom
-                        anchors.bottomMargin: 3
-                        text: parent.section
-                        font.family: Theme.fontSans
-                        font.pixelSize: 9
-                        font.weight: Font.DemiBold
-                        font.letterSpacing: 0.8
-                        color: Theme.textMuted
-                    }
-                }
-
-                delegate: Rectangle {
-                    id: blendRow
-                    required property string label
-                    required property string value
-                    required property string group
-                    readonly property bool isSelected: appController.selectedClipBlendMode === value
-                    width: blendListView.width - 6
-                    height: 44
-                    radius: Theme.radiusXs
-                    color: isSelected
-                        ? Theme.accentSoft
-                        : (rowMouse.containsMouse ? Theme.bgSurfaceHover : "transparent")
-                    border.width: isSelected ? 1 : 0
-                    border.color: isSelected ? Theme.accentBorder : "transparent"
+                Rectangle {
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 36
+                    Layout.leftMargin: 1
+                    Layout.rightMargin: 1
+                    Layout.topMargin: 1
+                    Layout.bottomMargin: groupCard.isOpen ? 0 : 1
+                    topLeftRadius: Math.max(0, Theme.radiusSm - 1)
+                    topRightRadius: Math.max(0, Theme.radiusSm - 1)
+                    bottomLeftRadius: groupCard.isOpen ? 0 : Math.max(0, Theme.radiusSm - 1)
+                    bottomRightRadius: groupCard.isOpen ? 0 : Math.max(0, Theme.radiusSm - 1)
+                    color: hdrMouse.containsMouse ? Theme.bgSurfaceHover : "transparent"
+                    Behavior on color { ColorAnimation { duration: Theme.animFast; easing.type: Theme.animEase } }
 
                     RowLayout {
                         anchors.fill: parent
-                        anchors.leftMargin: 6
-                        anchors.rightMargin: 8
-                        spacing: 10
+                        anchors.leftMargin: 10
+                        anchors.rightMargin: 10
+                        spacing: 8
 
                         Image {
-                            Layout.preferredWidth: 64
-                            Layout.preferredHeight: 36
-                            source: "image://fxpreview/blend/" + blendRow.value
-                            cache: true
-                            smooth: true
-                            mipmap: true
-                            fillMode: Image.Stretch
-                            sourceSize.width: 128
-                            sourceSize.height: 72
+                            Layout.preferredWidth: 12
+                            Layout.preferredHeight: 12
+                            source: "qrc:/qt/qml/Cernia/resources/icons/ic_chevron_down.svg"
+                            sourceSize.width: 24
+                            sourceSize.height: 24
+                            opacity: groupCard.hasActive ? 0.95 : 0.6
+                            rotation: groupCard.isOpen ? 0 : -90
+                            Behavior on rotation { NumberAnimation { duration: 120; easing.type: Theme.animEase } }
                         }
 
                         Text {
                             Layout.fillWidth: true
-                            text: blendRow.label
-                            elide: Text.ElideRight
+                            text: groupCard.modelData.label
                             font.family: Theme.fontSans
                             font.pixelSize: Theme.fontSizeSm
-                            font.weight: blendRow.isSelected ? Font.DemiBold : Font.Normal
-                            color: blendRow.isSelected ? Theme.accentText : Theme.textPrimary
+                            font.weight: groupCard.hasActive ? Font.DemiBold : Font.Medium
+                            color: groupCard.hasActive ? Theme.okText : Theme.textPrimary
+                        }
+
+                        Text {
+                            visible: groupCard.hasActive
+                            text: blendTab.labelForMode(blendTab.currentMode)
+                            font.family: Theme.fontSans
+                            font.pixelSize: 11
+                            font.weight: Font.Medium
+                            color: Theme.okText
                         }
                     }
 
                     MouseArea {
-                        id: rowMouse
+                        id: hdrMouse
                         anchors.fill: parent
                         hoverEnabled: true
                         cursorShape: Qt.PointingHandCursor
-                        onEntered: {
-                            if (blendPopup.opened) blendTab.applyBlendMode(blendRow.value, false)
-                        }
-                        onClicked: {
-                            blendPopup.committed = true
-                            blendTab.applyBlendMode(blendRow.value, true)
-                            blendPopup.close()
+                        onClicked: blendTab.expandedGroup = groupCard.isOpen ? "" : groupCard.modelData.id
+                    }
+                }
+
+                Item {
+                    visible: groupCard.isOpen
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 92
+
+                    Flickable {
+                        id: thumbFlick
+                        anchors.fill: parent
+                        anchors.leftMargin: 10
+                        anchors.rightMargin: 10
+                        anchors.topMargin: 2
+                        anchors.bottomMargin: 8
+                        contentWidth: thumbRow.implicitWidth
+                        clip: true
+                        boundsBehavior: Flickable.StopAtBounds
+
+                        Row {
+                            id: thumbRow
+                            spacing: 6
+
+                            Repeater {
+                                model: groupCard.modelData.items
+
+                                Item {
+                                    id: thumbCard
+                                    required property var modelData
+                                    readonly property bool selected: blendTab.currentMode === modelData.value
+                                    readonly property bool hovered: thumbMouse.containsMouse
+                                    readonly property int tileSize: Math.max(46, Math.min(54, Math.floor((thumbFlick.width - 24) / 5)))
+
+                                    width: tileSize + 2
+                                    height: thumbFlick.height
+
+                                    Column {
+                                        anchors.horizontalCenter: parent.horizontalCenter
+                                        anchors.top: parent.top
+                                        spacing: 5
+
+                                        Item {
+                                            anchors.horizontalCenter: parent.horizontalCenter
+                                            width: thumbCard.tileSize
+                                            height: thumbCard.tileSize
+
+                                            Image {
+                                                anchors.fill: parent
+                                                source: "image://fxpreview/blend/" + thumbCard.modelData.value
+                                                cache: true
+                                                smooth: true
+                                                mipmap: true
+                                                fillMode: Image.PreserveAspectFit
+                                                sourceSize.width: 128
+                                                sourceSize.height: 128
+                                            }
+
+                                            Rectangle {
+                                                anchors.fill: parent
+                                                radius: Math.round(thumbCard.tileSize * 0.16)
+                                                color: "transparent"
+                                                border.width: thumbCard.selected ? 2 : (thumbCard.hovered ? 1 : 0)
+                                                border.color: thumbCard.selected ? Theme.ok : Theme.accentBorder
+                                            }
+
+                                            Rectangle {
+                                                visible: thumbCard.selected
+                                                anchors.right: parent.right
+                                                anchors.bottom: parent.bottom
+                                                anchors.margins: 3
+                                                width: 14
+                                                height: 14
+                                                radius: 7
+                                                color: Theme.ok
+                                                Text {
+                                                    anchors.centerIn: parent
+                                                    text: "\u2713"
+                                                    font.pixelSize: 9
+                                                    font.weight: Font.Bold
+                                                    color: "#09090b"
+                                                }
+                                            }
+                                        }
+
+                                        Text {
+                                            width: thumbCard.tileSize + 2
+                                            horizontalAlignment: Text.AlignHCenter
+                                            text: thumbCard.modelData.label
+                                            wrapMode: Text.WordWrap
+                                            maximumLineCount: 2
+                                            lineHeight: 1.05
+                                            elide: Text.ElideRight
+                                            font.family: Theme.fontSans
+                                            font.pixelSize: 10
+                                            font.weight: thumbCard.selected ? Font.DemiBold : Font.Normal
+                                            color: thumbCard.selected
+                                                ? Theme.okText
+                                                : (thumbCard.hovered ? Theme.textPrimary : Theme.textSecondary)
+                                        }
+                                    }
+
+                                    MouseArea {
+                                        id: thumbMouse
+                                        anchors.fill: parent
+                                        hoverEnabled: true
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: blendTab.applyBlendMode(thumbCard.modelData.value, true)
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -313,54 +400,193 @@ ColumnLayout {
         }
     }
 
-    ColumnLayout {
-        visible: !appController.selectedClipIsAudio
-            && !appController.selectedClipIsNull
-            && !appController.selectedClipIsCamera
+    Rectangle {
+        id: maskGroupCard
+        visible: blendTab.canMask
         Layout.fillWidth: true
-        Layout.topMargin: Theme.spaceSm
-        spacing: Theme.spaceXs
+        implicitHeight: maskCol.implicitHeight
+        radius: Theme.radiusSm
+        color: Theme.bgRecessed
+        border.width: 1
+        border.color: blendTab.currentMask !== "none" ? Theme.okBorder : Theme.borderSubtle
 
-        Text {
-            text: "MASKING"
-            font.family: Theme.fontSans
-            font.pixelSize: Theme.fontSizeXs
-            font.weight: Font.DemiBold
-            font.letterSpacing: 0.6
-            color: Theme.accentText
-        }
+        readonly property bool isOpen: blendTab.expandedGroup === "mask" || blendTab.currentMask !== "none"
 
-        GridLayout {
-            Layout.fillWidth: true
-            columns: 3
-            columnSpacing: 6
-            rowSpacing: 6
+        ColumnLayout {
+            id: maskCol
+            width: maskGroupCard.width
+            spacing: 0
 
-            Repeater {
-                model: [
-                    { label: "Normal", value: "none" },
-                    { label: "Mask", value: "mask" },
-                    { label: "Exclude", value: "exclude" }
-                ]
+            Rectangle {
+                Layout.fillWidth: true
+                Layout.preferredHeight: 36
+                Layout.leftMargin: 1
+                Layout.rightMargin: 1
+                Layout.topMargin: 1
+                Layout.bottomMargin: maskGroupCard.isOpen ? 0 : 1
+                topLeftRadius: Math.max(0, Theme.radiusSm - 1)
+                topRightRadius: Math.max(0, Theme.radiusSm - 1)
+                bottomLeftRadius: maskGroupCard.isOpen ? 0 : Math.max(0, Theme.radiusSm - 1)
+                bottomRightRadius: maskGroupCard.isOpen ? 0 : Math.max(0, Theme.radiusSm - 1)
+                color: maskHdrMouse.containsMouse ? Theme.bgSurfaceHover : "transparent"
+                Behavior on color { ColorAnimation { duration: Theme.animFast; easing.type: Theme.animEase } }
 
-                AppButton {
-                    required property var modelData
-                    Layout.fillWidth: true
-                    Layout.preferredHeight: 28
-                    text: modelData.label
-                    activeTone: appController.selectedClipMaskMode === modelData.value ? "accent" : ""
-                    onClicked: appController.setSelectedLayerMaskMode(modelData.value)
+                RowLayout {
+                    anchors.fill: parent
+                    anchors.leftMargin: 10
+                    anchors.rightMargin: 10
+                    spacing: 8
+
+                    Image {
+                        Layout.preferredWidth: 12
+                        Layout.preferredHeight: 12
+                        source: "qrc:/qt/qml/Cernia/resources/icons/ic_chevron_down.svg"
+                        sourceSize.width: 24
+                        sourceSize.height: 24
+                        opacity: blendTab.currentMask !== "none" ? 0.95 : 0.6
+                        rotation: maskGroupCard.isOpen ? 0 : -90
+                        Behavior on rotation { NumberAnimation { duration: 120; easing.type: Theme.animEase } }
+                    }
+
+                    Text {
+                        Layout.fillWidth: true
+                        text: "Mask"
+                        font.family: Theme.fontSans
+                        font.pixelSize: Theme.fontSizeSm
+                        font.weight: blendTab.currentMask !== "none" ? Font.DemiBold : Font.Medium
+                        color: blendTab.currentMask !== "none" ? Theme.okText : Theme.textPrimary
+                    }
+
+                    AppButton {
+                        visible: blendTab.currentMask !== "none"
+                        implicitHeight: 20
+                        leftPadding: 6
+                        rightPadding: 6
+                        text: "Off"
+                        variant: "ghost"
+                        onClicked: appController.setSelectedLayerMaskMode("none")
+                    }
+                }
+
+                MouseArea {
+                    id: maskHdrMouse
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: blendTab.expandedGroup = (blendTab.expandedGroup === "mask") ? "" : "mask"
                 }
             }
-        }
 
-        Text {
-            Layout.fillWidth: true
-            text: "Mask clips the layer directly below it"
-            wrapMode: Text.WordWrap
-            font.family: Theme.fontSans
-            font.pixelSize: Theme.fontSizeXs
-            color: Theme.textMuted
+            Row {
+                visible: maskGroupCard.isOpen
+                Layout.leftMargin: 10
+                Layout.rightMargin: 10
+                Layout.topMargin: 2
+                Layout.bottomMargin: 10
+                spacing: 12
+
+                Repeater {
+                    model: [
+                        { label: "Mask", value: "mask", preview: "mask_preview", tip: "Clips layers below inside this shape" },
+                        { label: "Exclude", value: "exclude", preview: "exclude_preview", tip: "Cuts this shape out of layers below" }
+                    ]
+
+                    Item {
+                        id: maskCard
+                        required property var modelData
+                        readonly property bool selected: blendTab.currentMask === modelData.value
+                        readonly property bool hovered: maskMouse.containsMouse
+
+                        width: 68
+                        height: 86
+                        ToolTip.visible: maskMouse.containsMouse
+                        ToolTip.text: modelData.tip
+
+                        Column {
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            anchors.top: parent.top
+                            spacing: 5
+
+                            Item {
+                                anchors.horizontalCenter: parent.horizontalCenter
+                                width: 64
+                                height: 64
+
+                                Image {
+                                    anchors.fill: parent
+                                    source: "image://fxpreview/blend/" + maskCard.modelData.preview
+                                    cache: true
+                                    smooth: true
+                                    mipmap: true
+                                    fillMode: Image.PreserveAspectFit
+                                    sourceSize.width: 128
+                                    sourceSize.height: 128
+                                }
+
+                                Rectangle {
+                                    anchors.fill: parent
+                                    radius: 10
+                                    color: "transparent"
+                                    border.width: maskCard.selected ? 2 : (maskCard.hovered ? 1 : 0)
+                                    border.color: maskCard.selected ? Theme.ok : Theme.accentBorder
+                                }
+
+                                Rectangle {
+                                    visible: maskCard.selected
+                                    anchors.right: parent.right
+                                    anchors.bottom: parent.bottom
+                                    anchors.margins: 4
+                                    width: 16
+                                    height: 16
+                                    radius: 8
+                                    color: Theme.ok
+                                    Text {
+                                        anchors.centerIn: parent
+                                        text: "\u2713"
+                                        font.pixelSize: 10
+                                        font.weight: Font.Bold
+                                        color: "#09090b"
+                                    }
+                                }
+                            }
+
+                            Text {
+                                width: 68
+                                horizontalAlignment: Text.AlignHCenter
+                                text: maskCard.modelData.label
+                                font.family: Theme.fontSans
+                                font.pixelSize: 11
+                                font.weight: maskCard.selected ? Font.DemiBold : Font.Medium
+                                color: maskCard.selected
+                                    ? Theme.okText
+                                    : (maskCard.hovered ? Theme.textPrimary : Theme.textSecondary)
+                            }
+                        }
+
+                        MouseArea {
+                            id: maskMouse
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: appController.setSelectedLayerMaskMode(
+                                maskCard.selected ? "none" : maskCard.modelData.value)
+                        }
+                    }
+                }
+            }
+
+            Text {
+                visible: blendTab.maskActive
+                Layout.fillWidth: true
+                Layout.leftMargin: 10
+                Layout.rightMargin: 10
+                Layout.bottomMargin: 10
+                wrapMode: Text.WordWrap
+                text: "Blend modes are hidden while Mask is active. Click Off to restore."
+                font.family: Theme.fontSans
+                font.pixelSize: 10
+                color: Theme.textMuted
+            }
         }
     }
 }

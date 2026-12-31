@@ -27,6 +27,9 @@ struct TextRenderSpec {
     double shapeWidth = 360.0;
     double shapeHeight = 360.0;
     double cornerRadius = 32.0;
+    int polygonSides = 6;
+    QString vectorPathData;
+    bool vectorClosed = true;
     double trimStart = 0.0;
     double trimEnd = 1.0;
     double trimOffset = 0.0;
@@ -42,6 +45,10 @@ struct TextRenderSpec {
     QString fillGradientType = QStringLiteral("linear");
     double fillGradientAngle = 90.0;
     QString strokeStyle = QStringLiteral("square");
+    QString strokeCap = QStringLiteral("square");
+    QString strokeJoin = QStringLiteral("miter");
+    QString strokeStartMarker = QStringLiteral("none");
+    QString strokeEndMarker = QStringLiteral("none");
     bool borderEnabled = false;
     QString borderColor = QStringLiteral("#ffffff");
     int borderWidth = 4;

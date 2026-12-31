@@ -11,6 +11,11 @@ namespace cernia::project {
 
 static constexpr int kSchemaVersion = 1;
 
+struct MediaFolder {
+    QString id;
+    QString name;
+};
+
 struct ProjectMediaItem {
     QString sourcePath;
     QString fileName;
@@ -26,6 +31,8 @@ struct ProjectMediaItem {
     QString audioCodecText;
     QString bitrateText;
     QString fileSizeText;
+    qint64 fileSizeBytes = 0;
+    QString folderId;
     bool hasVideo = false;
     bool hasAudio = false;
     bool missing = false;
@@ -48,6 +55,7 @@ struct ProjectDocument {
     std::vector<TrackState> audioTracks = { TrackState{}, TrackState{} };
     std::vector<TimelineClip> clips;
     std::vector<TimelineMarker> markers;
+    std::vector<MediaFolder> mediaFolders;
     std::vector<ProjectMediaItem> mediaBin;
     QStringList bundledFonts;
 };

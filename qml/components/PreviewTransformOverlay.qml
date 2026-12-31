@@ -4,10 +4,12 @@ import "../theme"
 Item {
     id: root
     property bool overlayEnabled: true
+    readonly property var overlayLayers: appController.selectedClipsOverlay
     visible: overlayEnabled &&
+             appController.previewDrawMode === "" &&
              appController.previewMode === "program" &&
-             appController.selectedClipVisibleAtPlayhead &&
              !appController.isPlaying &&
+             (appController.selectedClipVisibleAtPlayhead || overlayLayers.length > 0) &&
              !appController.selectedClipIsCamera &&
              !appController.selectedClipIsAudio
 
@@ -18,6 +20,8 @@ Item {
     property real dragStartY: 0
     property real dragOrigOffsetX: 0
     property real dragOrigOffsetY: 0
+    property real lastMoveX: 0
+    property real lastMoveY: 0
     property real dragOrigScale: 1.0
     property real dragOrigScaleY: 1.0
     property real dragOrigPivotX: 0.0
@@ -76,6 +80,8 @@ Item {
         root.dragStartY = pt.y
         root.dragOrigOffsetX = root.clipOffsetX
         root.dragOrigOffsetY = root.clipOffsetY
+        root.lastMoveX = root.clipOffsetX
+        root.lastMoveY = root.clipOffsetY
         root.snapCenterX = false
         root.snapCenterY = false
         root.activeDragMode = "move"
@@ -104,18 +110,26 @@ Item {
         }
         rawX = Math.max(-1000000, Math.min(1000000, rawX))
         rawY = Math.max(-1000000, Math.min(1000000, rawY))
-        appController.setSelectedLayerTransform(
-            root.clipScale,
-            root.clipScaleY,
-            root.clipScaleLinked,
-            rawX,
-            rawY,
-            root.clipRotation,
-            root.clipPivotX,
-            root.clipPivotY,
-            root.clipOpacity,
-            root.clipBlendMode,
-            false)
+        if (root.overlayLayers.length > 1) {
+            const stepX = rawX - root.lastMoveX
+            const stepY = rawY - root.lastMoveY
+            root.lastMoveX = rawX
+            root.lastMoveY = rawY
+            appController.moveSelectedLayersBy(stepX, stepY, false)
+        } else {
+            appController.setSelectedLayerTransform(
+                root.clipScale,
+                root.clipScaleY,
+                root.clipScaleLinked,
+                rawX,
+                rawY,
+                root.clipRotation,
+                root.clipPivotX,
+                root.clipPivotY,
+                root.clipOpacity,
+                root.clipBlendMode,
+                false)
+        }
     }
 
     function endMove() {
@@ -145,9 +159,88 @@ Item {
         Behavior on opacity { NumberAnimation { duration: Theme.animFast; easing.type: Theme.animEase } }
     }
 
+    Repeater {
+        model: root.overlayLayers
+
+        Item {
+            id: secBoxWrap
+            required property var modelData
+            visible: !modelData.isPrimary && !modelData.isNull
+            readonly property real secZ: 1000.0 / Math.max(1.0, Math.min(1001000.0, 1000.0 - (modelData.offsetZ || 0)))
+            readonly property real secFitW: modelData.nativeW > 0 && modelData.nativeH > 0
+                ? modelData.nativeW * root.mapX
+                : Math.min(root.width, root.height * (modelData.aspectRatio || (root.seqW / root.seqH)))
+            readonly property real secFitH: modelData.nativeW > 0 && modelData.nativeH > 0
+                ? modelData.nativeH * root.mapY
+                : Math.min(root.height, root.width / (modelData.aspectRatio || (root.seqW / root.seqH)))
+            readonly property real secW: Math.max(1, secFitW * (modelData.scale || 1.0) * secZ)
+            readonly property real secH: Math.max(1, secFitH * (modelData.scaleY || 1.0) * secZ)
+            readonly property real secCX: root.width * 0.5 + (modelData.offsetX || 0) * root.mapX
+            readonly property real secCY: root.height * 0.5 + (modelData.offsetY || 0) * root.mapY
+
+            x: secCX - secW * 0.5
+            y: secCY - secH * 0.5
+            width: secW
+            height: secH
+            z: 1
+            transform: [
+                Rotation {
+                    origin.x: secBoxWrap.secW * 0.5 + (secBoxWrap.modelData.pivotX || 0) * root.mapX
+                    origin.y: secBoxWrap.secH * 0.5 + (secBoxWrap.modelData.pivotY || 0) * root.mapY
+                    angle: secBoxWrap.modelData.rotationDeg || 0
+                },
+                Matrix4x4 {
+                    matrix: Qt.matrix4x4(
+                        1, Math.tan((secBoxWrap.modelData.skewY || 0) * Math.PI / 180.0), 0, 0,
+                        Math.tan((secBoxWrap.modelData.skewX || 0) * Math.PI / 180.0), 1, 0, 0,
+                        0, 0, 1, 0,
+                        0, 0, 0, 1)
+                }
+            ]
+
+            Rectangle {
+                anchors.fill: parent
+                color: "transparent"
+                border.width: 1
+                border.color: Theme.withAlpha(Theme.accent, 0.72)
+            }
+
+            Rectangle {
+                anchors.left: parent.left
+                anchors.top: parent.top
+                anchors.margins: 2
+                radius: 2
+                color: Theme.clipHeaderOverlay
+                implicitWidth: secLbl.implicitWidth + 6
+                implicitHeight: secLbl.implicitHeight + 2
+                Text {
+                    id: secLbl
+                    anchors.centerIn: parent
+                    text: secBoxWrap.modelData.name || ""
+                    font.family: Theme.fontSans
+                    font.pixelSize: 9
+                    color: Theme.textPrimary
+                }
+            }
+
+            MouseArea {
+                id: secDragArea
+                anchors.fill: parent
+                hoverEnabled: true
+                preventStealing: true
+                cursorShape: pressed ? Qt.ClosedHandCursor : Qt.OpenHandCursor
+                onPressed: (mouse) => root.beginMove(secDragArea, mouse)
+                onPositionChanged: (mouse) => root.updateMove(secDragArea, mouse)
+                onReleased: root.endMove()
+                onCanceled: root.endMove()
+            }
+        }
+    }
+
     Rectangle {
         id: transformBox
-        visible: !root.isNullLayer
+        visible: appController.selectedClipVisibleAtPlayhead && !root.isNullLayer
+        z: 2
         antialiasing: true
         x: root.boxCenterX - root.boxW * 0.5
         y: root.boxCenterY - root.boxH * 0.5
@@ -754,7 +847,7 @@ Item {
 
     Item {
         id: nullMarker
-        visible: root.isNullLayer
+        visible: appController.selectedClipVisibleAtPlayhead && root.isNullLayer
         width: 36
         height: 36
         x: root.boxCenterX - width * 0.5
